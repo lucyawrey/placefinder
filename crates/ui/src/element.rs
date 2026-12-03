@@ -173,8 +173,8 @@ pub enum Length {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum Direction {
-    Row,
-    Column,
+    Horizontal,
+    Vertical,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]

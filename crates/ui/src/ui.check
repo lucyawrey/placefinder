@@ -44,8 +44,8 @@ enum Length {
 }
 
 enum Direction {
-  Row
-  Column
+  Horizontal
+  Vertical
 }
 
 enum Align {

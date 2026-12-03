@@ -219,8 +219,8 @@ fn node(element: &Element) -> Node {
     let gap = space(element.gap);
     Node {
         flex_direction: match element.direction {
-            Some(Direction::Row) => FlexDirection::Row,
-            Some(Direction::Column) | None => FlexDirection::Column,
+            Some(Direction::Horizontal) => FlexDirection::Row,
+            Some(Direction::Vertical) | None => FlexDirection::Column,
         },
         row_gap: gap,
         column_gap: gap,
