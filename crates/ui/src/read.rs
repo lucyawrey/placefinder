@@ -43,23 +43,10 @@ fn check(read: &Read, parent: Option<Kind>) -> Result<(), ReadError> {
     if (text_only && parent != Some(Kind::Text)) || (parent == Some(Kind::Text) && !inline) {
         return Err(ReadError::Misplaced(kind));
     }
-    if kind == Kind::Image && leaves_folder(&read.element.src) {
+    if kind == Kind::Image && !place::address::inside_place(&read.element.src) {
         return Err(ReadError::OutsidePlace(read.element.src.clone()));
     }
     read.children.iter().try_for_each(|c| check(c, Some(kind)))
-}
-
-fn leaves_folder(path: &str) -> bool {
-    let mut depth = 0;
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." if depth == 0 => return true,
-            ".." => depth -= 1,
-            _ => depth += 1,
-        }
-    }
-    false
 }
 
 fn append(tree: &mut Tree, parent: Id, children: Vec<Read>) {

@@ -1,5 +1,6 @@
 use bevy::prelude::*;
-use ui::{Element, Kind, Tree, UiPlugin, UiRoot};
+use bevy::ui_widgets::{Activate, Button};
+use ui::{Activated, Element, FollowLink, Kind, Tree, UiPlugin, UiRoot};
 
 fn texts(app: &mut App, root: Entity) -> Vec<String> {
     let world = app.world_mut();
@@ -56,4 +57,64 @@ fn the_bevy_nodes_follow_the_tree() {
     );
     app.update();
     assert_eq!(texts(&mut app, root), ["c", "d"]);
+}
+
+#[test]
+fn activating_a_link_follows_it_and_activating_a_box_reports_it() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default(), UiPlugin));
+    let mut tree = Tree::new(Element::new(Kind::Box));
+    let top = tree.root();
+    let line = tree.append(top, Element::new(Kind::Text));
+    tree.append(
+        line,
+        Element {
+            text: "go".into(),
+            target: "meadow".into(),
+            ..Element::new(Kind::Link)
+        },
+    );
+    let pressable = tree.append(
+        top,
+        Element {
+            pressable: true,
+            ..Element::new(Kind::Box)
+        },
+    );
+    let root = app
+        .world_mut()
+        .spawn((
+            Node::default(),
+            UiRoot {
+                tree,
+                assets: String::new(),
+            },
+        ))
+        .id();
+    app.update();
+
+    let world = app.world_mut();
+    let link = world
+        .query_filtered::<Entity, With<TextSpan>>()
+        .single(world)
+        .unwrap();
+    let pressed = world
+        .query_filtered::<Entity, (With<Button>, Without<TextSpan>)>()
+        .single(world)
+        .unwrap();
+    world.trigger(Activate { entity: link });
+    world.trigger(Activate { entity: pressed });
+
+    let follows = world.resource::<Messages<FollowLink>>();
+    let targets: Vec<_> = follows
+        .iter_current_update_messages()
+        .map(|f| &f.target)
+        .collect();
+    assert_eq!(targets, ["meadow"]);
+    let activated = world.resource::<Messages<Activated>>();
+    let ids: Vec<_> = activated
+        .iter_current_update_messages()
+        .map(|a| (a.root, a.id))
+        .collect();
+    assert_eq!(ids, [(root, pressable)]);
 }

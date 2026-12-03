@@ -79,6 +79,7 @@ fn start(new: Query<Entity, Added<UiRoot>>, mut commands: Commands) {
 fn draw(
     mut roots: Query<(Entity, &mut UiRoot, &mut Drawn)>,
     assets: Res<AssetServer>,
+    states: Query<(Has<Pressed>, Option<&Hovered>)>,
     mut commands: Commands,
 ) {
     for (root, mut ui, mut drawn) in &mut roots {
@@ -96,7 +97,13 @@ fn draw(
                 .or_insert_with(|| commands.spawn(Draws { root, id }).id());
             let image = &ui.tree.element(id).src;
             let image = (!image.is_empty()).then(|| assets.load(format!("{}{image}", ui.assets)));
-            draw_element(&mut commands.entity(entity), &ui.tree, id, image);
+            let look = states
+                .get(entity)
+                .map_or(Look::default(), |(pressed, hovered)| Look {
+                    pressed,
+                    hovered: hovered.is_some_and(Hovered::get),
+                });
+            draw_element(&mut commands.entity(entity), &ui.tree, id, image, look);
         }
         for parent in changes.reordered {
             let children: Vec<Entity> = ui
@@ -116,14 +123,36 @@ fn draw(
     }
 }
 
-fn draw_element(entity: &mut EntityCommands, tree: &Tree, id: Id, image: Option<Handle<Image>>) {
+#[derive(Clone, Copy, Default)]
+struct Look {
+    pressed: bool,
+    hovered: bool,
+}
+
+impl Look {
+    fn shade(self, c: Color) -> Color {
+        match (self.pressed, self.hovered) {
+            (true, _) => c.darker(0.15),
+            (false, true) => c.lighter(0.06),
+            (false, false) => c,
+        }
+    }
+}
+
+fn draw_element(
+    entity: &mut EntityCommands,
+    tree: &Tree,
+    id: Id,
+    image: Option<Handle<Image>>,
+    look: Look,
+) {
     let element = tree.element(id);
     let kind = element.kind;
     let font = TextFont {
         font_size: FontSize::Px(tree.font_size(id).px()),
         ..default()
     };
-    let words = (font, TextColor(color(text_color(tree, id))));
+    let words = (font, TextColor(look.shade(color(text_color(tree, id)))));
     let inline = tree
         .parent(id)
         .is_some_and(|p| tree.element(p).kind == Kind::Text);
@@ -132,7 +161,7 @@ fn draw_element(entity: &mut EntityCommands, tree: &Tree, id: Id, image: Option<
     } else {
         entity.insert((
             node(element),
-            BackgroundColor(background(element)),
+            BackgroundColor(look.shade(background(element))),
             BorderColor::all(element.border_color.map_or(Color::NONE, color)),
         ));
         if matches!(kind, Kind::Text | Kind::Button | Kind::Link) {
@@ -291,48 +320,61 @@ fn show_state(
     )>,
 ) {
     for entity in changed.iter().chain(released.read()) {
-        let Ok((draws, is_pressed, hovered, background_color, words)) = drawn.get_mut(entity)
-        else {
+        let Ok((draws, pressed, hovered, background_color, words)) = drawn.get_mut(entity) else {
             continue;
         };
         let Ok(ui) = roots.get(draws.root) else {
             continue;
         };
         let element = ui.tree.element(draws.id);
-        let shade = |c: Color| match (is_pressed, hovered.is_some_and(Hovered::get)) {
-            (true, _) => c.darker(0.15),
-            (false, true) => c.lighter(0.06),
-            (false, false) => c,
+        let look = Look {
+            pressed,
+            hovered: hovered.is_some_and(Hovered::get),
         };
         if let Some(mut background_color) = background_color {
-            background_color.0 = shade(background(element));
+            background_color.0 = look.shade(background(element));
         }
         if let Some(mut words) = words {
-            words.0 = shade(color(text_color(&ui.tree, draws.id)));
+            words.0 = look.shade(color(text_color(&ui.tree, draws.id)));
         }
     }
 }
 
-/// Outlines what has focus while focus is shown, as after Tab.
+/// Marks what has focus while focus is shown, as after Tab: an outline around a box, or a
+/// highlight behind an inline link, which can't have an outline.
 fn show_focus(
     focus: Res<InputFocus>,
     visible: Res<InputFocusVisible>,
-    outlined: Query<Entity, With<Outline>>,
-    nodes: Query<(), With<Node>>,
+    marked: Query<Entity, Or<(With<Outline>, With<TextBackgroundColor>)>>,
+    nodes: Query<Has<Node>>,
     mut commands: Commands,
 ) {
     if !focus.is_changed() && !visible.is_changed() {
         return;
     }
-    for entity in &outlined {
-        commands.entity(entity).remove::<Outline>();
+    for entity in &marked {
+        commands
+            .entity(entity)
+            .remove::<(Outline, TextBackgroundColor)>();
     }
-    if let Some(entity) = focus.get().filter(|e| visible.0 && nodes.contains(*e)) {
-        commands.entity(entity).insert(Outline {
-            width: px(2),
-            offset: px(2),
-            color: color(element::Color::Accent),
-        });
+    let Some(entity) = focus.get().filter(|_| visible.0) else {
+        return;
+    };
+    let accent = color(element::Color::Accent);
+    match nodes.get(entity) {
+        Ok(true) => {
+            commands.entity(entity).insert(Outline {
+                width: px(2),
+                offset: px(2),
+                color: accent,
+            });
+        }
+        Ok(false) => {
+            commands
+                .entity(entity)
+                .insert(TextBackgroundColor(accent.with_alpha(0.3)));
+        }
+        Err(_) => {}
     }
 }
 

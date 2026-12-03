@@ -41,6 +41,7 @@ texts! {
     no_scene_or_ui,
     no_spawn,
     field_needs_scene,
+    page_not_text,
     element_misplaced,
     scene_without_scene,
     go_button,

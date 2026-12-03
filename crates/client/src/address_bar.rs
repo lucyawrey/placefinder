@@ -1,5 +1,5 @@
 use bevy::input_focus::InputFocus;
-use bevy::input_focus::tab_navigation::TabIndex;
+use bevy::input_focus::tab_navigation::{TabGroup, TabIndex};
 use bevy::prelude::*;
 use bevy::text::{EditableText, LineBreak, TextCursorStyle, TextEdit};
 use bevy::ui_widgets::{Activate, Button, SelectAllOnFocus, TextInput};
@@ -43,6 +43,8 @@ fn spawn(mut commands: Commands) {
             ..default()
         },
         BackgroundColor(Color::srgb(0.12, 0.12, 0.14)),
+        // Before the page's group, which is 0, so Tab cycles through the bar and then the page.
+        TabGroup::new(-1),
         children![
             (
                 Field,

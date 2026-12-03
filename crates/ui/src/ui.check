@@ -152,14 +152,10 @@ class Link: Element {
 
 class TextInput: Element {
   let value: String = ""
-  let direction: Direction? = None
-  let gap: Space? = None
   let padding: Space? = None
   let margin: Space? = None
   let width: Length? = None
   let height: Length? = None
-  let align: Align? = None
-  let justify: Justify? = None
   let background: Color? = None
   let color: Color? = None
   let font_size: TextSize? = None
@@ -170,17 +166,11 @@ class TextInput: Element {
 
 class Image: Element {
   let src: String
-  let direction: Direction? = None
-  let gap: Space? = None
   let padding: Space? = None
   let margin: Space? = None
   let width: Length? = None
   let height: Length? = None
-  let align: Align? = None
-  let justify: Justify? = None
   let background: Color? = None
-  let color: Color? = None
-  let font_size: TextSize? = None
   let border: Space? = None
   let border_color: Color? = None
   let radius: Space? = None

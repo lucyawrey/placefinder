@@ -226,6 +226,11 @@ fn split_fragment(s: &str) -> (&str, Option<String>) {
     }
 }
 
+/// Whether a path relative to a Place's folder stays inside it.
+pub fn inside_place(path: &str) -> bool {
+    normalize(path.split('/')).is_ok()
+}
+
 /// Drops empty and `.` segments and applies `..`, refusing to go above the root. Segments with
 /// `\` or `:` are refused on every platform, since Windows reads them as separators or drives.
 pub(crate) fn normalize<'a>(

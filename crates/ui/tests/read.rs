@@ -66,10 +66,14 @@ fn spans_go_only_in_text_and_text_holds_only_spans_and_links() {
 #[test]
 fn an_image_outside_the_places_folder_is_refused() {
     assert!(read("page.cml", "<Image src=\"a/../b.png\"/>").is_ok());
-    for src in ["../b.png", "a/../../b.png"] {
+    for src in ["../b.png", "a/../../b.png", "C:/b.png"] {
         assert_eq!(
             read("page.cml", &format!("<Image src=\"{src}\"/>")).err(),
             Some(ReadError::OutsidePlace(src.into()))
         );
     }
+    assert_eq!(
+        read("page.cml", r#"<Image src="..\\b.png"/>"#).err(),
+        Some(ReadError::OutsidePlace(r"..\b.png".into()))
+    );
 }

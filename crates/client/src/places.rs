@@ -145,7 +145,7 @@ fn load(address: &Address) -> Loaded {
         return Ok((base, manifest, None));
     };
     let bytes = base.fetch(path).map_err(|e| e.to_string())?;
-    let text = String::from_utf8(bytes).map_err(|_| place::Text::manifest_not_text.get())?;
+    let text = String::from_utf8(bytes).map_err(|_| place::Text::page_not_text.get())?;
     let tree = ui::read(path, &text).map_err(|e| match e {
         ui::ReadError::Invalid(e) => e,
         ui::ReadError::Misplaced(kind) => {
