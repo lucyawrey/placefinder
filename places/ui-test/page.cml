@@ -1,0 +1,16 @@
+<Box padding=L gap=M width=Fill height=Fill>
+  <Text heading=H1>UI Test Heading</Text>
+  <Text><Span>This text is inside a span that is inside a text block.</Span><Link target="..#ui-test"> This link </Link><Span>is an inline link to Placefinder's default home. The following link is to the </Span><Link target="../meadow#home">meadow</Link><Span>.</Span></Text>
+  <Box gap=M>
+    <Box direction=Horizontal gap=M align=Center>
+      <Button>This button does nothing</Button>
+      <Box pressable=true focusable=true padding=M background=Surface radius=S>
+        <Text>This is a normal box with pressing enabled</Text>
+      </Box>
+      <Text> It also does nothing.</Text>
+    </Box>
+    <Link target="..">A link to home's spawn.</Link>
+  </Box>
+  <TextInput value="Default input text :)" width=Px(320)/>
+  <Image src="icon.png" width=Px(96) height=Px(96)/>
+</Box>
