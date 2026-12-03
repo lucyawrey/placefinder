@@ -128,7 +128,7 @@ fn draw_element(entity: &mut EntityCommands, tree: &Tree, id: Id, image: Option<
         .parent(id)
         .is_some_and(|p| tree.element(p).kind == Kind::Text);
     if inline {
-        entity.insert(TextSpan::new(element.text.clone()));
+        entity.insert(TextSpan::new(element.words()));
     } else {
         entity.insert((
             node(element),
@@ -194,7 +194,7 @@ fn role(element: &Element) -> Option<Role> {
         Kind::Box => Some(Role::GenericContainer),
         Kind::Text if element.heading.is_some() => Some(Role::Heading),
         Kind::Text => Some(Role::Paragraph),
-        Kind::Span => None,
+        Kind::Span | Kind::Break => None,
         Kind::Button => Some(Role::Button),
         Kind::Link => Some(Role::Link),
         Kind::TextInput => None,
@@ -207,7 +207,7 @@ fn label(tree: &Tree, id: Id) -> String {
     let own = tree.element(id).text.clone();
     tree.children(id)
         .iter()
-        .fold(own, |words, &child| words + &tree.element(child).text)
+        .fold(own, |words, &child| words + tree.element(child).words())
 }
 
 fn node(element: &Element) -> Node {

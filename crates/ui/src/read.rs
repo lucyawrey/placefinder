@@ -16,7 +16,8 @@ const CLASS: &str = include_str!("ui.check");
 pub enum ReadError {
     /// Check's error, which it formats for people.
     Invalid(String),
-    /// A `Span` outside a `Text`, or a `Text` holding something other than spans and links.
+    /// A `Span` or `Break` outside a `Text`, or a `Text` holding something other than spans, breaks
+    /// and links.
     Misplaced(Kind),
     /// An image whose `src` climbs out of the Place's folder.
     OutsidePlace(String),
@@ -37,9 +38,9 @@ pub fn read(path: &str, text: &str) -> Result<Tree, ReadError> {
 
 fn check(read: &Read, parent: Option<Kind>) -> Result<(), ReadError> {
     let kind = read.element.kind;
-    let inline = matches!(kind, Kind::Span | Kind::Link);
-    if (kind == Kind::Span && parent != Some(Kind::Text)) || (parent == Some(Kind::Text) && !inline)
-    {
+    let inline = matches!(kind, Kind::Span | Kind::Break | Kind::Link);
+    let text_only = matches!(kind, Kind::Span | Kind::Break);
+    if (text_only && parent != Some(Kind::Text)) || (parent == Some(Kind::Text) && !inline) {
         return Err(ReadError::Misplaced(kind));
     }
     if kind == Kind::Image && leaves_folder(&read.element.src) {

@@ -12,7 +12,7 @@ fn a_cml_file_loads_into_the_tree() {
     let tree = read(
         "page.cml",
         "<Box padding=M background=Rgb(1, 2, 3)>
-          <Text color=Accent><Span>Go to </Span><Link target=\"meadow\">Meadow</Link></Text>
+          <Text color=Accent><Span>Go to </Span><Break/><Link target=\"meadow\">Meadow</Link></Text>
           <Button>Save</Button>
           <TextInput value=\"x\"/>
           <Image src=\"art/a.png\" width=Px(40)/>
@@ -25,8 +25,8 @@ fn a_cml_file_loads_into_the_tree() {
     use Kind::*;
     assert_eq!(kinds(&tree, root), [Text, Button, TextInput, Image]);
     let line = tree.children(root)[0];
-    assert_eq!(kinds(&tree, line), [Span, Link]);
-    let [span, link] = tree.children(line) else {
+    assert_eq!(kinds(&tree, line), [Span, Break, Link]);
+    let [span, _, link] = tree.children(line) else {
         panic!()
     };
     assert_eq!(tree.element(*span).text, "Go to ");
@@ -54,6 +54,7 @@ fn spans_go_only_in_text_and_text_holds_only_spans_and_links() {
         "<Box><Span>a</Span></Box>",
         "<Text><Box/></Text>",
         "<Span>a</Span>",
+        "<Box><Break/></Box>",
     ] {
         assert!(
             matches!(read("page.cml", page), Err(ReadError::Misplaced(_))),

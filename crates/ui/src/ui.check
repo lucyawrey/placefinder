@@ -123,6 +123,8 @@ class Text: Element {
   let radius: Space? = None
 }
 
+class Break: Element {}
+
 class Span: Element {
   let text: String
   let color: Color? = None

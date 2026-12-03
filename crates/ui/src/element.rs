@@ -6,6 +6,7 @@ pub enum Kind {
     Box,
     Text,
     Span,
+    Break,
     Button,
     Link,
     TextInput,
@@ -60,6 +61,14 @@ impl Element {
             Heading::H2 => TextSize::L,
             _ => TextSize::M,
         }))
+    }
+
+    /// The words it adds to its `Text`: a line break for a `Break`.
+    pub fn words(&self) -> &str {
+        match self.kind {
+            Kind::Break => "\n",
+            _ => &self.text,
+        }
     }
 
     pub fn pressable(&self) -> bool {
