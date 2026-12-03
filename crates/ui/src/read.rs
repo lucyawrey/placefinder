@@ -20,6 +20,8 @@ pub enum ReadError {
     Misplaced(Kind),
     /// An image whose `src` climbs out of the Place's folder.
     OutsidePlace(String),
+    /// A heading level outside 1 to 6.
+    HeadingLevel(i64),
 }
 
 /// Reads a `.cml` file, checked against `ui.check`, into a tree.
@@ -44,6 +46,9 @@ fn check(read: &Read, parent: Option<Kind>) -> Result<(), ReadError> {
     }
     if kind == Kind::Image && leaves_folder(&read.element.src) {
         return Err(ReadError::OutsidePlace(read.element.src.clone()));
+    }
+    if let Some(level) = read.element.heading.filter(|l| !(1..=6).contains(l)) {
+        return Err(ReadError::HeadingLevel(level));
     }
     read.children.iter().try_for_each(|c| check(c, Some(kind)))
 }

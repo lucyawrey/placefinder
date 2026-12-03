@@ -26,6 +26,8 @@ pub struct Element {
     /// An `Image`'s file, relative to the Place.
     pub src: String,
     pub value: String,
+    /// A `Text`'s heading level, 1 to 6.
+    pub heading: Option<i64>,
     pub pressable: bool,
     pub focusable: bool,
     pub direction: Option<Direction>,
@@ -50,6 +52,15 @@ impl Element {
             kind,
             ..Element::default()
         }
+    }
+
+    /// Its own `font_size`, else its heading level's.
+    pub fn own_font_size(&self) -> Option<TextSize> {
+        self.font_size.or(self.heading.map(|level| match level {
+            1 => TextSize::Xl,
+            2 => TextSize::L,
+            _ => TextSize::M,
+        }))
     }
 
     pub fn pressable(&self) -> bool {

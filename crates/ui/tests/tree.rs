@@ -62,6 +62,22 @@ fn text_properties_inherit_and_others_dont() {
 }
 
 #[test]
+fn a_heading_sets_the_font_size_unless_font_size_is_given() {
+    let mut tree = Tree::new(Element::new(Kind::Box));
+    let root = tree.root();
+    let heading = tree.append(
+        root,
+        Element {
+            heading: Some(2),
+            ..text("a")
+        },
+    );
+    assert_eq!(tree.font_size(heading), TextSize::L);
+    tree.update(heading, |e| e.font_size = Some(TextSize::S));
+    assert_eq!(tree.font_size(heading), TextSize::S);
+}
+
+#[test]
 fn tokens_resolve_to_values_and_numbers_pass_through() {
     assert!(Space::S.px() < Space::M.px() && Space::M.px() < Space::L.px());
     assert_eq!(Space::Px(12.0).px(), 12.0);

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use accesskit::{Node as Access, Role};
 use bevy::a11y::AccessibilityNode;
 use bevy::input_focus::tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin};
-use bevy::input_focus::{InputFocus, InputFocusVisible};
+use bevy::input_focus::{InputFocus, InputFocusPlugin, InputFocusVisible};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::{EditableText, FontSize, TextCursorStyle};
@@ -18,6 +18,9 @@ pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<InputFocusPlugin>() {
+            app.add_plugins(InputFocusPlugin);
+        }
         if !app.is_plugin_added::<TabNavigationPlugin>() {
             app.add_plugins(TabNavigationPlugin);
         }
@@ -167,6 +170,9 @@ fn draw_element(entity: &mut EntityCommands, tree: &Tree, id: Id, image: Option<
         if !label.is_empty() {
             access.set_label(label);
         }
+        if let Some(level) = element.heading {
+            access.set_level(level as usize);
+        }
         entity.insert(AccessibilityNode(access));
     }
     if element.pressable() {
@@ -186,6 +192,7 @@ fn role(element: &Element) -> Option<Role> {
     match element.kind {
         Kind::Box if element.pressable() => Some(Role::Button),
         Kind::Box => Some(Role::GenericContainer),
+        Kind::Text if element.heading.is_some() => Some(Role::Heading),
         Kind::Text => Some(Role::Paragraph),
         Kind::Span => None,
         Kind::Button => Some(Role::Button),

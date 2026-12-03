@@ -130,9 +130,9 @@ impl Tree {
 
     pub fn update(&mut self, id: Id, change: impl FnOnce(&mut Element)) {
         let element = &mut self.node_mut(id).element;
-        let inherited = (element.color, element.font_size);
+        let inherited = (element.color, element.own_font_size());
         change(element);
-        if inherited == (element.color, element.font_size) {
+        if inherited == (element.color, element.own_font_size()) {
             self.changes.updated.insert(id);
         } else {
             let all = self.descendants(id);
@@ -146,7 +146,8 @@ impl Tree {
     }
 
     pub fn font_size(&self, id: Id) -> TextSize {
-        self.inherited(id, |e| e.font_size).unwrap_or(TextSize::M)
+        self.inherited(id, Element::own_font_size)
+            .unwrap_or(TextSize::M)
     }
 
     fn inherited<T>(&self, id: Id, field: impl Fn(&Element) -> Option<T>) -> Option<T> {
