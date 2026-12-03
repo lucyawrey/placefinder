@@ -2,9 +2,11 @@ use std::collections::HashMap;
 
 use accesskit::{Node as Access, Role};
 use bevy::a11y::AccessibilityNode;
-use bevy::input_focus::tab_navigation::{TabGroup, TabIndex};
+use bevy::input_focus::tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin};
+use bevy::input_focus::{InputFocus, InputFocusVisible};
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::text::{EditableText, FontSize};
+use bevy::text::{EditableText, FontSize, TextCursorStyle};
 use bevy::ui::{Pressed, UiSystems};
 use bevy::ui_widgets::{Activate, Button as Pressable, TextInput as Editable};
 
@@ -16,11 +18,14 @@ pub struct UiPlugin;
 
 impl Plugin for UiPlugin {
     fn build(&self, app: &mut App) {
+        if !app.is_plugin_added::<TabNavigationPlugin>() {
+            app.add_plugins(TabNavigationPlugin);
+        }
         app.add_message::<FollowLink>()
             .add_message::<Activated>()
             .add_systems(
                 PostUpdate,
-                (start, draw, show_pressed)
+                (start, draw, show_state, show_focus)
                     .chain()
                     .before(UiSystems::Prepare),
             )
@@ -141,7 +146,15 @@ fn draw_element(entity: &mut EntityCommands, tree: &Tree, id: Id, image: Option<
     }
     match kind {
         Kind::TextInput => {
-            entity.insert((Editable, EditableText::new(&element.value)));
+            entity.insert((
+                Editable,
+                EditableText::new(&element.value),
+                TextCursorStyle {
+                    color: color(element::Color::Foreground),
+                    selection_color: color(element::Color::Accent),
+                    ..default()
+                },
+            ));
         }
         Kind::Image => {
             entity.insert(ImageNode::new(image.unwrap_or_default()));
@@ -157,9 +170,9 @@ fn draw_element(entity: &mut EntityCommands, tree: &Tree, id: Id, image: Option<
         entity.insert(AccessibilityNode(access));
     }
     if element.pressable() {
-        entity.insert(Pressable);
+        entity.insert((Pressable, Hovered::default()));
     } else {
-        entity.remove::<Pressable>();
+        entity.remove::<(Pressable, Hovered)>();
     }
     if element.focusable() {
         entity.insert(TabIndex(0));
@@ -257,31 +270,62 @@ fn color(token: element::Color) -> Color {
     Color::srgba(r, g, b, a)
 }
 
-/// Darkens what's pressed the frame it's pressed, before what pressing does.
-fn show_pressed(
-    pressed: Query<Entity, Added<Pressed>>,
+/// Shades what's hovered or pressed the frame it changes, before what pressing does.
+fn show_state(
+    changed: Query<Entity, Or<(Added<Pressed>, Changed<Hovered>)>>,
     mut released: RemovedComponents<Pressed>,
     roots: Query<&UiRoot>,
     mut drawn: Query<(
         &Draws,
         Has<Pressed>,
+        Option<&Hovered>,
         Option<&mut BackgroundColor>,
-        &mut TextColor,
+        Option<&mut TextColor>,
     )>,
 ) {
-    for entity in pressed.iter().chain(released.read()) {
-        let Ok((draws, is_pressed, background_color, mut words)) = drawn.get_mut(entity) else {
+    for entity in changed.iter().chain(released.read()) {
+        let Ok((draws, is_pressed, hovered, background_color, words)) = drawn.get_mut(entity)
+        else {
             continue;
         };
         let Ok(ui) = roots.get(draws.root) else {
             continue;
         };
         let element = ui.tree.element(draws.id);
-        let shade = |c: Color| if is_pressed { c.darker(0.15) } else { c };
+        let shade = |c: Color| match (is_pressed, hovered.is_some_and(Hovered::get)) {
+            (true, _) => c.darker(0.15),
+            (false, true) => c.lighter(0.06),
+            (false, false) => c,
+        };
         if let Some(mut background_color) = background_color {
             background_color.0 = shade(background(element));
         }
-        words.0 = shade(color(text_color(&ui.tree, draws.id)));
+        if let Some(mut words) = words {
+            words.0 = shade(color(text_color(&ui.tree, draws.id)));
+        }
+    }
+}
+
+/// Outlines what has focus while focus is shown, as after Tab.
+fn show_focus(
+    focus: Res<InputFocus>,
+    visible: Res<InputFocusVisible>,
+    outlined: Query<Entity, With<Outline>>,
+    nodes: Query<(), With<Node>>,
+    mut commands: Commands,
+) {
+    if !focus.is_changed() && !visible.is_changed() {
+        return;
+    }
+    for entity in &outlined {
+        commands.entity(entity).remove::<Outline>();
+    }
+    if let Some(entity) = focus.get().filter(|e| visible.0 && nodes.contains(*e)) {
+        commands.entity(entity).insert(Outline {
+            width: px(2),
+            offset: px(2),
+            color: color(element::Color::Accent),
+        });
     }
 }
 
