@@ -26,8 +26,7 @@ pub struct Element {
     /// An `Image`'s file, relative to the Place.
     pub src: String,
     pub value: String,
-    /// A `Text`'s heading level, 1 to 6.
-    pub heading: Option<i64>,
+    pub heading: Option<Heading>,
     pub pressable: bool,
     pub focusable: bool,
     pub direction: Option<Direction>,
@@ -56,9 +55,9 @@ impl Element {
 
     /// Its own `font_size`, else its heading level's.
     pub fn own_font_size(&self) -> Option<TextSize> {
-        self.font_size.or(self.heading.map(|level| match level {
-            1 => TextSize::Xl,
-            2 => TextSize::L,
+        self.font_size.or(self.heading.map(|heading| match heading {
+            Heading::H1 => TextSize::Xl,
+            Heading::H2 => TextSize::L,
             _ => TextSize::M,
         }))
     }
@@ -82,6 +81,16 @@ pub enum Space {
     L,
     Xl,
     Px(f32),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub enum Heading {
+    H1,
+    H2,
+    H3,
+    H4,
+    H5,
+    H6,
 }
 
 impl Space {

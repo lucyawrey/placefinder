@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use ui::{Changes, Color, Element, Kind, Space, TextSize, Tree};
+use ui::{Changes, Color, Element, Heading, Kind, Space, TextSize, Tree};
 
 fn text(words: &str) -> Element {
     Element {
@@ -68,7 +68,7 @@ fn a_heading_sets_the_font_size_unless_font_size_is_given() {
     let heading = tree.append(
         root,
         Element {
-            heading: Some(2),
+            heading: Some(Heading::H2),
             ..text("a")
         },
     );

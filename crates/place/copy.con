@@ -20,7 +20,6 @@ no_scene_or_ui = "[a manifest with neither a scene nor a ui]"
 no_spawn = "[a manifest with a scene but no spawn]"
 field_needs_scene = "[a field only a Place with a scene can have, in a ui-only Place: {field}]"
 element_misplaced = "[a UI element where it can't go: {element}]"
-heading_level = "[a heading level outside 1 to 6: {level}]"
 scene_without_scene = "[a scene file with no scene in it: {scene}]"
 load_failed = "[error shown when a Place fails to load, with the reason] {reason}"
 

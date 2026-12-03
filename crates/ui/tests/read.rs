@@ -63,17 +63,6 @@ fn spans_go_only_in_text_and_text_holds_only_spans_and_links() {
 }
 
 #[test]
-fn a_heading_level_outside_1_to_6_is_refused() {
-    assert!(read("page.cml", "<Text heading=6>a</Text>").is_ok());
-    for level in [0, 7] {
-        assert_eq!(
-            read("page.cml", &format!("<Text heading={level}>a</Text>")).err(),
-            Some(ReadError::HeadingLevel(level))
-        );
-    }
-}
-
-#[test]
 fn an_image_outside_the_places_folder_is_refused() {
     assert!(read("page.cml", "<Image src=\"a/../b.png\"/>").is_ok());
     for src in ["../b.png", "a/../../b.png"] {

@@ -152,9 +152,6 @@ fn load(address: &Address) -> Loaded {
             place::Text::element_misplaced.fill(&[("element", &format!("{kind:?}"))])
         }
         ui::ReadError::OutsidePlace(src) => place::Text::file_outside_place.fill(&[("path", &src)]),
-        ui::ReadError::HeadingLevel(level) => {
-            place::Text::heading_level.fill(&[("level", &level.to_string())])
-        }
     })?;
     Ok((base, manifest, Some(tree)))
 }

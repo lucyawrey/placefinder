@@ -42,7 +42,6 @@ texts! {
     no_spawn,
     field_needs_scene,
     element_misplaced,
-    heading_level,
     scene_without_scene,
     go_button,
     load_failed,

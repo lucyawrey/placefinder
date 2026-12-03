@@ -1,5 +1,5 @@
 <Box padding=L gap=M width=Fill height=Fill>
-  <Text heading=1>[page heading]</Text>
+  <Text heading=H1>[page heading]</Text>
   <Text><Span>[sentence leading into a link] </Span><Link target="..#ui-test">[link home]</Link><Span>. [sentence leading into a second link] </Span><Link target="../meadow#home">[link to Meadow]</Link></Text>
   <Box direction=Row gap=M align=Center>
     <Button>[button label]</Button>

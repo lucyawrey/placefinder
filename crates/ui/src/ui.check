@@ -17,6 +17,15 @@ enum TextSize {
   Px(Float)
 }
 
+enum Heading {
+  H1
+  H2
+  H3
+  H4
+  H5
+  H6
+}
+
 enum Color {
   Background
   Surface
@@ -96,7 +105,7 @@ class Button: Element {
 
 class Text: Element {
   let text: String = ""
-  let heading: Int? = None
+  let heading: Heading? = None
   let children: Element[] = []
   let direction: Direction? = None
   let gap: Space? = None

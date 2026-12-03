@@ -170,8 +170,8 @@ fn draw_element(entity: &mut EntityCommands, tree: &Tree, id: Id, image: Option<
         if !label.is_empty() {
             access.set_label(label);
         }
-        if let Some(level) = element.heading {
-            access.set_level(level as usize);
+        if let Some(heading) = element.heading {
+            access.set_level(heading as usize + 1);
         }
         entity.insert(AccessibilityNode(access));
     }
