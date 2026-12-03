@@ -83,6 +83,7 @@ fn main() {
         labels::LabelsPlugin,
         sky::SkyPlugin,
         address_bar::AddressBarPlugin,
+        ui::UiPlugin,
     ));
     if vr {
         app.add_plugins(vr::VrPlugin);
