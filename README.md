@@ -40,7 +40,7 @@ A Place's folder holds its manifest as `place.con`, or as `place.json` instead.
 Play in a VR headset with `--vr`, which needs an OpenXR runtime (such as SteamVR, Monado or WiVRn). Without one, the client runs on the desktop.
 
 ```
-cargo run -p client -- --vr
+cargo run --release -p client -- --vr places
 ```
 
 Serve a folder of Places on a small HTTP server, then open one over HTTP:
