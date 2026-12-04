@@ -1,4 +1,4 @@
-use motor::{Input, Settings, State, Vec3, World, spawn, step};
+use motor::{Input, Settings, State, Vec3, World, shift, spawn, step};
 use parry3d::glamx::Quat;
 
 const DT: f32 = 1.0 / 64.0;
@@ -177,6 +177,30 @@ fn slides_along_a_wall_hit_at_an_angle() {
     let state = walk(&world, Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0), 1.0);
     assert!(state.feet.x < 0.75, "{state:?}");
     assert!(state.feet.z > 1.5, "{state:?}");
+}
+
+#[test]
+fn a_shift_stops_at_a_wall() {
+    let world = wall_at_x_one();
+    let state = settle(&world, State::at(Vec3::ZERO));
+    let state = shift(&world, &Settings::default(), state, Vec3::X * 2.0);
+    assert!(state.feet.x > 0.6 && state.feet.x < 0.75, "{state:?}");
+}
+
+#[test]
+fn sees_how_far_a_point_is_behind_a_wall() {
+    let world = wall_at_x_one();
+    let eye = Vec3::new(0.0, 1.6, 0.0);
+    assert_eq!(world.blocked(eye, Vec3::new(0.9, 1.6, 0.0)), 0.0);
+    let depth = world.blocked(eye, Vec3::new(1.2, 1.6, 0.0));
+    assert!((depth - 0.2).abs() < 1e-4, "{depth}");
+}
+
+fn wall_at_x_one() -> World {
+    Shapes::default()
+        .floor(0.0, 6)
+        .block(Vec3::new(1.0, 0.0, -6.0), Vec3::new(2.0, 3.0, 6.0))
+        .world()
 }
 
 #[test]
