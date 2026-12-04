@@ -18,6 +18,7 @@ mod vr;
 use bevy::asset::AssetMetaCheck;
 use bevy::log::{DEFAULT_FILTER, LogPlugin};
 use bevy::prelude::*;
+use bevy::window::PresentMode;
 
 /// `client [--vr] [--mcp [port]] [address]`: opens the Placefinder prototype at the address if one
 /// is given, else at the home Place, in a headset if `--vr` is given and serving the developer MCP
@@ -66,6 +67,13 @@ fn main() {
                 // The AppImage's desktop file name, so Wayland desktops show its icon.
                 primary_window: Some(Window {
                     name: Some("placefinder".into()),
+                    // The headset paces frames; waiting on the monitor's vsync too caps them
+                    // at its refresh rate, below the headset's.
+                    present_mode: if vr {
+                        PresentMode::AutoNoVsync
+                    } else {
+                        PresentMode::default()
+                    },
                     ..default()
                 }),
                 ..default()
