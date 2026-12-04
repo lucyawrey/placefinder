@@ -32,7 +32,7 @@ impl Plugin for PlayerPlugin {
                     .chain()
                     .after(Traveling),
             )
-            .add_systems(FixedUpdate, walk)
+            .add_systems(FixedUpdate, walk.in_set(Walking))
             .add_observer(scene_ready);
     }
 }
@@ -74,11 +74,23 @@ impl Player {
     pub fn wish(&mut self, wish: Vec3) {
         self.input.wish = wish;
     }
+
+    /// Moves the feet across the ground by `by`, colliding as walking does, and returns how far
+    /// they went.
+    pub fn shift(&mut self, world: &motor::World, settings: &Settings, by: Vec3) -> Vec3 {
+        let from = self.state.feet;
+        self.state = motor::shift(world, settings, self.state, by);
+        self.state.feet - from
+    }
 }
 
 /// Where `place_on_arrival` runs: the player is on the arrival point after it.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Arriving;
+
+/// Where `walk` runs, in `FixedUpdate`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Walking;
 
 /// Where `show` runs, drawing the player from their feet.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -89,7 +101,7 @@ pub struct Movement(pub Settings);
 
 /// The current Place's collision world, `None` until its scene has spawned.
 #[derive(Resource, Default)]
-enum Collision {
+pub enum Collision {
     #[default]
     None,
     /// The scene has spawned; its world transforms are ready next frame.

@@ -1,3 +1,4 @@
+use bevy::light::NotShadowCaster;
 use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
 use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBinding};
@@ -8,12 +9,12 @@ use bevy_mod_openxr::resources::OxrInstance;
 use bevy_mod_openxr::session::OxrSession;
 use bevy_mod_openxr::spaces::OxrSpaceLocationFlags;
 use bevy_mod_xr::camera::XrCamera;
-use bevy_mod_xr::session::{XrSessionCreated, XrTrackingRoot, session_available};
+use bevy_mod_xr::session::{XrSessionCreated, XrTracker, XrTrackingRoot, session_available};
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::PI;
 
 use crate::places::{Arrived, Status};
-use crate::player::{Arriving, Eye, Player, Showing};
+use crate::player::{Arriving, Collision, Eye, Movement, Player, Showing, Walking};
 use crate::sky::{self, Gradient};
 
 /// Plays in a headset through OpenXR: the headset's floor follows the player's feet and yaw.
@@ -23,6 +24,8 @@ impl Plugin for VrPlugin {
     fn build(&self, app: &mut App) {
         app.insert_resource(Recenter(true))
             .init_resource::<SnapTurn>()
+            .init_resource::<Room>()
+            .init_resource::<Veil>()
             .add_systems(Startup, unavailable.run_if(not(session_available)))
             .add_systems(Startup, create_actions.run_if(session_available))
             .add_systems(PostStartup, follow_player)
@@ -38,12 +41,17 @@ impl Plugin for VrPlugin {
                 Update,
                 (
                     arrive,
-                    (recenter, turn, walk, mirror).run_if(openxr_session_running),
+                    (recenter, turn, walk, show_room, mirror).run_if(openxr_session_running),
                 )
                     .chain()
                     .after(Arriving)
                     .before(Showing),
             )
+            .add_systems(
+                FixedUpdate,
+                follow_head.after(Walking).run_if(openxr_session_running),
+            )
+            .add_systems(Update, fade.after(Showing).run_if(openxr_session_running))
             .add_observer(camera_added);
     }
 }
@@ -52,6 +60,13 @@ impl Plugin for VrPlugin {
 /// after arrivals that don't come through a linked Portal.
 #[derive(Resource)]
 struct Recenter(bool);
+
+/// The tracking root's offset from the feet, in the player's frame, at the last two ticks.
+#[derive(Resource, Default)]
+struct Room {
+    previous: Vec3,
+    now: Vec3,
+}
 
 /// Whether the turn stick has come back to the middle since the last snap turn.
 #[derive(Resource)]
@@ -64,6 +79,10 @@ impl Default for SnapTurn {
 }
 
 const SNAP: f32 = PI / 6.0;
+/// How far, in meters, the head goes from the body before pulling it along.
+const LEASH: f32 = 0.25;
+/// How far into a wall, in meters, the head goes before the view is black.
+const FADE: f32 = 0.1;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
@@ -81,6 +100,43 @@ struct Head;
 
 #[derive(Component)]
 struct LeftAim;
+
+/// A black square just past each camera's near plane, covering its whole view, that `fade` shows
+/// when the head is in a wall. A shape around the head would be cut off at the edges of a
+/// headset's wide view, where it comes nearer than the near plane.
+#[derive(Resource)]
+struct Veil {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+}
+
+impl FromWorld for Veil {
+    fn from_world(world: &mut World) -> Self {
+        let mesh = world
+            .resource_mut::<Assets<Mesh>>()
+            .add(Rectangle::new(4.0, 4.0));
+        let material = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial {
+                base_color: Color::BLACK.with_alpha(0.0),
+                alpha_mode: AlphaMode::Blend,
+                unlit: true,
+                ..default()
+            });
+        Veil { mesh, material }
+    }
+}
+
+impl Veil {
+    fn bundle(&self) -> impl Bundle {
+        (
+            Mesh3d(self.mesh.clone()),
+            MeshMaterial3d(self.material.clone()),
+            NotShadowCaster,
+            Transform::from_xyz(0.0, 0.0, -0.11),
+        )
+    }
+}
 
 fn unavailable() {
     error!("{}", place::Text::vr_unavailable.get());
@@ -143,9 +199,12 @@ fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSugges
 fn follow_player(
     root: Single<Entity, With<XrTrackingRoot>>,
     player: Single<Entity, With<Player>>,
+    eye: Single<Entity, With<Eye>>,
+    veil: Res<Veil>,
     mut commands: Commands,
 ) {
     commands.entity(*player).add_child(*root);
+    commands.entity(*eye).with_child(veil.bundle());
 }
 
 fn start(
@@ -162,18 +221,19 @@ fn start(
     let aim = session
         .create_action_space(&actions.aim, Path::NULL, Isometry3d::IDENTITY)
         .expect("aim is a pose action");
-    commands.spawn((head.0, Head));
-    commands.spawn((aim, LeftAim));
+    commands.spawn((head.0, Head, XrTracker));
+    commands.spawn((aim, LeftAim, XrTracker));
     recenter.0 = true;
 }
 
 /// Shows the headset's view in the desktop window: `Eye` and the tracking root are both
-/// children of the player, so the head's pose on the floor is also the eye's.
+/// children of the player.
 fn mirror(
     head: Single<&Transform, With<Head>>,
-    mut eye: Single<&mut Transform, (With<Eye>, Without<Head>)>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    mut eye: Single<&mut Transform, (With<Eye>, Without<Head>, Without<XrTrackingRoot>)>,
 ) {
-    **eye = **head;
+    **eye = root.mul_transform(**head);
 }
 
 fn sync_actions(actions: Res<Actions>, mut sync: MessageWriter<OxrSyncActionSet>) {
@@ -185,10 +245,13 @@ fn camera_added(
     added: On<Add<XrCamera>>,
     status: Res<Status>,
     gradient: Res<Gradient>,
+    veil: Res<Veil>,
     mut commands: Commands,
 ) {
     let mut camera = commands.entity(added.entity);
-    camera.insert((sky::camera(), ScreenSpaceTransmission::default()));
+    camera
+        .insert((sky::camera(), ScreenSpaceTransmission::default()))
+        .with_child(veil.bundle());
     if let Some(current) = &status.current {
         sky::show(&mut camera, current.manifest.sky, &gradient);
     }
@@ -217,6 +280,7 @@ fn arrive(
 
 fn recenter(
     mut recenter: ResMut<Recenter>,
+    mut room: ResMut<Room>,
     head: Single<(&Transform, &OxrSpaceLocationFlags), With<Head>>,
     mut player: Single<(&mut Transform, &mut Player), Without<Head>>,
 ) {
@@ -224,17 +288,75 @@ fn recenter(
     if !recenter.0 || !flags.pos_valid() || !flags.rot_valid() {
         return;
     }
+    info!("Head height: {:.2} m", head.translation.y);
     let (transform, player) = &mut *player;
-    let yaw = player.yaw() - yaw_of(head.rotation);
-    let feet = feet_under(player.feet(), head.translation, yaw);
+    let (feet, yaw) = (player.feet(), player.yaw() - yaw_of(head.rotation));
     player.teleport(transform, feet, yaw);
+    room.now = -flat(head.translation);
+    room.previous = room.now;
     recenter.0 = false;
+}
+
+/// Pulls the body after the head as the player walks in their room, as far as walls let it.
+/// Leaning, within `LEASH` of the body, doesn't move it. The room stays put in the world; only
+/// the stick, turns and arrivals move it.
+fn follow_head(
+    head: Single<&Transform, With<Head>>,
+    collision: Res<Collision>,
+    movement: Res<Movement>,
+    mut room: ResMut<Room>,
+    mut player: Single<&mut Player>,
+) {
+    room.previous = room.now;
+    let Collision::Built(world) = &*collision else {
+        return;
+    };
+    let offset = room.now + flat(head.translation);
+    let pull = offset.length() - LEASH;
+    if pull <= 0.0 {
+        return;
+    }
+    let turn = Quat::from_rotation_y(player.yaw());
+    let moved = player.shift(world, &movement.0, turn * offset.normalize() * pull);
+    room.now -= turn.inverse() * flat(moved);
+}
+
+/// Darkens the view as the head goes into a wall the body couldn't follow it through.
+fn fade(
+    collision: Res<Collision>,
+    head: Single<&Transform, With<Head>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    player: Single<&Transform, With<Player>>,
+    veil: Res<Veil>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let depth = match &*collision {
+        Collision::Built(world) => {
+            let seen = player.mul_transform(root.mul_transform(**head)).translation;
+            let body = player.translation + Vec3::Y * head.translation.y;
+            world.blocked(body, seen)
+        }
+        _ => 0.0,
+    };
+    if let Some(mut material) = materials.get_mut(&veil.material) {
+        material.base_color.set_alpha((depth / FADE).min(1.0));
+    }
+}
+
+/// Draws the room between its last two ticks, as `show` draws the feet.
+fn show_room(
+    time: Res<Time<Fixed>>,
+    room: Res<Room>,
+    mut root: Single<&mut Transform, With<XrTrackingRoot>>,
+) {
+    root.translation = room.previous.lerp(room.now, time.overstep_fraction());
 }
 
 fn turn(
     actions: Res<Actions>,
     session: Res<OxrSession>,
     mut armed: ResMut<SnapTurn>,
+    mut room: ResMut<Room>,
     head: Single<&Transform, With<Head>>,
     mut player: Single<(&mut Transform, &mut Player), Without<Head>>,
 ) {
@@ -250,9 +372,13 @@ fn turn(
     }
     armed.0 = false;
     let (transform, player) = &mut *player;
-    let spot = player.feet() + Quat::from_rotation_y(player.yaw()) * flat(head.translation);
-    let yaw = player.yaw() - SNAP * x.signum();
-    player.teleport(transform, feet_under(spot, head.translation, yaw), yaw);
+    let angle = SNAP * x.signum();
+    let (feet, yaw) = (player.feet(), player.yaw() - angle);
+    player.teleport(transform, feet, yaw);
+    // The room turns about the head, which can be up to `LEASH` from the feet.
+    let head = flat(head.translation);
+    room.now = Quat::from_rotation_y(angle) * (room.now + head) - head;
+    room.previous = room.now;
 }
 
 fn walk(
@@ -280,39 +406,13 @@ fn yaw_of(rotation: Quat) -> f32 {
     (-forward.x).atan2(-forward.z)
 }
 
-/// The feet that put the head over `spot`, with the player turned to `yaw`. `head` is the
-/// head's position on the headset's floor, which turns with the player about the feet.
-fn feet_under(spot: Vec3, head: Vec3, yaw: f32) -> Vec3 {
-    spot - Quat::from_rotation_y(yaw) * flat(head)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn head_in_world(feet: Vec3, head: Vec3, yaw: f32) -> Vec3 {
-        feet + Quat::from_rotation_y(yaw) * head
-    }
-
     #[test]
-    fn recentering_puts_the_head_over_the_arrival_facing_its_yaw() {
-        let head = Transform::from_xyz(0.4, 1.7, -0.3).with_rotation(Quat::from_rotation_y(0.5));
-        let (arrival, arrival_yaw) = (Vec3::new(3.0, 1.0, -2.0), 1.2);
-        let yaw = arrival_yaw - yaw_of(head.rotation);
-        let feet = feet_under(arrival, head.translation, yaw);
-        let landed = head_in_world(feet, head.translation, yaw);
-        assert!(landed.xz().distance(arrival.xz()) < 1e-5);
-        assert_eq!(feet.y, arrival.y);
-        assert!((yaw + yaw_of(head.rotation) - arrival_yaw).abs() < 1e-5);
-    }
-
-    #[test]
-    fn a_snap_turn_keeps_the_head_where_it_is() {
-        let (feet, head, yaw) = (Vec3::new(1.0, 0.0, 2.0), Vec3::new(0.5, 1.6, 0.2), 0.3);
-        let before = head_in_world(feet, head, yaw);
-        let spot = feet + Quat::from_rotation_y(yaw) * flat(head);
-        let turned = yaw - SNAP;
-        let after = head_in_world(feet_under(spot, head, turned), head, turned);
-        assert!(before.distance(after) < 1e-5);
+    fn a_heads_yaw_ignores_its_pitch() {
+        let rotation = Quat::from_rotation_y(0.5) * Quat::from_rotation_x(-0.4);
+        assert!((yaw_of(rotation) - 0.5).abs() < 1e-5);
     }
 }
