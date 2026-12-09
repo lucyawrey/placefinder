@@ -58,14 +58,9 @@ impl Player {
         self.state.velocity
     }
 
-    pub fn feet(&self) -> Vec3 {
-        self.state.feet
-    }
-
-    /// Moves the feet and turns the player at once, with no slide drawn between.
-    pub fn teleport(&mut self, transform: &mut Transform, feet: Vec3, yaw: f32) {
-        self.state.feet = feet;
-        self.previous = feet;
+    /// Turns the player at once, with no slide drawn from the last tick.
+    pub fn face(&mut self, transform: &mut Transform, yaw: f32) {
+        self.previous = self.state.feet;
         self.yaw = yaw;
         transform.rotation = Quat::from_rotation_y(yaw);
     }

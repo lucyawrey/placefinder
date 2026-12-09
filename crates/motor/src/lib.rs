@@ -322,15 +322,9 @@ impl Body<'_> {
                 .world
                 .solids()
                 .filter_map(|solid| {
-                    query::contact(
-                        &Pose::IDENTITY,
-                        solid,
-                        &self.pose(feet),
-                        &self.capsule(),
-                        0.0,
-                    )
-                    .ok()
-                    .flatten()
+                    query::contact(&Pose::IDENTITY, solid, &self.pose(feet), &self.capsule(), 0.0)
+                        .ok()
+                        .flatten()
                 })
                 .min_by(|a, b| a.dist.total_cmp(&b.dist));
             match deepest {

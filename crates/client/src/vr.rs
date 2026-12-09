@@ -1,5 +1,5 @@
-use bevy::pbr::ScreenSpaceTransmission;
 use bevy::camera::Hdr;
+use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
 use bevy::render::view::ColorGrading;
 use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBinding};
@@ -10,7 +10,9 @@ use bevy_mod_openxr::resources::OxrInstance;
 use bevy_mod_openxr::session::OxrSession;
 use bevy_mod_openxr::spaces::OxrSpaceLocationFlags;
 use bevy_mod_xr::camera::XrCamera;
-use bevy_mod_xr::session::{XrSessionCreated, XrTracker, XrTrackingRoot, session_available};
+use bevy_mod_xr::session::{
+    XrPreDestroySession, XrSessionCreated, XrTracker, XrTrackingRoot, session_available,
+};
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -24,7 +26,7 @@ pub struct VrPlugin;
 
 impl Plugin for VrPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(Recenter(true))
+        app.init_resource::<Recenter>()
             .init_resource::<SnapTurn>()
             .init_resource::<Room>()
             .add_systems(Startup, unavailable.run_if(not(session_available)))
@@ -32,6 +34,7 @@ impl Plugin for VrPlugin {
             .add_systems(PostStartup, follow_player)
             .add_systems(OxrSendActionBindings, suggest_bindings)
             .add_systems(XrSessionCreated, start)
+            .add_systems(XrPreDestroySession, end)
             .add_systems(
                 PreUpdate,
                 sync_actions
@@ -59,7 +62,7 @@ impl Plugin for VrPlugin {
 
 /// The head lands on the player's feet and yaw once it's tracked, after the session starts and
 /// after arrivals that don't come through a linked Portal.
-#[derive(Resource)]
+#[derive(Resource, Default)]
 struct Recenter(bool);
 
 /// The tracking root's offset from the feet, in the player's frame, at the last two ticks.
@@ -106,6 +109,9 @@ struct Head;
 
 #[derive(Component)]
 struct LeftAim;
+
+#[derive(Component)]
+struct Grip;
 
 fn unavailable() {
     error!("{}", place::Text::vr_unavailable.get());
@@ -208,13 +214,20 @@ fn start(
         let grip = session
             .create_action_space(grip, Path::NULL, Isometry3d::IDENTITY)
             .expect("grip is a pose action");
-        commands.spawn((grip, XrTracker, Visibility::default())).with_child((
+        commands.spawn((grip, Grip, XrTracker, Visibility::default())).with_child((
             Mesh3d(mesh.clone()),
             MeshMaterial3d(material.clone()),
             Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
         ));
     }
     recenter.0 = true;
+}
+
+/// A session that restarts, as when a headset's stream drops, runs `start` again.
+fn end(spaces: Query<Entity, Or<(With<Head>, With<LeftAim>, With<Grip>)>>, mut commands: Commands) {
+    for space in &spaces {
+        commands.entity(space).despawn();
+    }
 }
 
 /// Shows the headset's view in the desktop window: `Eye` and the tracking root are both
@@ -259,7 +272,8 @@ fn arrive(
     mut recenter: ResMut<Recenter>,
     mut commands: Commands,
 ) {
-    let Some(arrived) = arrived.read().last() else {
+    // A UI-only Place has no spawn, and leaves the player and the sky as they were.
+    let Some(arrived) = arrived.read().last().filter(|a| a.manifest.spawn.is_some()) else {
         return;
     };
     for camera in &cameras {
@@ -270,7 +284,7 @@ fn arrive(
         );
     }
     // A crossing carries the whole floor through the Portal, so the head already lands right.
-    recenter.0 = arrived.crossing.is_none();
+    recenter.0 |= arrived.crossing.is_none();
 }
 
 fn recenter(
@@ -284,11 +298,16 @@ fn recenter(
         return;
     }
     let (transform, player) = &mut *player;
-    let (feet, yaw) = (player.feet(), player.yaw() - yaw_of(head.rotation));
-    player.teleport(transform, feet, yaw);
-    room.now = -flat(head.translation);
+    let yaw;
+    (yaw, room.now) = recentered(player.yaw(), head);
+    player.face(transform, yaw);
     room.previous = room.now;
     recenter.0 = false;
+}
+
+/// The player's yaw and the room's offset that put the head over the feet, facing `yaw`.
+fn recentered(yaw: f32, head: &Transform) -> (f32, Vec3) {
+    (yaw - yaw_of(head.rotation), -flat(head.translation))
 }
 
 /// Pulls the body after the head as the player walks in their room, as far as walls let it.
@@ -296,6 +315,7 @@ fn recenter(
 /// the stick, turns and arrivals move it.
 fn follow_head(
     head: Single<&Transform, With<Head>>,
+    recenter: Res<Recenter>,
     collision: Res<Collision>,
     movement: Res<Movement>,
     mut room: ResMut<Room>,
@@ -305,6 +325,10 @@ fn follow_head(
     let Collision::Built(world) = &*collision else {
         return;
     };
+    // Until the recenter, the head's offset is where the player stands in their room.
+    if recenter.0 {
+        return;
+    }
     let offset = room.now + flat(head.translation);
     let pull = offset.length() - LEASH;
     if pull <= 0.0 {
@@ -383,12 +407,16 @@ fn turn(
     armed.0 = false;
     let (transform, player) = &mut *player;
     let angle = SNAP * x.signum();
-    let (feet, yaw) = (player.feet(), player.yaw() - angle);
-    player.teleport(transform, feet, yaw);
-    // The room turns about the head, which can be up to `LEASH` from the feet.
-    let head = flat(head.translation);
-    room.now = Quat::from_rotation_y(angle) * (room.now + head) - head;
+    let yaw = player.yaw() - angle;
+    player.face(transform, yaw);
+    room.now = turned(room.now, flat(head.translation), angle);
     room.previous = room.now;
+}
+
+/// The room's offset after the player turns by `angle`, which keeps the head where it was: the
+/// room turns about the head, which can be up to `LEASH` from the feet.
+fn turned(room: Vec3, head: Vec3, angle: f32) -> Vec3 {
+    Quat::from_rotation_y(angle) * (room + head) - head
 }
 
 fn walk(
@@ -424,5 +452,26 @@ mod tests {
     fn a_heads_yaw_ignores_its_pitch() {
         let rotation = Quat::from_rotation_y(0.5) * Quat::from_rotation_x(-0.4);
         assert!((yaw_of(rotation) - 0.5).abs() < 1e-5);
+    }
+
+    /// Where the head is from the feet, in the world, for a player's yaw and room offset.
+    fn head_from_feet(yaw: f32, room: Vec3, head: Vec3) -> Vec3 {
+        Quat::from_rotation_y(yaw) * (room + head)
+    }
+
+    #[test]
+    fn a_snap_turn_keeps_the_heads_place() {
+        let (room, head) = (Vec3::new(0.4, 0.0, -1.1), Vec3::new(0.2, 1.6, 0.1));
+        let before = head_from_feet(0.3, room, head);
+        let after = head_from_feet(0.3 - 0.5, turned(room, flat(head), 0.5), head);
+        assert!(before.distance(after) < 1e-5, "{before} {after}");
+    }
+
+    #[test]
+    fn recentering_puts_the_head_over_the_feet_facing_the_players_yaw() {
+        let head = Transform::from_xyz(0.7, 1.6, -0.4).with_rotation(Quat::from_rotation_y(1.2));
+        let (yaw, room) = recentered(0.3, &head);
+        assert!(flat(head_from_feet(yaw, room, head.translation)).length() < 1e-5);
+        assert!((yaw + yaw_of(head.rotation) - 0.3).abs() < 1e-5);
     }
 }
