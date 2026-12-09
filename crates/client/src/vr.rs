@@ -1,6 +1,7 @@
-use bevy::light::NotShadowCaster;
 use bevy::pbr::ScreenSpaceTransmission;
+use bevy::camera::Hdr;
 use bevy::prelude::*;
+use bevy::render::view::ColorGrading;
 use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBinding};
 use bevy_mod_openxr::action_set_attaching::OxrAttachActionSet;
 use bevy_mod_openxr::action_set_syncing::{OxrActionSetSyncSet, OxrSyncActionSet};
@@ -16,6 +17,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use crate::places::{Arrived, Status};
 use crate::player::{Arriving, Collision, Eye, Movement, Player, Showing, Walking};
 use crate::sky::{self, Gradient};
+use place::Sky;
 
 /// Plays in a headset through OpenXR: the headset's floor follows the player's feet and yaw.
 pub struct VrPlugin;
@@ -25,7 +27,6 @@ impl Plugin for VrPlugin {
         app.insert_resource(Recenter(true))
             .init_resource::<SnapTurn>()
             .init_resource::<Room>()
-            .init_resource::<Veil>()
             .add_systems(Startup, unavailable.run_if(not(session_available)))
             .add_systems(Startup, create_actions.run_if(session_available))
             .add_systems(PostStartup, follow_player)
@@ -106,44 +107,6 @@ struct Head;
 #[derive(Component)]
 struct LeftAim;
 
-/// A black square just past each camera's near plane, covering its whole view, that `fade` shows
-/// when the head is in a wall. A shape around the head would be cut off at the edges of a
-/// headset's wide view, where it comes nearer than the near plane.
-#[derive(Resource)]
-struct Veil {
-    mesh: Handle<Mesh>,
-    material: Handle<StandardMaterial>,
-}
-
-impl FromWorld for Veil {
-    fn from_world(world: &mut World) -> Self {
-        let mesh = world
-            .resource_mut::<Assets<Mesh>>()
-            .add(Rectangle::new(4.0, 4.0));
-        let material = world
-            .resource_mut::<Assets<StandardMaterial>>()
-            .add(StandardMaterial {
-                base_color: Color::BLACK.with_alpha(0.0),
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                ..default()
-            });
-        Veil { mesh, material }
-    }
-}
-
-impl Veil {
-    fn bundle(&self) -> impl Bundle {
-        (
-            Mesh3d(self.mesh.clone()),
-            MeshMaterial3d(self.material.clone()),
-            NotShadowCaster,
-            // As close to the near plane as can be: what lies between them draws over the veil.
-            Transform::from_xyz(0.0, 0.0, -NEAR - 0.0005),
-        )
-    }
-}
-
 fn unavailable() {
     error!("{}", place::Text::vr_unavailable.get());
 }
@@ -215,12 +178,9 @@ fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSugges
 fn follow_player(
     root: Single<Entity, With<XrTrackingRoot>>,
     player: Single<Entity, With<Player>>,
-    eye: Single<Entity, With<Eye>>,
-    veil: Res<Veil>,
     mut commands: Commands,
 ) {
     commands.entity(*player).add_child(*root);
-    commands.entity(*eye).with_child(veil.bundle());
 }
 
 fn start(
@@ -276,16 +236,20 @@ fn camera_added(
     added: On<Add<XrCamera>>,
     status: Res<Status>,
     gradient: Res<Gradient>,
-    veil: Res<Veil>,
     mut commands: Commands,
 ) {
     let mut camera = commands.entity(added.entity);
-    camera
-        .insert((sky::camera(), ScreenSpaceTransmission::default()))
-        .with_child(veil.bundle());
+    camera.insert((sky::camera(), ScreenSpaceTransmission::default(), Hdr));
     if let Some(current) = &status.current {
-        sky::show(&mut camera, current.manifest.sky, &gradient);
+        show_sky(&mut camera, current.manifest.sky, &gradient);
     }
+}
+
+/// Keeps `Hdr`, which `sky::show` takes off for some skies: without it the skybox isn't
+/// tonemapped, so `fade`'s exposure wouldn't darken it.
+fn show_sky(camera: &mut EntityCommands, sky: Sky, gradient: &Gradient) {
+    sky::show(camera, sky, gradient);
+    camera.insert(Hdr);
 }
 
 fn arrive(
@@ -299,7 +263,7 @@ fn arrive(
         return;
     };
     for camera in &cameras {
-        sky::show(
+        show_sky(
             &mut commands.entity(camera),
             arrived.manifest.sky,
             &gradient,
@@ -356,11 +320,9 @@ fn follow_head(
 fn fade(
     collision: Res<Collision>,
     head: Single<&Transform, With<Head>>,
-    eyes: Query<(&Transform, &Projection), With<XrCamera>>,
+    mut eyes: Query<(&Transform, &Projection, &mut ColorGrading), With<XrCamera>>,
     root: Single<&Transform, With<XrTrackingRoot>>,
     player: Single<&Transform, With<Player>>,
-    veil: Res<Veil>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     let dark = match &*collision {
         Collision::Built(world) => {
@@ -369,7 +331,7 @@ fn fade(
             let body = player.translation + Vec3::Y * head.translation.y;
             let clearance = eyes
                 .iter()
-                .map(|(eye, projection)| {
+                .map(|(eye, projection, _)| {
                     let eye = room.mul_transform(*eye);
                     let corners = &projection.get_frustum_corners(-NEAR, -NEAR)[..4];
                     let points: Vec<Vec3> = std::iter::once(eye.translation)
@@ -386,8 +348,8 @@ fn fade(
         }
         _ => 0.0,
     };
-    if let Some(mut material) = materials.get_mut(&veil.material) {
-        material.base_color.set_alpha(dark);
+    for (_, _, mut grading) in &mut eyes {
+        grading.global.exposure = (1.0 - dark).log2().max(-30.0);
     }
 }
 
