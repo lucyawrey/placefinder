@@ -81,8 +81,11 @@ impl Default for SnapTurn {
 const SNAP: f32 = PI / 6.0;
 /// How far, in meters, the head goes from the body before pulling it along.
 const LEASH: f32 = 0.25;
-/// How far into a wall, in meters, the head goes before the view is black.
-const FADE: f32 = 0.1;
+/// The XR cameras' near plane, in meters: bevy_mod_xr's default.
+const NEAR: f32 = 0.1;
+/// How near, in meters, what each eye sees up to its near plane comes to a wall before the view
+/// starts to darken. It is black once they touch, before the wall is cut away.
+const FADE: f32 = 0.15;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
@@ -133,7 +136,7 @@ impl Veil {
             Mesh3d(self.mesh.clone()),
             MeshMaterial3d(self.material.clone()),
             NotShadowCaster,
-            Transform::from_xyz(0.0, 0.0, -0.11),
+            Transform::from_xyz(0.0, 0.0, -NEAR - 0.01),
         )
     }
 }
@@ -320,25 +323,43 @@ fn follow_head(
     room.now -= turn.inverse() * flat(moved);
 }
 
-/// Darkens the view as the head goes into a wall the body couldn't follow it through.
+/// Darkens the view as either eye nears a wall, and keeps it black while the head is in one the
+/// body couldn't follow it through.
 fn fade(
     collision: Res<Collision>,
     head: Single<&Transform, With<Head>>,
+    eyes: Query<(&Transform, &Projection), With<XrCamera>>,
     root: Single<&Transform, With<XrTrackingRoot>>,
     player: Single<&Transform, With<Player>>,
     veil: Res<Veil>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
-    let depth = match &*collision {
+    let dark = match &*collision {
         Collision::Built(world) => {
-            let seen = player.mul_transform(root.mul_transform(**head)).translation;
+            let room = player.mul_transform(**root);
+            let seen = room.transform_point(head.translation);
             let body = player.translation + Vec3::Y * head.translation.y;
-            world.blocked(body, seen)
+            let clearance = eyes
+                .iter()
+                .map(|(eye, projection)| {
+                    let eye = room.mul_transform(*eye);
+                    let corners = &projection.get_frustum_corners(-NEAR, -NEAR)[..4];
+                    let points: Vec<Vec3> = std::iter::once(eye.translation)
+                        .chain(corners.iter().map(|&c| eye.transform_point(c.into())))
+                        .collect();
+                    world.clearance(&points)
+                })
+                .fold(f32::INFINITY, f32::min);
+            if world.blocked(body, seen) > 0.0 {
+                1.0
+            } else {
+                1.0 - (clearance / FADE).min(1.0)
+            }
         }
         _ => 0.0,
     };
     if let Some(mut material) = materials.get_mut(&veil.material) {
-        material.base_color.set_alpha((depth / FADE).min(1.0));
+        material.base_color.set_alpha(dark);
     }
 }
 

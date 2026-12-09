@@ -196,6 +196,24 @@ fn sees_how_far_a_point_is_behind_a_wall() {
     assert!((depth - 0.2).abs() < 1e-4, "{depth}");
 }
 
+#[test]
+fn measures_how_far_a_view_is_from_a_wall() {
+    let world = wall_at_x_one();
+    let view = |x: f32| {
+        let corner = |y: f32, z: f32| Vec3::new(x + 0.1, 1.6 + y, z);
+        [
+            Vec3::new(x, 1.6, 0.0),
+            corner(-0.1, -0.1),
+            corner(-0.1, 0.1),
+            corner(0.1, -0.1),
+            corner(0.1, 0.1),
+        ]
+    };
+    let clearance = world.clearance(&view(0.5));
+    assert!((clearance - 0.4).abs() < 1e-4, "{clearance}");
+    assert_eq!(world.clearance(&view(0.95)), 0.0);
+}
+
 fn wall_at_x_one() -> World {
     Shapes::default()
         .floor(0.0, 6)

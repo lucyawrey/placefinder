@@ -1,6 +1,8 @@
 use parry3d::math::{Pose, Vector};
 use parry3d::query::{self, PointQuery, Ray, RayCast, ShapeCastOptions};
-use parry3d::shape::{Capsule, Compound, Shape, SharedShape, TriMesh, TriMeshFlags};
+use parry3d::shape::{
+    Capsule, Compound, ConvexPolyhedron, Shape, SharedShape, TriMesh, TriMeshFlags,
+};
 
 pub use parry3d::math::Vector as Vec3;
 
@@ -91,6 +93,19 @@ impl World {
         mesh.chain(hulls)
             .min_by(f32::total_cmp)
             .map_or(0.0, |hit| length - hit)
+    }
+
+    /// How far the convex hull of `points` is from the nearest surface, or 0 when it touches one.
+    pub fn clearance(&self, points: &[Vec3]) -> f32 {
+        let Some(hull) = ConvexPolyhedron::from_convex_hull(points) else {
+            return f32::INFINITY;
+        };
+        self.solids()
+            .filter_map(|solid| {
+                query::distance(&Pose::IDENTITY, &hull, &Pose::IDENTITY, solid).ok()
+            })
+            .map(|d| d.distance)
+            .fold(f32::INFINITY, f32::min)
     }
 
     fn solids(&self) -> impl Iterator<Item = &dyn Shape> {
@@ -307,9 +322,15 @@ impl Body<'_> {
                 .world
                 .solids()
                 .filter_map(|solid| {
-                    query::contact(&Pose::IDENTITY, solid, &self.pose(feet), &self.capsule(), 0.0)
-                        .ok()
-                        .flatten()
+                    query::contact(
+                        &Pose::IDENTITY,
+                        solid,
+                        &self.pose(feet),
+                        &self.capsule(),
+                        0.0,
+                    )
+                    .ok()
+                    .flatten()
                 })
                 .min_by(|a, b| a.dist.total_cmp(&b.dist));
             match deepest {
