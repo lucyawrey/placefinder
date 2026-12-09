@@ -86,7 +86,7 @@ const LEASH: f32 = 0.25;
 const NEAR: f32 = 0.1;
 /// How near, in meters, what each eye sees up to its near plane comes to a wall before the view
 /// starts to darken. It is black once they touch, before the wall is cut away.
-const FADE: f32 = 0.1;
+const FADE: f32 = 0.07;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
