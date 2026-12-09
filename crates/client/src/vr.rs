@@ -288,7 +288,6 @@ fn recenter(
     if !recenter.0 || !flags.pos_valid() || !flags.rot_valid() {
         return;
     }
-    info!("Head height: {:.2} m", head.translation.y);
     let (transform, player) = &mut *player;
     let (feet, yaw) = (player.feet(), player.yaw() - yaw_of(head.rotation));
     player.teleport(transform, feet, yaw);
