@@ -85,7 +85,7 @@ const LEASH: f32 = 0.25;
 const NEAR: f32 = 0.1;
 /// How near, in meters, what each eye sees up to its near plane comes to a wall before the view
 /// starts to darken. It is black once they touch, before the wall is cut away.
-const FADE: f32 = 0.15;
+const FADE: f32 = 0.1;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
@@ -138,7 +138,8 @@ impl Veil {
             Mesh3d(self.mesh.clone()),
             MeshMaterial3d(self.material.clone()),
             NotShadowCaster,
-            Transform::from_xyz(0.0, 0.0, -NEAR - 0.01),
+            // As close to the near plane as can be: what lies between them draws over the veil.
+            Transform::from_xyz(0.0, 0.0, -NEAR - 0.0005),
         )
     }
 }
