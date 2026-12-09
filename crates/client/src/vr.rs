@@ -11,7 +11,7 @@ use bevy_mod_openxr::spaces::OxrSpaceLocationFlags;
 use bevy_mod_xr::camera::XrCamera;
 use bevy_mod_xr::session::{XrSessionCreated, XrTracker, XrTrackingRoot, session_available};
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
-use std::f32::consts::PI;
+use std::f32::consts::{FRAC_PI_2, PI};
 
 use crate::places::{Arrived, Status};
 use crate::player::{Arriving, Collision, Eye, Movement, Player, Showing, Walking};
@@ -96,6 +96,8 @@ struct Actions {
     walk: Action<Vector2f>,
     turn: Action<Vector2f>,
     aim: Action<Posef>,
+    /// Left, then right.
+    grips: [Action<Posef>; 2],
 }
 
 #[derive(Component)]
@@ -157,6 +159,8 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
             .create_action("turn", "Turn", &[])
             .expect("valid action"),
         aim: set.create_action("aim", "Aim", &[]).expect("valid action"),
+        grips: [("left_grip", "Left grip"), ("right_grip", "Right grip")]
+            .map(|(name, label)| set.create_action(name, label, &[]).expect("valid action")),
         set,
     };
     commands.insert_resource(actions);
@@ -189,6 +193,14 @@ fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSugges
                 actions.aim.as_raw(),
                 "/user/hand/left/input/aim/pose".into(),
             ),
+            (
+                actions.grips[0].as_raw(),
+                "/user/hand/left/input/grip/pose".into(),
+            ),
+            (
+                actions.grips[1].as_raw(),
+                "/user/hand/right/input/grip/pose".into(),
+            ),
         ] {
             bindings.write(OxrSuggestActionBinding {
                 action,
@@ -215,6 +227,8 @@ fn start(
     session: Res<OxrSession>,
     mut attach: MessageWriter<OxrAttachActionSet>,
     mut recenter: ResMut<Recenter>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     mut commands: Commands,
 ) {
     attach.write(OxrAttachActionSet(actions.set.clone()));
@@ -226,6 +240,19 @@ fn start(
         .expect("aim is a pose action");
     commands.spawn((head.0, Head, XrTracker));
     commands.spawn((aim, LeftAim, XrTracker));
+    // A stand-in controller, lying along the grip's Z axis, which runs through the fist.
+    let mesh = meshes.add(Capsule3d::new(0.02, 0.1));
+    let material = materials.add(Color::srgb(0.2, 0.2, 0.22));
+    for grip in &actions.grips {
+        let grip = session
+            .create_action_space(grip, Path::NULL, Isometry3d::IDENTITY)
+            .expect("grip is a pose action");
+        commands.spawn((grip, XrTracker, Visibility::default())).with_child((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
+        ));
+    }
     recenter.0 = true;
 }
 
