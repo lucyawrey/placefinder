@@ -1,6 +1,8 @@
 use parry3d::math::{Pose, Vector};
 use parry3d::query::{self, PointQuery, Ray, RayCast, ShapeCastOptions};
-use parry3d::shape::{Capsule, Compound, Shape, SharedShape, TriMesh, TriMeshFlags};
+use parry3d::shape::{
+    Capsule, Compound, ConvexPolyhedron, Shape, SharedShape, TriMesh, TriMeshFlags,
+};
 
 pub use parry3d::math::Vector as Vec3;
 
@@ -76,6 +78,34 @@ impl World {
                 .flatten(),
             hulls: (!hulls.is_empty()).then(|| Compound::new(hulls)),
         }
+    }
+
+    /// How far `to` is past the first surface on the straight line from `from`, or 0 when
+    /// nothing is in between.
+    pub fn blocked(&self, from: Vec3, to: Vec3) -> f32 {
+        let length = from.distance(to);
+        if length < 1e-5 {
+            return 0.0;
+        }
+        let ray = Ray::new(from, (to - from) / length);
+        let mesh = self.mesh.iter().filter_map(|m| m.cast_local_ray(&ray, length, false));
+        let hulls = self.hulls.iter().filter_map(|h| h.cast_local_ray(&ray, length, true));
+        mesh.chain(hulls)
+            .min_by(f32::total_cmp)
+            .map_or(0.0, |hit| length - hit)
+    }
+
+    /// How far the convex hull of `points` is from the nearest surface, or 0 when it touches one.
+    pub fn clearance(&self, points: &[Vec3]) -> f32 {
+        let Some(hull) = ConvexPolyhedron::from_convex_hull(points) else {
+            return f32::INFINITY;
+        };
+        self.solids()
+            .filter_map(|solid| {
+                query::distance(&Pose::IDENTITY, &hull, &Pose::IDENTITY, solid).ok()
+            })
+            .map(|d| d.distance)
+            .fold(f32::INFINITY, f32::min)
     }
 
     fn solids(&self) -> impl Iterator<Item = &dyn Shape> {
@@ -180,6 +210,24 @@ pub fn step(world: &World, settings: &Settings, state: State, input: Input, dt: 
         return spawn(world, state.spawn);
     }
     state
+}
+
+/// Moves the player across the ground by `by`'s horizontal part, colliding and stepping up
+/// ledges as walking does.
+pub fn shift(world: &World, settings: &Settings, state: State, by: Vec3) -> State {
+    let across = Vec3::new(by.x, 0.0, by.z);
+    let feet = match world.solids().next() {
+        None => state.feet + across,
+        Some(_) if across.length() < 1e-5 => state.feet,
+        Some(_) => {
+            let body = Body { world, settings };
+            match state.standing {
+                true => body.walk(state.feet, across),
+                false => body.slide(state.feet, across, Climb::Walkable),
+            }
+        }
+    };
+    State { feet, ..state }
 }
 
 fn fall(settings: &Settings, state: State, dt: f32) -> State {
