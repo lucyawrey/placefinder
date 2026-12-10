@@ -135,6 +135,7 @@ fn a_bound_effect_stops_when_its_element_is_removed() {
     tree.remove(label);
     tree.set(name, "b".into());
     assert_eq!(RUNS.load(Ordering::Relaxed), 1);
+    tree.bind(label, name, |e, words| e.text = words);
 }
 
 #[test]

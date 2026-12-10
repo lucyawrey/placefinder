@@ -1,4 +1,5 @@
 use bevy::prelude::*;
+use bevy::text::EditableText;
 use ui::{Color, Event, EventKind, Id, Tree, UiRoot, Value};
 
 use crate::places::{Status, Travel};
@@ -103,18 +104,23 @@ fn spin(
     }
 }
 
-/// Enter in the address, or the Go button, travels to the address.
+/// Enter in the address, or the Go button, travels to the address shown.
 fn travel(
     mut events: MessageReader<Event>,
-    bar: Single<(Entity, &UiRoot, &AddressBar)>,
+    bar: Single<(Entity, &ui::Drawn, &AddressBar)>,
+    shown: Query<&EditableText>,
     mut travel: MessageWriter<Travel>,
 ) {
-    let (root, ui, bar) = *bar;
+    let (root, drawn, bar) = *bar;
     for event in events.read().filter(|e| e.root == root) {
         let target = match &event.kind {
             EventKind::Submit(text) if event.element == bar.address => text.clone(),
+            // What's typed, which a status change doesn't replace.
             EventKind::Activate if event.element == bar.go => {
-                ui.tree.element(bar.address).value.text().to_string()
+                let Some(field) = drawn.entity(bar.address).and_then(|e| shown.get(e).ok()) else {
+                    continue;
+                };
+                field.value().to_string()
             }
             _ => continue,
         };

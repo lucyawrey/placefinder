@@ -139,6 +139,7 @@ fn input_app() -> (App, Entity) {
         AssetPlugin::default(),
         InputPlugin,
         InputDispatchPlugin,
+        bevy::ui_widgets::CheckboxPlugin,
         UiPlugin,
     ));
     // Tab skips what isn't visible, which these plugins don't work out.
@@ -401,4 +402,24 @@ fn using_a_control_changes_its_value_and_reports_it() {
     assert!(ui.tree.element(toggle).checked);
     assert_eq!(ui.tree.element(slider).value, Value::Number(0.5));
     assert_eq!(ui.tree.element(select).value, Value::Text("b".into()));
+}
+
+#[test]
+fn space_turns_a_focused_toggle_on_and_off() {
+    let (mut app, window) = input_app();
+    let (tree, toggle) = one(Kind::Toggle);
+    let root = spawn_root(&mut app, tree, 0);
+    let entity = entity(&app, root, toggle);
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(entity, FocusCause::Navigated);
+    press(&mut app, window, KeyCode::Space, Key::Space);
+    press(&mut app, window, KeyCode::Space, Key::Space);
+    assert_eq!(
+        events(&mut app),
+        [
+            EventKind::Change(Value::Bool(true)),
+            EventKind::Change(Value::Bool(false))
+        ]
+    );
 }

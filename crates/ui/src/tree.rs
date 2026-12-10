@@ -246,8 +246,10 @@ impl Tree {
         set: fn(&mut Element, T),
     ) {
         let effect = move |tree: &mut Tree| {
-            let value = tree.get(signal).clone();
-            tree.update(id, |element| set(element, value));
+            if tree.contains(id) {
+                let value = tree.get(signal).clone();
+                tree.update(id, |element| set(element, value));
+            }
         };
         self.add_effect(Some(id), &[signal.id()], Box::new(effect));
     }

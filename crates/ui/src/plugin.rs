@@ -10,7 +10,7 @@ use bevy::input_focus::{
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::{EditableText, FontSize, TextCursorStyle};
-use bevy::ui::{InteractionDisabled, OverrideClip, Pressed, UiSystems};
+use bevy::ui::{Checked, InteractionDisabled, OverrideClip, Pressed, UiSystems};
 use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
 use bevy::ui_widgets::{
     Activate, Button as Pressable, Checkbox, ControlOrientation, MenuAction, MenuButton, MenuEvent,
@@ -42,8 +42,8 @@ impl Plugin for UiPlugin {
                 (
                     start,
                     read_typing,
-                    draw,
                     show_state,
+                    draw,
                     show_focus,
                     scroll_to_focus,
                 )
@@ -369,8 +369,12 @@ fn next_focus(
         if tree.contains(parent) {
             let index = children.get(holder).ok()?.iter().position(|e| e == gone)?;
             let siblings = tree.children(parent);
-            let next = *siblings.get(index).or(siblings.last())?;
-            return tree.element(next).focusable().then_some(next);
+            let at = index.min(siblings.len().checked_sub(1)?);
+            return [Some(at), at.checked_sub(1)]
+                .into_iter()
+                .flatten()
+                .map(|i| siblings[i])
+                .find(|&next| tree.element(next).focusable());
         }
         gone = drawn.entity(parent)?;
     }
@@ -486,6 +490,12 @@ fn draw_element(
         }
         Kind::Toggle => {
             entity.insert(Checkbox);
+            // `Checkbox` reads its state from `Checked`.
+            if element.checked {
+                entity.insert(Checked);
+            } else {
+                entity.remove::<Checked>();
+            }
         }
         Kind::Slider => {
             // Without a step, arrow keys move a hundredth of the range.
@@ -853,37 +863,20 @@ fn read_typing(
     }
 }
 
-/// Shades what's hovered or pressed the frame it changes, before what pressing does.
+/// Draws what's hovered or pressed again, in the frame it changes and before what pressing does,
+/// so it and its parts show the new look.
 fn show_state(
     changed: Query<Entity, Or<(Added<Pressed>, Changed<Hovered>)>>,
     mut released: RemovedComponents<Pressed>,
-    roots: Query<&UiRoot>,
-    mut drawn: Query<(
-        &Draws,
-        Has<Pressed>,
-        Option<&Hovered>,
-        Option<&mut BackgroundColor>,
-        Option<&mut TextColor>,
-    )>,
+    drawn: Query<&Draws>,
+    mut roots: Query<&mut UiRoot>,
 ) {
     for entity in changed.iter().chain(released.read()) {
-        let Ok((draws, pressed, hovered, background_color, words)) = drawn.get_mut(entity) else {
-            continue;
-        };
-        let Ok(ui) = roots.get(draws.root) else {
-            continue;
-        };
-        let element = ui.tree.element(draws.id);
-        let look = Look {
-            pressed,
-            hovered: hovered.is_some_and(Hovered::get),
-            disabled: element.disabled,
-        };
-        if let Some(mut background_color) = background_color {
-            background_color.0 = look.shade(background(element));
-        }
-        if let Some(mut words) = words {
-            words.0 = look.shade(color(text_color(&ui.tree, draws.id)));
+        if let Ok(draws) = drawn.get(entity)
+            && let Ok(mut ui) = roots.get_mut(draws.root)
+            && ui.tree.contains(draws.id)
+        {
+            ui.tree.update(draws.id, |_| {});
         }
     }
 }
