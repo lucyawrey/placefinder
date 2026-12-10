@@ -190,7 +190,10 @@ fn scene_ready(
         return;
     }
     *collision = Collision::Spawned;
-    if !children.iter_descendants(ready.entity).any(|e| lights.contains(e)) {
+    if !children
+        .iter_descendants(ready.entity)
+        .any(|e| lights.contains(e))
+    {
         commands.entity(root).with_child((
             DirectionalLight::default(),
             Transform::from_xyz(2.0, 6.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),

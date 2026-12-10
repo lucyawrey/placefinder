@@ -214,11 +214,13 @@ fn start(
         let grip = session
             .create_action_space(grip, Path::NULL, Isometry3d::IDENTITY)
             .expect("grip is a pose action");
-        commands.spawn((grip, Grip, XrTracker, Visibility::default())).with_child((
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(material.clone()),
-            Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
-        ));
+        commands
+            .spawn((grip, Grip, XrTracker, Visibility::default()))
+            .with_child((
+                Mesh3d(mesh.clone()),
+                MeshMaterial3d(material.clone()),
+                Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
+            ));
     }
     recenter.0 = true;
 }

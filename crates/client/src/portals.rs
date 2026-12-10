@@ -13,7 +13,7 @@ impl Plugin for PortalsPlugin {
     fn build(&self, app: &mut App) {
         // A Portal's GlobalTransform is only right after PostUpdate, so `enter` must never see
         // one spawned this frame.
-        app.add_systems(
+        app.init_resource::<PlaceNames>().add_systems(
             Update,
             (enter.before(spawn_portals), spawn_portals, fetch_names),
         );
@@ -143,9 +143,35 @@ pub fn arrival(
     }
 }
 
-/// A sign showing its Portal's target until the target Place's name arrives.
+/// A sign that shows the target Place's name. Until a name is known it has no `WorldText`, so
+/// it draws nothing rather than the target, which the name would replace moments later.
 #[derive(Component)]
-struct TakesName(Address);
+#[require(Transform, Visibility)]
+struct TakesName {
+    address: Address,
+    /// What the sign shows if the name can't be fetched.
+    fallback: String,
+}
+
+/// The names of Places seen this session, so signs show them as soon as they spawn.
+#[derive(Resource, Default)]
+struct PlaceNames(Vec<(Address, String)>);
+
+impl PlaceNames {
+    fn get(&self, address: &Address) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(a, _)| a == address)
+            .map(|(_, name)| name.as_str())
+    }
+
+    fn insert(&mut self, address: Address, name: String) {
+        match self.0.iter_mut().find(|(a, _)| *a == address) {
+            Some((_, old)) => *old = name,
+            None => self.0.push((address, name)),
+        }
+    }
+}
 
 /// Fetches a Portal target's manifest for its name.
 #[derive(Component)]
@@ -158,7 +184,7 @@ const LABEL_HEIGHT: f32 = 0.25;
 const LABEL_GAP: f32 = 0.1;
 const MAX_NAME_FETCHES: usize = 4;
 
-/// What a Portal's sign first shows, and whether it then takes the target Place's name.
+/// What a Portal's sign shows, and whether it shows the target Place's name in its place.
 fn first_label(portal: &manifest::Portal) -> Option<(&str, bool)> {
     if !portal.show_label {
         return None;
@@ -192,6 +218,7 @@ fn spawn_portals(
     mut commands: Commands,
     mut arrived: MessageReader<Arrived>,
     status: Res<Status>,
+    mut names: ResMut<PlaceNames>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
@@ -199,6 +226,11 @@ fn spawn_portals(
         let Some(current) = &status.current else {
             continue;
         };
+        // So a sign back to where the player is now already knows its name.
+        names.insert(
+            current.address.without_fragment(),
+            arrived.manifest.name.clone(),
+        );
         let came_out_of = named(&arrived.manifest, current.address.fragment())
             .filter(|_| arrived.crossing.is_some());
         let material = materials.add(StandardMaterial {
@@ -228,13 +260,20 @@ fn spawn_portals(
                 .id();
             if let Some((text, _)) = first_label(portal) {
                 let y = size.y / 2.0 + LABEL_GAP + sign_height(LABEL_HEIGHT) / 2.0;
-                let mut sign = commands.spawn((
-                    WorldText::sign(text, LABEL_HEIGHT),
-                    Transform::from_xyz(0.0, y, 0.0),
-                    ChildOf(entity),
-                ));
-                if let Some(address) = name_source(portal, &current.address) {
-                    sign.insert(TakesName(address));
+                let mut sign = commands.spawn((Transform::from_xyz(0.0, y, 0.0), ChildOf(entity)));
+                match name_source(portal, &current.address) {
+                    Some(address) => {
+                        if let Some(name) = names.get(&address) {
+                            sign.insert(WorldText::sign(name, LABEL_HEIGHT));
+                        }
+                        sign.insert(TakesName {
+                            address,
+                            fallback: text.into(),
+                        });
+                    }
+                    None => {
+                        sign.insert(WorldText::sign(text, LABEL_HEIGHT));
+                    }
                 }
             }
         }
@@ -250,7 +289,8 @@ fn spawn_portals(
 fn fetch_names(
     mut commands: Commands,
     mut fetches: Query<(Entity, &mut NameFetch)>,
-    mut signs: Query<(&TakesName, &mut WorldText)>,
+    mut signs: Query<(Entity, &TakesName, Option<&mut WorldText>)>,
+    mut names: ResMut<PlaceNames>,
 ) {
     let mut running = fetches.iter().filter(|(_, f)| f.task.is_some()).count();
     for (entity, mut fetch) in &mut fetches {
@@ -271,12 +311,24 @@ fn fetch_names(
         };
         commands.entity(entity).despawn();
         running -= 1;
-        let Some(name) = name else {
-            continue;
-        };
-        for (takes_name, mut text) in &mut signs {
-            if takes_name.0 == fetch.address {
-                text.text = name.clone();
+        if let Some(name) = &name {
+            names.insert(fetch.address.clone(), name.clone());
+        }
+        for (sign, takes_name, text) in &mut signs {
+            if takes_name.address != fetch.address {
+                continue;
+            }
+            match (text, &name) {
+                // Only a real change touches the text, since any write redraws and resizes the sign.
+                (Some(mut text), Some(name)) if text.text != *name => text.text = name.clone(),
+                (Some(_), _) => {}
+                // A failed fetch keeps a known name, and otherwise shows the target.
+                (None, name) => {
+                    let text = name.as_ref().unwrap_or(&takes_name.fallback);
+                    commands
+                        .entity(sign)
+                        .insert(WorldText::sign(text, LABEL_HEIGHT));
+                }
             }
         }
     }
@@ -312,7 +364,10 @@ fn enter(
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
+    use crate::places::tests::{app_with, example, travel};
 
     fn portal(target: &str, label: Option<&str>, show_label: bool) -> manifest::Portal {
         manifest::Portal {
@@ -327,7 +382,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_shows_its_label_else_the_target_until_the_name_arrives() {
+    fn a_sign_shows_its_label_else_the_target_or_its_name() {
         assert_eq!(
             first_label(&portal("a", Some("To A"), true)),
             Some(("To A", false))
@@ -465,6 +520,52 @@ mod tests {
                 Vec3::ZERO
             ),
             None
+        );
+    }
+
+    /// Each sign that takes a name, and the text it draws, once the arrival's signs exist.
+    fn signs_on_arrival(app: &mut App, target: &str) -> Vec<(String, Option<String>)> {
+        travel(app, target);
+        let mut query = app.world_mut().query::<(&TakesName, Option<&WorldText>)>();
+        for _ in 0..10 {
+            let signs: Vec<_> = query
+                .iter(app.world())
+                .map(|(t, text)| (t.fallback.clone(), text.map(|t| t.text.clone())))
+                .collect();
+            if !signs.is_empty() {
+                return signs;
+            }
+            app.update();
+        }
+        panic!("no signs at {target}");
+    }
+
+    #[test]
+    fn a_sign_draws_nothing_until_it_has_its_name_then_has_it_on_later_arrivals() {
+        let mut app = app_with(|app| _ = app.add_plugins(PortalsPlugin));
+        let back_home = |text| vec![("..#meadow".to_string(), text)];
+        assert_eq!(
+            signs_on_arrival(&mut app, &example("meadow")),
+            back_home(None)
+        );
+        let start = Instant::now();
+        loop {
+            let mut query = app.world_mut().query::<&WorldText>();
+            if let Some(text) = query.iter(app.world()).next() {
+                assert_eq!(text.text, "Home");
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "no name came");
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+        }
+        // Home's sign to the Meadow knows its name from the visit just made.
+        let home = signs_on_arrival(&mut app, &example(""));
+        let to_meadow = home.iter().find(|(target, _)| target == "meadow#home");
+        assert_eq!(to_meadow.unwrap().1.as_deref(), Some("Meadow"));
+        assert_eq!(
+            signs_on_arrival(&mut app, &example("meadow")),
+            back_home(Some("Home".into()))
         );
     }
 

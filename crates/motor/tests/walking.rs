@@ -367,7 +367,11 @@ fn stands_on_the_rim_of_a_small_dense_bowl_not_in_it() {
     let point = |ring: u32, segment: u32| {
         let theta = std::f32::consts::FRAC_PI_2 * ring as f32 / rings as f32;
         let phi = std::f32::consts::TAU * segment as f32 / segments as f32;
-        Vec3::new(theta.sin() * phi.cos(), -theta.cos(), theta.sin() * phi.sin()) * 0.8
+        Vec3::new(
+            theta.sin() * phi.cos(),
+            -theta.cos(),
+            theta.sin() * phi.sin(),
+        ) * 0.8
             + Vec3::new(0.0, 0.8, 0.0)
     };
     let mut points = Vec::new();
@@ -384,7 +388,10 @@ fn stands_on_the_rim_of_a_small_dense_bowl_not_in_it() {
             triangles.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
         }
     }
-    let state = settle(&floor_and(points, triangles), State::at(Vec3::new(0.0, 2.0, 0.0)));
+    let state = settle(
+        &floor_and(points, triangles),
+        State::at(Vec3::new(0.0, 2.0, 0.0)),
+    );
     assert!((state.feet.y - 0.8).abs() < 0.05, "{state:?}");
 }
 
@@ -392,6 +399,9 @@ fn stands_on_the_rim_of_a_small_dense_bowl_not_in_it() {
 fn stands_on_the_floor_beside_a_dense_mesh_collapsed_to_a_point() {
     let points = vec![Vec3::new(2.0, 0.5, 2.0); 300];
     let triangles = (0..100).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect();
-    let state = settle(&floor_and(points, triangles), State::at(Vec3::new(0.0, 1.0, 0.0)));
+    let state = settle(
+        &floor_and(points, triangles),
+        State::at(Vec3::new(0.0, 1.0, 0.0)),
+    );
     assert!(state.standing && state.feet.y.abs() < 0.05, "{state:?}");
 }
