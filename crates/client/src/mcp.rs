@@ -275,7 +275,11 @@ fn answer(
                     ))
                     .id();
                 if let Some(current) = &status.current {
-                    sky::show(&mut commands.entity(camera), current.manifest.sky, &gradient);
+                    sky::show(
+                        &mut commands.entity(camera),
+                        current.manifest.sky,
+                        &gradient,
+                    );
                 }
                 let mut reply = Some(reply);
                 commands.spawn(Screenshot::image(image)).observe(

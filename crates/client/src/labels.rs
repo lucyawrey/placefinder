@@ -10,7 +10,7 @@ pub struct LabelsPlugin;
 impl Plugin for LabelsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SignFont>()
-            .add_systems(Update, (spawn_labels, draw, start_drawing).chain())
+            .add_systems(Update, (spawn_labels, draw, start_drawing, show).chain())
             .add_observer(clean_up);
     }
 }
@@ -69,12 +69,15 @@ pub fn sign_height(line_height: f32) -> f32 {
     line_height * (FONT_PX * LINE_PER_FONT + 2.0 * PADDING_PX) / (FONT_PX * LINE_PER_FONT)
 }
 
+/// Frames a new texture is drawn into before the sign shows it, since text first draws a frame
+/// after its panel.
+const FRAMES_BEFORE_SHOWING: u32 = 1;
+
 /// The camera, UI and meshes drawing one `WorldText` into its texture. The camera renders every
 /// frame: one that renders only after a change can run before Bevy has the text's shaders and
 /// glyphs ready, leaving the sign blank.
 #[derive(Component)]
 struct Drawing {
-    image: Handle<Image>,
     material: Handle<StandardMaterial>,
     camera: Entity,
     panel: Entity,
@@ -84,6 +87,23 @@ struct Drawing {
     scale: f32,
     /// Waiting for the UI layout to measure the text, which happens after the frame it changed.
     measuring: bool,
+    /// A texture being drawn and the mesh sized for it, which the sign shows once it is ready.
+    pending: Option<Pending>,
+}
+
+struct Pending {
+    image: Handle<Image>,
+    mesh: Handle<Mesh>,
+    frames_left: u32,
+}
+
+fn target_texture(images: &mut Assets<Image>, width: u32, height: u32) -> Handle<Image> {
+    images.add(Image::new_target_texture(
+        width,
+        height,
+        TextureFormat::Bgra8UnormSrgb,
+        None,
+    ))
 }
 
 fn spawn_labels(mut commands: Commands, mut arrived: MessageReader<Arrived>) {
@@ -112,18 +132,19 @@ fn start_drawing(
             Text::new(world_text.text.clone()),
             TextColor(world_text.color),
         );
+        // Measured in a scratch texture, so a changed sign keeps showing its old text meanwhile.
+        let image = target_texture(&mut images, 1, 1);
         if let Some(mut drawing) = drawing {
             commands.entity(drawing.panel).insert(background);
             commands.entity(drawing.text).insert(text);
+            commands
+                .entity(drawing.camera)
+                .insert(RenderTarget::Image(image.into()));
+            drawing.scale = 1.0;
             drawing.measuring = true;
+            drawing.pending = None;
             continue;
         }
-        let image = images.add(Image::new_target_texture(
-            1,
-            1,
-            TextureFormat::Bgra8UnormSrgb,
-            None,
-        ));
         let camera = commands
             .spawn((
                 Camera2d,
@@ -132,7 +153,7 @@ fn start_drawing(
                     clear_color: ClearColorConfig::Custom(Color::NONE),
                     ..default()
                 },
-                RenderTarget::Image(image.clone().into()),
+                RenderTarget::Image(image.into()),
             ))
             .id();
         let text = commands
@@ -156,7 +177,6 @@ fn start_drawing(
             .id();
         let material = materials.add(StandardMaterial {
             base_color: Color::linear_rgb(BRIGHTNESS, BRIGHTNESS, BRIGHTNESS),
-            base_color_texture: Some(image.clone()),
             unlit: true,
             // The UI blends onto a transparent clear, which leaves premultiplied colour.
             alpha_mode: AlphaMode::Premultiplied,
@@ -183,7 +203,6 @@ fn start_drawing(
             })
             .collect();
         commands.entity(entity).insert(Drawing {
-            image,
             material,
             camera,
             panel,
@@ -191,6 +210,7 @@ fn start_drawing(
             quads,
             scale: 1.0,
             measuring: true,
+            pending: None,
         });
     }
 }
@@ -201,7 +221,6 @@ fn draw(
     nodes: Query<&ComputedNode>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     for (world_text, mut drawing) in &mut drawings {
         if !drawing.measuring {
@@ -218,30 +237,49 @@ fn draw(
         let scale = (MAX_TEXTURE_SIDE / panel_size.max_element()).min(1.0);
         let pixels = (panel_size * scale).ceil().as_uvec2();
         // A new image rather than a resized one, which the material keeps sampling empty.
-        drawing.image = images.add(Image::new_target_texture(
-            pixels.x,
-            pixels.y,
-            TextureFormat::Bgra8UnormSrgb,
-            None,
-        ));
-        materials
-            .get_mut(&drawing.material)
-            .unwrap()
-            .base_color_texture = Some(drawing.image.clone());
+        let image = target_texture(&mut images, pixels.x, pixels.y);
         commands
             .entity(drawing.camera)
             .insert(RenderTarget::Image(ImageRenderTarget {
-                handle: drawing.image.clone(),
+                handle: image.clone(),
                 scale_factor: scale,
             }));
         let mesh = meshes.add(Rectangle::from_size(
             pixels.as_vec2() / scale * metres_per_px,
         ));
+        drawing.pending = Some(Pending {
+            image,
+            mesh,
+            frames_left: FRAMES_BEFORE_SHOWING,
+        });
+        drawing.scale = scale;
+        drawing.measuring = false;
+    }
+}
+
+/// Puts a drawn texture and its mesh on the sign, which until then shows the last ones, or
+/// nothing.
+fn show(
+    mut commands: Commands,
+    mut drawings: Query<&mut Drawing>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    for mut drawing in &mut drawings {
+        let Some(pending) = &mut drawing.pending else {
+            continue;
+        };
+        if pending.frames_left > 0 {
+            pending.frames_left -= 1;
+            continue;
+        }
+        let Pending { image, mesh, .. } = drawing.pending.take().unwrap();
+        materials
+            .get_mut(&drawing.material)
+            .unwrap()
+            .base_color_texture = Some(image);
         for &quad in &drawing.quads {
             commands.entity(quad).insert(Mesh3d(mesh.clone()));
         }
-        drawing.scale = scale;
-        drawing.measuring = false;
     }
 }
 

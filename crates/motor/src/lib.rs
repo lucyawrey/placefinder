@@ -88,8 +88,14 @@ impl World {
             return 0.0;
         }
         let ray = Ray::new(from, (to - from) / length);
-        let mesh = self.mesh.iter().filter_map(|m| m.cast_local_ray(&ray, length, false));
-        let hulls = self.hulls.iter().filter_map(|h| h.cast_local_ray(&ray, length, true));
+        let mesh = self
+            .mesh
+            .iter()
+            .filter_map(|m| m.cast_local_ray(&ray, length, false));
+        let hulls = self
+            .hulls
+            .iter()
+            .filter_map(|h| h.cast_local_ray(&ray, length, true));
         mesh.chain(hulls)
             .min_by(f32::total_cmp)
             .map_or(0.0, |hit| length - hit)
@@ -117,9 +123,9 @@ impl World {
 /// A simplified convex hull standing in for a small mesh of more than `DENSE` triangles, or `None`
 /// to keep its triangles, as for a mesh collapsed to a point.
 fn hull(points: &[Vec3], triangles: usize) -> Option<SharedShape> {
-    let (min, max) = points
-        .iter()
-        .fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+    let (min, max) = points.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), &p| {
+        (lo.min(p), hi.max(p))
+    });
     if triangles <= DENSE || (max - min).max_element() >= SMALL {
         return None;
     }
@@ -322,9 +328,15 @@ impl Body<'_> {
                 .world
                 .solids()
                 .filter_map(|solid| {
-                    query::contact(&Pose::IDENTITY, solid, &self.pose(feet), &self.capsule(), 0.0)
-                        .ok()
-                        .flatten()
+                    query::contact(
+                        &Pose::IDENTITY,
+                        solid,
+                        &self.pose(feet),
+                        &self.capsule(),
+                        0.0,
+                    )
+                    .ok()
+                    .flatten()
                 })
                 .min_by(|a, b| a.dist.total_cmp(&b.dist));
             match deepest {
