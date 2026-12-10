@@ -165,9 +165,12 @@ fn a_list_keeps_one_child_per_key_through_inserts_removals_and_moves() {
     let mut tree = Tree::new(Element::new(Kind::Box));
     let root = tree.root();
     let items = tree.signal(vec!["a", "b", "c"]);
-    tree.list(root, items, |item| *item, |tree, parent, item| {
-        tree.append(parent, text(item))
-    });
+    tree.list(
+        root,
+        items,
+        |item| *item,
+        |tree, parent, item| tree.append(parent, text(item)),
+    );
     assert_eq!(words(&tree, root), ["a", "b", "c"]);
     let [a, _, c] = *tree.children(root) else {
         panic!()

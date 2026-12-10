@@ -4,16 +4,18 @@ use accesskit::{Node as Access, Role, Toggled};
 use bevy::a11y::AccessibilityNode;
 use bevy::input::keyboard::KeyboardInput;
 use bevy::input_focus::tab_navigation::{NavAction, TabGroup, TabIndex, TabNavigationPlugin};
-use bevy::input_focus::{FocusCause, FocusedInput, InputFocus, InputFocusPlugin, InputFocusVisible};
+use bevy::input_focus::{
+    FocusCause, FocusedInput, InputFocus, InputFocusPlugin, InputFocusVisible,
+};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::{EditableText, FontSize, TextCursorStyle};
 use bevy::ui::{InteractionDisabled, OverrideClip, Pressed, UiSystems};
 use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
 use bevy::ui_widgets::{
-    Activate, Button as Pressable, Checkbox, ControlOrientation, MenuAction, MenuButton,
-    MenuEvent, MenuFocusState, MenuItem, MenuPopup, ScrollArea, ScrollIntoView, Scrollbar,
-    ScrollbarThumb, SelectAllOnFocus, Slider, SliderRange, SliderStep, SliderThumb, SliderValue,
+    Activate, Button as Pressable, Checkbox, ControlOrientation, MenuAction, MenuButton, MenuEvent,
+    MenuFocusState, MenuItem, MenuPopup, ScrollArea, ScrollIntoView, Scrollbar, ScrollbarThumb,
+    SelectAllOnFocus, Slider, SliderRange, SliderStep, SliderThumb, SliderValue,
     TextInput as Editable, ValueChange,
 };
 
@@ -37,7 +39,14 @@ impl Plugin for UiPlugin {
             .add_message::<Event>()
             .add_systems(
                 PostUpdate,
-                (start, read_typing, draw, show_state, show_focus, scroll_to_focus)
+                (
+                    start,
+                    read_typing,
+                    draw,
+                    show_state,
+                    show_focus,
+                    scroll_to_focus,
+                )
                     .chain()
                     .before(UiSystems::Prepare),
             )
@@ -264,7 +273,12 @@ fn draw(
         let mut changes = ui.tree.take_changes();
         let refocus = focus
             .get()
-            .filter(|&f| changes.removed.iter().any(|&id| drawn.entity(id) == Some(f)))
+            .filter(|&f| {
+                changes
+                    .removed
+                    .iter()
+                    .any(|&id| drawn.entity(id) == Some(f))
+            })
             .map(|focused| next_focus(&ui.tree, &drawn, focused, &parents, &children));
         for id in changes.removed {
             if let Some(drawing) = drawn.0.remove(&id) {
@@ -717,7 +731,12 @@ fn node(element: &Element) -> Node {
 /// Splits a scrolling box's node: the outer one places and frames it, with a grid that puts the
 /// scrollbars beside and below the content, and the content one lays out its children.
 fn scroll_nodes(node: Node, scroll: Scroll) -> (Node, Node) {
-    let fill = || GridTrack::minmax(MinTrackSizingFunction::Px(0.0), MaxTrackSizingFunction::Fraction(1.0));
+    let fill = || {
+        GridTrack::minmax(
+            MinTrackSizingFunction::Px(0.0),
+            MaxTrackSizingFunction::Fraction(1.0),
+        )
+    };
     let content = Node {
         flex_direction: node.flex_direction,
         row_gap: node.row_gap,
@@ -758,9 +777,7 @@ fn length(length: Option<Length>) -> Val {
 fn background(element: &Element) -> Color {
     let default = match element.kind {
         Kind::Button => Some(element::Color::Accent),
-        Kind::TextInput | Kind::Select | Kind::Item | Kind::Slider => {
-            Some(element::Color::Surface)
-        }
+        Kind::TextInput | Kind::Select | Kind::Item | Kind::Slider => Some(element::Color::Surface),
         _ => None,
     };
     element.background.or(default).map_or(Color::NONE, color)

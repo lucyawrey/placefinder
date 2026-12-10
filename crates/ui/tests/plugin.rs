@@ -249,11 +249,16 @@ fn text_set_from_code_shows_unless_the_input_has_focus() {
     let input = entity(&app, root, field);
     let set = |app: &mut App, text: &str| {
         let mut ui = app.world_mut().get_mut::<UiRoot>(root).unwrap();
-        ui.tree.update(field, |e| e.value = Value::Text(text.into()));
+        ui.tree
+            .update(field, |e| e.value = Value::Text(text.into()));
         app.update();
     };
     let shown = |app: &App| {
-        app.world().get::<EditableText>(input).unwrap().value().to_string()
+        app.world()
+            .get::<EditableText>(input)
+            .unwrap()
+            .value()
+            .to_string()
     };
     set(&mut app, "a");
     assert_eq!(shown(&app), "a");
@@ -269,15 +274,20 @@ fn removing_a_focused_list_item_moves_focus_to_the_one_now_in_its_place() {
     let (mut app, _) = input_app();
     let mut tree = Tree::new(Element::new(Kind::Box));
     let items = tree.signal(vec!["a", "b", "c"]);
-    tree.list(tree.root(), items, |item| *item, |tree, parent, item| {
-        tree.append(
-            parent,
-            Element {
-                text: item.to_string(),
-                ..Element::new(Kind::Button)
-            },
-        )
-    });
+    tree.list(
+        tree.root(),
+        items,
+        |item| *item,
+        |tree, parent, item| {
+            tree.append(
+                parent,
+                Element {
+                    text: item.to_string(),
+                    ..Element::new(Kind::Button)
+                },
+            )
+        },
+    );
     let [_, b, c] = *tree.children(tree.root()) else {
         panic!()
     };

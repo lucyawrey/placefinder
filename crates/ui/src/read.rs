@@ -46,7 +46,8 @@ fn check<'a>(
     let kind = read.element.kind;
     let inline = matches!(kind, Kind::Span | Kind::Break | Kind::Link);
     let text_only = matches!(kind, Kind::Span | Kind::Break);
-    let text_misplaced = (text_only && parent != Some(Kind::Text)) || (parent == Some(Kind::Text) && !inline);
+    let text_misplaced =
+        (text_only && parent != Some(Kind::Text)) || (parent == Some(Kind::Text) && !inline);
     let item_misplaced = (kind == Kind::Item) != (parent == Some(Kind::Select));
     if text_misplaced || item_misplaced {
         return Err(ReadError::Misplaced(kind));
@@ -58,7 +59,9 @@ fn check<'a>(
     if !id.is_empty() && !ids.insert(id) {
         return Err(ReadError::DuplicateId(id.into()));
     }
-    read.children.iter().try_for_each(|c| check(c, Some(kind), ids))
+    read.children
+        .iter()
+        .try_for_each(|c| check(c, Some(kind), ids))
 }
 
 fn append(tree: &mut Tree, parent: Id, children: Vec<Read>) {
