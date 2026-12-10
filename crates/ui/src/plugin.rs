@@ -46,6 +46,7 @@ impl Plugin for UiPlugin {
                     draw,
                     show_focus,
                     scroll_to_focus,
+                    show_scrollbars,
                 )
                     .chain()
                     .before(UiSystems::Prepare),
@@ -916,6 +917,34 @@ fn show_focus(
                 .insert(TextBackgroundColor(accent.with_alpha(0.3)));
         }
         Err(_) => {}
+    }
+}
+
+/// Hides a scrollbar while its area's content fits, keeping its space so nothing moves when it
+/// shows.
+fn show_scrollbars(
+    mut bars: Query<(&Scrollbar, &ChildOf, &mut Visibility)>,
+    drawn: Query<(), With<Draws>>,
+    areas: Query<&ComputedNode>,
+) {
+    for (bar, &ChildOf(scrolling), mut visibility) in &mut bars {
+        let Ok(area) = areas.get(bar.target) else {
+            continue;
+        };
+        if !drawn.contains(scrolling) {
+            continue;
+        }
+        let overflow = area.content_size() - area.size();
+        let overflows = match bar.orientation {
+            ControlOrientation::Vertical => overflow.y > 0.5,
+            ControlOrientation::Horizontal => overflow.x > 0.5,
+        };
+        let shown = if overflows {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        visibility.set_if_neq(shown);
     }
 }
 

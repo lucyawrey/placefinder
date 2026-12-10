@@ -49,6 +49,9 @@
     <Button>Item 11</Button>
     <Button>Item 12</Button>
   </Box>
+  <Box height=Px(80.0) width=Px(320.0) scroll=Vertical padding=S background=Surface>
+    <Text>This box scrolls, but its text fits, so its scrollbar is hidden.</Text>
+  </Box>
   <Box height=Px(120.0) width=Px(320.0) scroll=Both padding=S background=Surface>
     <Text width=Px(600.0)>This box scrolls both ways. Its text is wider than the box, and there is more of it than fits, so it overflows down as well as across. Keep reading to scroll further. Another line of words to fill the box. And one more line after that, to be sure it overflows.</Text>
   </Box>
