@@ -1,6 +1,11 @@
+use bevy::a11y::AccessibilityNode;
+use bevy::input::ButtonState;
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
-use bevy::ui_widgets::{Activate, Button};
-use ui::{Activated, Element, FollowLink, Kind, Tree, UiPlugin, UiRoot};
+use bevy::text::EditableText;
+use bevy::ui_widgets::{Activate, Button, ValueChange};
+use ui::{Drawn, Element, Event, EventKind, FollowLink, Kind, Tree, UiPlugin, UiRoot, Value};
 
 fn texts(app: &mut App, root: Entity) -> Vec<String> {
     let world = app.world_mut();
@@ -39,6 +44,7 @@ fn the_bevy_nodes_follow_the_tree() {
             UiRoot {
                 tree,
                 assets: String::new(),
+                tab_group: 0,
             },
         ))
         .id();
@@ -88,6 +94,7 @@ fn activating_a_link_follows_it_and_activating_a_box_reports_it() {
             UiRoot {
                 tree,
                 assets: String::new(),
+                tab_group: 0,
             },
         ))
         .id();
@@ -111,10 +118,274 @@ fn activating_a_link_follows_it_and_activating_a_box_reports_it() {
         .map(|f| &f.target)
         .collect();
     assert_eq!(targets, ["meadow"]);
-    let activated = world.resource::<Messages<Activated>>();
-    let ids: Vec<_> = activated
-        .iter_current_update_messages()
-        .map(|a| (a.root, a.id))
-        .collect();
-    assert_eq!(ids, [(root, pressable)]);
+    let events = world.resource::<Messages<Event>>();
+    let events: Vec<_> = events.iter_current_update_messages().cloned().collect();
+    assert_eq!(
+        events,
+        [Event {
+            root,
+            element: pressable,
+            kind: EventKind::Activate
+        }]
+    );
+}
+
+fn input_app() -> (App, Entity) {
+    use bevy::input::InputPlugin;
+    use bevy::input_focus::InputDispatchPlugin;
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        InputPlugin,
+        InputDispatchPlugin,
+        UiPlugin,
+    ));
+    // Tab skips what isn't visible, which these plugins don't work out.
+    app.add_systems(Last, |mut shown: Query<&mut InheritedVisibility>| {
+        shown
+            .iter_mut()
+            .for_each(|mut v| *v = InheritedVisibility::VISIBLE)
+    });
+    let window = app
+        .world_mut()
+        .spawn((Window::default(), bevy::window::PrimaryWindow))
+        .id();
+    app.update();
+    (app, window)
+}
+
+fn spawn_root(app: &mut App, tree: Tree, tab_group: i32) -> Entity {
+    let root = app
+        .world_mut()
+        .spawn((
+            Node::default(),
+            UiRoot {
+                tree,
+                assets: String::new(),
+                tab_group,
+            },
+        ))
+        .id();
+    app.update();
+    root
+}
+
+fn entity(app: &App, root: Entity, id: ui::Id) -> Entity {
+    app.world().get::<Drawn>(root).unwrap().entity(id).unwrap()
+}
+
+fn press(app: &mut App, window: Entity, key_code: KeyCode, key: Key) {
+    app.world_mut().write_message(KeyboardInput {
+        key_code,
+        logical_key: key,
+        state: ButtonState::Pressed,
+        text: None,
+        repeat: false,
+        window,
+    });
+    app.update();
+}
+
+fn focused(app: &App) -> Option<Entity> {
+    app.world().resource::<InputFocus>().get()
+}
+
+/// The events since the last call.
+fn events(app: &mut App) -> Vec<EventKind> {
+    let mut events = app.world_mut().resource_mut::<Messages<Event>>();
+    events.drain().map(|e| e.kind).collect()
+}
+
+fn one(kind: Kind) -> (Tree, ui::Id) {
+    let mut tree = Tree::new(Element::new(Kind::Box));
+    let id = tree.append(tree.root(), Element::new(kind));
+    (tree, id)
+}
+
+#[test]
+fn tab_visits_a_lower_tab_group_first_then_the_page() {
+    let (mut app, window) = input_app();
+    let (page, button) = one(Kind::Button);
+    let page = spawn_root(&mut app, page, 0);
+    let (bar, field) = one(Kind::TextInput);
+    let bar = spawn_root(&mut app, bar, -1);
+    press(&mut app, window, KeyCode::Tab, Key::Tab);
+    assert_eq!(focused(&app), Some(entity(&app, bar, field)));
+    press(&mut app, window, KeyCode::Tab, Key::Tab);
+    assert_eq!(focused(&app), Some(entity(&app, page, button)));
+}
+
+#[test]
+fn enter_in_a_text_input_submits_its_text_and_typing_changes_its_value() {
+    let (mut app, window) = input_app();
+    let (mut tree, field) = one(Kind::TextInput);
+    tree.update(field, |e| e.value = Value::Text("meadow".into()));
+    let root = spawn_root(&mut app, tree, 0);
+    let input = entity(&app, root, field);
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(input, FocusCause::Navigated);
+    press(&mut app, window, KeyCode::Enter, Key::Enter);
+    assert_eq!(events(&mut app), [EventKind::Submit("meadow".into())]);
+
+    app.world_mut()
+        .get_mut::<EditableText>(input)
+        .unwrap()
+        .editor_mut()
+        .set_text("park");
+    app.update();
+    let typed = Value::Text("park".into());
+    assert_eq!(events(&mut app), [EventKind::Change(typed.clone())]);
+    let ui = app.world().get::<UiRoot>(root).unwrap();
+    assert_eq!(ui.tree.element(field).value, typed);
+}
+
+#[test]
+fn text_set_from_code_shows_unless_the_input_has_focus() {
+    let (mut app, _) = input_app();
+    let (tree, field) = one(Kind::TextInput);
+    let root = spawn_root(&mut app, tree, 0);
+    let input = entity(&app, root, field);
+    let set = |app: &mut App, text: &str| {
+        let mut ui = app.world_mut().get_mut::<UiRoot>(root).unwrap();
+        ui.tree.update(field, |e| e.value = Value::Text(text.into()));
+        app.update();
+    };
+    let shown = |app: &App| {
+        app.world().get::<EditableText>(input).unwrap().value().to_string()
+    };
+    set(&mut app, "a");
+    assert_eq!(shown(&app), "a");
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(input, FocusCause::Navigated);
+    set(&mut app, "b");
+    assert_eq!(shown(&app), "a");
+}
+
+#[test]
+fn removing_a_focused_list_item_moves_focus_to_the_one_now_in_its_place() {
+    let (mut app, _) = input_app();
+    let mut tree = Tree::new(Element::new(Kind::Box));
+    let items = tree.signal(vec!["a", "b", "c"]);
+    tree.list(tree.root(), items, |item| *item, |tree, parent, item| {
+        tree.append(
+            parent,
+            Element {
+                text: item.to_string(),
+                ..Element::new(Kind::Button)
+            },
+        )
+    });
+    let [_, b, c] = *tree.children(tree.root()) else {
+        panic!()
+    };
+    let root = spawn_root(&mut app, tree, 0);
+    let set_items = |app: &mut App, list: Vec<&'static str>| {
+        let mut ui = app.world_mut().get_mut::<UiRoot>(root).unwrap();
+        ui.tree.set(items, list);
+        app.update();
+    };
+    let focus = entity(&app, root, b);
+    app.world_mut()
+        .resource_mut::<InputFocus>()
+        .set(focus, FocusCause::Navigated);
+    set_items(&mut app, vec!["a", "c"]);
+    assert_eq!(focused(&app), Some(entity(&app, root, c)));
+    set_items(&mut app, vec!["a"]);
+    assert_eq!(focused(&app), entity_of(&app, root, 0));
+    set_items(&mut app, vec![]);
+    assert_eq!(focused(&app), None);
+}
+
+fn entity_of(app: &App, root: Entity, index: usize) -> Option<Entity> {
+    let ui = app.world().get::<UiRoot>(root).unwrap();
+    let id = ui.tree.children(ui.tree.root())[index];
+    Some(entity(app, root, id))
+}
+
+#[test]
+fn controls_report_their_roles_and_values_to_assistive_technology() {
+    use accesskit::{Role, Toggled};
+    let (mut app, _) = input_app();
+    let tree = ui::read(
+        "page.cml",
+        r#"<Box>
+          <Toggle checked=true text="Sound"/>
+          <Select value="b"><Item value="a" text="A"/><Item value="b" text="B"/></Select>
+          <Slider value=0.5/>
+        </Box>"#,
+    )
+    .unwrap();
+    let [toggle, select, slider] = *tree.children(tree.root()) else {
+        panic!()
+    };
+    let item = tree.children(select)[0];
+    let root = spawn_root(&mut app, tree, 0);
+    let access = |id| {
+        let node = app.world().get::<AccessibilityNode>(entity(&app, root, id));
+        node.unwrap().0.clone()
+    };
+    let toggle = access(toggle);
+    assert_eq!(
+        (toggle.role(), toggle.toggled(), toggle.label()),
+        (Role::CheckBox, Some(Toggled::True), Some("Sound"))
+    );
+    assert_eq!(
+        (access(select).role(), access(select).value()),
+        (Role::ComboBox, Some("B"))
+    );
+    assert_eq!(access(item).role(), Role::MenuItem);
+    assert_eq!(
+        (access(slider).role(), access(slider).numeric_value()),
+        (Role::Slider, Some(0.5))
+    );
+}
+
+#[test]
+fn using_a_control_changes_its_value_and_reports_it() {
+    let (mut app, _) = input_app();
+    let tree = ui::read(
+        "page.cml",
+        r#"<Box>
+          <Toggle/>
+          <Slider max=1.0 step=0.25/>
+          <Select value="a"><Item value="a" text="A"/><Item value="b" text="B"/></Select>
+        </Box>"#,
+    )
+    .unwrap();
+    let [toggle, slider, select] = *tree.children(tree.root()) else {
+        panic!()
+    };
+    let item = tree.children(select)[1];
+    let root = spawn_root(&mut app, tree, 0);
+
+    let source = entity(&app, root, toggle);
+    app.world_mut().trigger(ValueChange {
+        source,
+        value: true,
+        is_final: true,
+    });
+    let source = entity(&app, root, slider);
+    app.world_mut().trigger(ValueChange {
+        source,
+        value: 0.6_f32,
+        is_final: false,
+    });
+    let entity = entity(&app, root, item);
+    app.world_mut().trigger(Activate { entity });
+
+    assert_eq!(
+        events(&mut app),
+        [
+            EventKind::Change(Value::Bool(true)),
+            EventKind::Change(Value::Number(0.5)),
+            EventKind::Change(Value::Text("b".into())),
+        ]
+    );
+    let ui = app.world().get::<UiRoot>(root).unwrap();
+    assert!(ui.tree.element(toggle).checked);
+    assert_eq!(ui.tree.element(slider).value, Value::Number(0.5));
+    assert_eq!(ui.tree.element(select).value, Value::Text("b".into()));
 }

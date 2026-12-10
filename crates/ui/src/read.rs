@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use check_core::modules::MemFiles;
@@ -16,9 +16,11 @@ const CLASS: &str = include_str!("ui.check");
 pub enum ReadError {
     /// Check's error, which it formats for people.
     Invalid(String),
-    /// A `Span` or `Break` outside a `Text`, or a `Text` holding something other than spans, breaks
-    /// and links.
+    /// A `Span` or `Break` outside a `Text`, a `Text` holding something other than spans, breaks
+    /// and links, or an `Item` outside a `Select`, or a `Select` holding something else.
     Misplaced(Kind),
+    /// Two elements with this `id`.
+    DuplicateId(String),
     /// An image whose `src` climbs out of the Place's folder.
     OutsidePlace(String),
 }
@@ -29,24 +31,34 @@ pub fn read(path: &str, text: &str) -> Result<Tree, ReadError> {
     let (root, _): (Read, _) =
         check_serde::from_str_with_class(&files, "ui/", "ui", path, text, "ui.Element")
             .map_err(|e| ReadError::Invalid(e.to_string()))?;
-    check(&root, None)?;
+    check(&root, None, &mut HashSet::new())?;
     let mut tree = Tree::new(root.element);
     let id = tree.root();
     append(&mut tree, id, root.children);
     Ok(tree)
 }
 
-fn check(read: &Read, parent: Option<Kind>) -> Result<(), ReadError> {
+fn check<'a>(
+    read: &'a Read,
+    parent: Option<Kind>,
+    ids: &mut HashSet<&'a str>,
+) -> Result<(), ReadError> {
     let kind = read.element.kind;
     let inline = matches!(kind, Kind::Span | Kind::Break | Kind::Link);
     let text_only = matches!(kind, Kind::Span | Kind::Break);
-    if (text_only && parent != Some(Kind::Text)) || (parent == Some(Kind::Text) && !inline) {
+    let text_misplaced = (text_only && parent != Some(Kind::Text)) || (parent == Some(Kind::Text) && !inline);
+    let item_misplaced = (kind == Kind::Item) != (parent == Some(Kind::Select));
+    if text_misplaced || item_misplaced {
         return Err(ReadError::Misplaced(kind));
     }
     if kind == Kind::Image && !place::address::inside_place(&read.element.src) {
         return Err(ReadError::OutsidePlace(read.element.src.clone()));
     }
-    read.children.iter().try_for_each(|c| check(c, Some(kind)))
+    let id = read.element.id.as_str();
+    if !id.is_empty() && !ids.insert(id) {
+        return Err(ReadError::DuplicateId(id.into()));
+    }
+    read.children.iter().try_for_each(|c| check(c, Some(kind), ids))
 }
 
 fn append(tree: &mut Tree, parent: Id, children: Vec<Read>) {

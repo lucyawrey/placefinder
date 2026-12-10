@@ -1,5 +1,6 @@
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::Hash;
 use std::marker::PhantomData;
 
 use crate::element::{Color, Element, TextSize};
@@ -15,8 +16,10 @@ pub struct Tree {
     signals: Vec<Box<dyn Any + Send + Sync>>,
     /// The effects that read each signal.
     readers: Vec<Vec<usize>>,
-    /// `None` while the effect runs.
+    /// `None` while the effect runs, and once its owner is removed.
     effects: Vec<Option<Effect>>,
+    /// The element each effect goes with, if any.
+    owners: Vec<Option<Id>>,
 }
 
 type Effect = Box<dyn FnMut(&mut Tree) + Send + Sync>;
@@ -70,6 +73,7 @@ impl Tree {
             signals: Vec::new(),
             readers: Vec::new(),
             effects: Vec::new(),
+            owners: Vec::new(),
         };
         tree.insert(root, None);
         tree
@@ -97,19 +101,44 @@ impl Tree {
         id
     }
 
-    /// Removes the element and its descendants. The root stays.
+    /// Removes the element and its descendants, with the effects they own. The root stays.
     pub fn remove(&mut self, id: Id) {
         let Some(parent) = self.node(id).parent else {
             return;
         };
         self.node_mut(parent).children.retain(|&c| c != id);
         self.changes.reordered.insert(parent);
-        for removed in self.descendants(id) {
-            self.nodes[removed.0 as usize] = None;
-            self.changes.updated.remove(&removed);
-            self.changes.reordered.remove(&removed);
-            self.changes.removed.push(removed);
+        let removed = self.descendants(id);
+        for &gone in &removed {
+            self.nodes[gone.0 as usize] = None;
+            self.changes.updated.remove(&gone);
+            self.changes.reordered.remove(&gone);
+            self.changes.removed.push(gone);
         }
+        let freed: HashSet<usize> = (0..self.owners.len())
+            .filter(|&i| self.owners[i].is_some_and(|o| removed.contains(&o)))
+            .collect();
+        for &i in &freed {
+            self.effects[i] = None;
+        }
+        for readers in &mut self.readers {
+            readers.retain(|i| !freed.contains(i));
+        }
+    }
+
+    /// Puts `parent`'s children in this order. It must hold exactly the same children.
+    fn reorder(&mut self, parent: Id, children: Vec<Id>) {
+        if self.node(parent).children != children {
+            self.node_mut(parent).children = children;
+            self.changes.reordered.insert(parent);
+        }
+    }
+
+    /// The element whose `id` field is `id`.
+    pub fn find(&self, id: &str) -> Option<Id> {
+        (0..self.nodes.len() as u32)
+            .map(Id)
+            .find(|&at| self.contains(at) && self.element(at).id == id)
     }
 
     pub fn contains(&self, id: Id) -> bool {
@@ -195,8 +224,14 @@ impl Tree {
         reads: &[SignalId],
         effect: impl FnMut(&mut Tree) + Send + Sync + 'static,
     ) {
+        self.add_effect(None, reads, Box::new(effect));
+    }
+
+    /// An effect that stops when `owner` is removed.
+    fn add_effect(&mut self, owner: Option<Id>, reads: &[SignalId], effect: Effect) {
         let index = self.effects.len();
-        self.effects.push(Some(Box::new(effect)));
+        self.effects.push(Some(effect));
+        self.owners.push(owner);
         for read in reads {
             self.readers[read.0].push(index);
         }
@@ -210,19 +245,69 @@ impl Tree {
         signal: Signal<T>,
         set: fn(&mut Element, T),
     ) {
-        self.effect(&[signal.id()], move |tree| {
-            if tree.contains(id) {
-                let value = tree.get(signal).clone();
-                tree.update(id, |element| set(element, value));
+        let effect = move |tree: &mut Tree| {
+            let value = tree.get(signal).clone();
+            tree.update(id, |element| set(element, value));
+        };
+        self.add_effect(Some(id), &[signal.id()], Box::new(effect));
+    }
+
+    /// Keeps one child of `parent` per item, matched by `key`, building a new item's child with
+    /// `build`, which appends it and returns its id. Items with a key seen earlier in the list are
+    /// skipped. The list owns all of `parent`'s children. A kept item's child stays as it was
+    /// built, with its focus and scroll.
+    pub fn list<T, K>(
+        &mut self,
+        parent: Id,
+        items: Signal<Vec<T>>,
+        key: impl Fn(&T) -> K + Send + Sync + 'static,
+        mut build: impl FnMut(&mut Tree, Id, &T) -> Id + Send + Sync + 'static,
+    ) where
+        T: Send + Sync + 'static,
+        K: Eq + Hash + Send + Sync + 'static,
+    {
+        let mut shown: HashMap<K, Id> = HashMap::new();
+        let effect = move |tree: &mut Tree| {
+            // Out of the signal while `build` changes the tree, and back after.
+            let list = std::mem::take(tree.signal_mut(items));
+            let mut kept = HashMap::new();
+            let mut order = Vec::new();
+            for item in &list {
+                let k = key(item);
+                if kept.contains_key(&k) {
+                    continue;
+                }
+                let id = match shown.remove(&k) {
+                    Some(id) => id,
+                    None => build(tree, parent, item),
+                };
+                order.push(id);
+                kept.insert(k, id);
             }
-        });
+            for (_, gone) in shown.drain() {
+                tree.remove(gone);
+            }
+            tree.reorder(parent, order);
+            shown = kept;
+            *tree.signal_mut(items) = list;
+        };
+        self.add_effect(Some(parent), &[items.id()], Box::new(effect));
+    }
+
+    fn signal_mut<T: 'static>(&mut self, signal: Signal<T>) -> &mut T {
+        self.signals[signal.index]
+            .downcast_mut()
+            .expect("a signal's handle has its value's type")
     }
 
     fn run(&mut self, index: usize) {
-        // An effect that sets a signal it reads isn't run again inside itself.
+        // An effect that sets a signal it reads isn't run again inside itself. One that removes
+        // its own owner is dropped.
         if let Some(mut effect) = self.effects[index].take() {
             effect(self);
-            self.effects[index] = Some(effect);
+            if self.owners[index].is_none_or(|owner| self.contains(owner)) {
+                self.effects[index] = Some(effect);
+            }
         }
     }
 

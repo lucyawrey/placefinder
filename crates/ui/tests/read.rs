@@ -77,3 +77,62 @@ fn an_image_outside_the_places_folder_is_refused() {
         Some(ReadError::OutsidePlace(r"..\b.png".into()))
     );
 }
+
+#[test]
+fn controls_and_their_fields_load() {
+    use ui::{Kind::*, Length, Position, Scroll, Value};
+    let tree = read(
+        "page.cml",
+        r#"<Box id="page" scroll=Vertical>
+          <Toggle id="sound" checked=true text="Sound"/>
+          <Select value="b"><Item value="a" text="A"/><Item value="b" text="B"/></Select>
+          <Slider value=0.5 min=0.0 max=2.0 step=0.25/>
+          <TextInput value="x" select_all_on_focus=true/>
+          <Text position=Absolute top=Percent(100.0) left=Px(8.0)>status</Text>
+        </Box>"#,
+    )
+    .unwrap();
+    let root = tree.root();
+    assert_eq!(tree.find("sound"), Some(tree.children(root)[0]));
+    assert_eq!(tree.element(root).scroll, Some(Scroll::Vertical));
+    assert_eq!(
+        kinds(&tree, root),
+        [Toggle, Select, Slider, TextInput, Text]
+    );
+    let [toggle, select, slider, input, status] = *tree.children(root) else {
+        panic!()
+    };
+    assert!(tree.element(toggle).checked);
+    assert_eq!(tree.element(select).value, Value::Text("b".into()));
+    assert_eq!(kinds(&tree, select), [Item, Item]);
+    let slider = tree.element(slider);
+    assert_eq!(
+        (slider.value.number(), slider.min, slider.max, slider.step),
+        (0.5, 0.0, 2.0, 0.25)
+    );
+    assert!(tree.element(input).select_all_on_focus);
+    assert_eq!(tree.element(status).position, Some(Position::Absolute));
+    assert_eq!(tree.element(status).top, Some(Length::Percent(100.0)));
+}
+
+#[test]
+fn ids_are_unique_within_a_file() {
+    assert_eq!(
+        read("page.cml", r#"<Box id="a"><Text id="a"/></Box>"#).err(),
+        Some(ReadError::DuplicateId("a".into()))
+    );
+    assert!(read("page.cml", r#"<Box><Text/><Text/></Box>"#).is_ok());
+}
+
+#[test]
+fn items_go_only_in_selects_and_selects_hold_only_items() {
+    for page in [
+        r#"<Box><Item value="a" text="A"/></Box>"#,
+        r#"<Select><Box/></Select>"#,
+    ] {
+        assert!(
+            matches!(read("page.cml", page), Err(ReadError::Misplaced(_))),
+            "{page}"
+        );
+    }
+}
