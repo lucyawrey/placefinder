@@ -9,7 +9,7 @@ use motor::{Input, Settings, State};
 
 use crate::labels::TextQuad;
 use crate::places::{Arrived, Status, Traveling};
-use crate::portals::{self, Portal};
+use crate::portals::{self, Portal, Pose};
 use crate::sky::{self, Gradient};
 
 /// A first-person player that walks on and bumps into the current Place's meshes.
@@ -66,6 +66,19 @@ impl Player {
     }
 
     /// The direction for the next tick, at most 1 long.
+    /// Puts the feet at `pose`; falling respawns at `spawn`.
+    pub fn arrive(&mut self, transform: &mut Transform, pose: &Pose, spawn: Vec3) {
+        transform.translation = pose.feet;
+        transform.rotation = Quat::from_rotation_y(pose.yaw);
+        self.yaw = pose.yaw;
+        self.state = State {
+            feet: pose.feet,
+            velocity: pose.velocity,
+            ..State::at(spawn)
+        };
+        self.previous = pose.feet;
+    }
+
     pub fn wish(&mut self, wish: Vec3) {
         self.input.wish = wish;
     }
@@ -108,7 +121,7 @@ pub enum Collision {
 pub struct Eye;
 
 /// The camera's height above the feet.
-const EYE: f32 = 1.6;
+pub const EYE: f32 = 1.6;
 const SENSITIVITY: f32 = 0.002;
 
 fn spawn(mut commands: Commands) {
@@ -162,15 +175,7 @@ fn place_on_arrival(
         movement.0.radius,
     );
     let (transform, player) = &mut *player;
-    transform.translation = pose.feet;
-    transform.rotation = Quat::from_rotation_y(pose.yaw);
-    player.yaw = pose.yaw;
-    player.state = State {
-        feet: pose.feet,
-        velocity: pose.velocity,
-        ..State::at(spawn_feet)
-    };
-    player.previous = pose.feet;
+    player.arrive(transform, &pose, spawn_feet);
 }
 
 /// Lights a scene that brings no lights of its own with a sun, which leaves with the Place.

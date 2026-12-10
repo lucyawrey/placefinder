@@ -1,5 +1,6 @@
 use bevy::camera::Hdr;
 use bevy::pbr::ScreenSpaceTransmission;
+use bevy::picking::pointer::PointerInput;
 use bevy::prelude::*;
 use bevy::render::view::ColorGrading;
 use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBinding};
@@ -16,8 +17,11 @@ use bevy_mod_xr::session::{
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::{FRAC_PI_2, PI};
 
+use crate::panels::{self, Panel};
+use crate::portals::Pose;
+use crate::settings::PanelSizes;
 use crate::places::{Arrived, Status};
-use crate::player::{Arriving, Collision, Eye, Movement, Player, Showing, Walking};
+use crate::player::{Arriving, Collision, EYE, Eye, Movement, Player, Showing, Walking};
 use crate::sky::{self, Gradient};
 use place::Sky;
 
@@ -30,11 +34,13 @@ impl Plugin for VrPlugin {
             .init_resource::<SnapTurn>()
             .init_resource::<Room>()
             .add_systems(Startup, unavailable.run_if(not(session_available)))
+            .init_resource::<Laser>()
             .add_systems(Startup, create_actions.run_if(session_available))
+            .add_systems(Startup, panels::spawn)
             .add_systems(PostStartup, follow_player)
             .add_systems(OxrSendActionBindings, suggest_bindings)
             .add_systems(XrSessionCreated, start)
-            .add_systems(XrPreDestroySession, end)
+            .add_systems(XrPreDestroySession, (end, panels::give_back_roots))
             .add_systems(
                 PreUpdate,
                 sync_actions
@@ -45,7 +51,20 @@ impl Plugin for VrPlugin {
                 Update,
                 (
                     arrive,
-                    (recenter, turn, walk, show_room, mirror).run_if(openxr_session_running),
+                    (
+                        recenter,
+                        point,
+                        summon,
+                        scroll,
+                        turn,
+                        walk,
+                        show_room,
+                        mirror,
+                        panels::take_roots,
+                        panels::show,
+                    )
+                        .chain()
+                        .run_if(openxr_session_running),
                 )
                     .chain()
                     .after(Arriving)
@@ -93,16 +112,61 @@ const FADE: f32 = 0.07;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
+/// How far the laser reaches when it isn't on the panel, in meters. A placeholder.
+const LASER_REACH: f32 = 2.0;
+const LASER_WIDTH: f32 = 0.003;
+const LASER_COLOR: Color = Color::srgb(0.5, 0.7, 1.0);
+const FLOOR_COLOR: Color = Color::srgb(0.35, 0.35, 0.38);
+/// Half the width of the room for UI-only Places, in meters. A placeholder.
+const ROOM: f32 = 10.0;
 
 #[derive(Resource)]
 struct Actions {
     set: ActionSet,
     walk: Action<Vector2f>,
     turn: Action<Vector2f>,
+    /// The left hand's aim, which also steers walking.
     aim: Action<Posef>,
-    /// Left, then right.
+    right_aim: Action<Posef>,
+    /// Left, then right, as for each pair below.
     grips: [Action<Posef>; 2],
+    /// Opens and closes the panel.
+    menu: Action<bool>,
+    /// The triggers.
+    select: [Action<bool>; 2],
+    /// Vive trackpad clicks, which a Vive trackpad needs held to scroll.
+    pad_click: [Action<bool>; 2],
+    hands: [Path; 2],
+    vive: Path,
 }
+
+/// Which hand the laser comes from (0 left, 1 right), the one whose trigger was pressed last,
+/// and whether it's on the panel.
+#[derive(Resource)]
+struct Laser {
+    hand: usize,
+    on_panel: bool,
+}
+
+impl Default for Laser {
+    fn default() -> Self {
+        Laser {
+            hand: 1,
+            on_panel: false,
+        }
+    }
+}
+
+/// A hand's aim, 0 left and 1 right, with its laser beam.
+#[derive(Component)]
+struct Aim(usize);
+
+#[derive(Component)]
+struct Beam;
+
+/// The floor of the room a UI-only Place shows in.
+#[derive(Component)]
+struct UiRoom;
 
 #[derive(Component)]
 struct Head;
@@ -129,28 +193,76 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
             .create_action("turn", "Turn", &[])
             .expect("valid action"),
         aim: set.create_action("aim", "Aim", &[]).expect("valid action"),
+        right_aim: set
+            .create_action("right_aim", "Right aim", &[])
+            .expect("valid action"),
         grips: [("left_grip", "Left grip"), ("right_grip", "Right grip")]
             .map(|(name, label)| set.create_action(name, label, &[]).expect("valid action")),
+        menu: set
+            .create_action("menu", "Menu", &[])
+            .expect("valid action"),
+        select: [
+            ("left_select", "Left select"),
+            ("right_select", "Right select"),
+        ]
+        .map(|(name, label)| set.create_action(name, label, &[]).expect("valid action")),
+        pad_click: [
+            ("left_pad", "Left pad click"),
+            ("right_pad", "Right pad click"),
+        ]
+        .map(|(name, label)| set.create_action(name, label, &[]).expect("valid action")),
+        hands: ["/user/hand/left", "/user/hand/right"]
+            .map(|hand| instance.string_to_path(hand).expect("valid path")),
+        vive: instance.string_to_path(VIVE).expect("valid path"),
         set,
     };
     commands.insert_resource(actions);
 }
 
+const VIVE: &str = "/interaction_profiles/htc/vive_controller";
+
 fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSuggestActionBinding>) {
-    // Vive wands have trackpads where the others have thumbsticks.
-    for (profile, stick) in [
+    // Vive wands have trackpads where the others have thumbsticks. Index has no menu button, so
+    // B opens the panel there. Triggers bind to their value, which the runtime thresholds for a
+    // bool action, since Touch controllers have no trigger click.
+    for (profile, stick, menu) in [
         (
             "/interaction_profiles/oculus/touch_controller",
             "thumbstick",
+            "/user/hand/left/input/menu/click",
         ),
-        ("/interaction_profiles/valve/index_controller", "thumbstick"),
+        (
+            "/interaction_profiles/valve/index_controller",
+            "thumbstick",
+            "/user/hand/right/input/b/click",
+        ),
         (
             "/interaction_profiles/microsoft/motion_controller",
             "thumbstick",
+            "/user/hand/left/input/menu/click",
         ),
-        ("/interaction_profiles/htc/vive_controller", "trackpad"),
+        (VIVE, "trackpad", "/user/hand/left/input/menu/click"),
     ] {
-        for (action, path) in [
+        let mut paths = vec![
+            (actions.menu.as_raw(), menu.to_string()),
+            (
+                actions.right_aim.as_raw(),
+                "/user/hand/right/input/aim/pose".into(),
+            ),
+        ];
+        for (hand, side) in ["left", "right"].into_iter().enumerate() {
+            paths.push((
+                actions.select[hand].as_raw(),
+                format!("/user/hand/{side}/input/trigger/value"),
+            ));
+            if profile == VIVE {
+                paths.push((
+                    actions.pad_click[hand].as_raw(),
+                    format!("/user/hand/{side}/input/trackpad/click"),
+                ));
+            }
+        }
+        for (action, path) in paths.into_iter().chain([
             (
                 actions.walk.as_raw(),
                 format!("/user/hand/left/input/{stick}"),
@@ -171,7 +283,7 @@ fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSugges
                 actions.grips[1].as_raw(),
                 "/user/hand/right/input/grip/pose".into(),
             ),
-        ] {
+        ]) {
             bindings.write(OxrSuggestActionBinding {
                 action,
                 interaction_profile: profile.into(),
@@ -202,11 +314,29 @@ fn start(
     let head = session
         .create_reference_space(ReferenceSpaceType::VIEW, Isometry3d::IDENTITY)
         .expect("every runtime has a view space");
-    let aim = session
-        .create_action_space(&actions.aim, Path::NULL, Isometry3d::IDENTITY)
-        .expect("aim is a pose action");
     commands.spawn((head.0, Head, XrTracker));
-    commands.spawn((aim, LeftAim, XrTracker));
+    let beam = meshes.add(Cuboid::new(LASER_WIDTH, LASER_WIDTH, 1.0));
+    let beam_material = materials.add(StandardMaterial {
+        base_color: LASER_COLOR,
+        unlit: true,
+        ..default()
+    });
+    for (hand, action) in [&actions.aim, &actions.right_aim].into_iter().enumerate() {
+        let aim = session
+            .create_action_space(action, Path::NULL, Isometry3d::IDENTITY)
+            .expect("aim is a pose action");
+        let mut aim = commands.spawn((aim, Aim(hand), XrTracker, Visibility::default()));
+        if hand == 0 {
+            aim.insert(LeftAim);
+        }
+        aim.with_child((
+            Beam,
+            Mesh3d(beam.clone()),
+            MeshMaterial3d(beam_material.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+        ));
+    }
     // A stand-in controller, lying along the grip's Z axis, which runs through the fist.
     let mesh = meshes.add(Capsule3d::new(0.02, 0.1));
     let material = materials.add(Color::srgb(0.2, 0.2, 0.22));
@@ -226,10 +356,16 @@ fn start(
 }
 
 /// A session that restarts, as when a headset's stream drops, runs `start` again.
-fn end(spaces: Query<Entity, Or<(With<Head>, With<LeftAim>, With<Grip>)>>, mut commands: Commands) {
+fn end(
+    spaces: Query<Entity, Or<(With<Head>, With<Aim>, With<Grip>)>>,
+    mut panel: ResMut<Panel>,
+    mut pointer: MessageWriter<PointerInput>,
+    mut commands: Commands,
+) {
     for space in &spaces {
         commands.entity(space).despawn();
     }
+    panel.close(&mut pointer);
 }
 
 /// Shows the headset's view in the desktop window: `Eye` and the tracking root are both
@@ -271,22 +407,65 @@ fn arrive(
     mut arrived: MessageReader<Arrived>,
     cameras: Query<Entity, With<XrCamera>>,
     gradient: Res<Gradient>,
+    sizes: Res<PanelSizes>,
     mut recenter: ResMut<Recenter>,
+    mut panel: ResMut<Panel>,
+    mut pointer: MessageWriter<PointerInput>,
+    mut collision: ResMut<Collision>,
+    rooms: Query<Entity, With<UiRoom>>,
+    mut player: Single<(&mut Transform, &mut Player)>,
+    mut transforms: Query<&mut Transform, Without<Player>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     mut commands: Commands,
 ) {
-    // A UI-only Place has no spawn, and leaves the player and the sky as they were.
-    let Some(arrived) = arrived.read().last().filter(|a| a.manifest.spawn.is_some()) else {
+    let Some(arrived) = arrived.read().last() else {
         return;
     };
-    for camera in &cameras {
-        show_sky(
-            &mut commands.entity(camera),
-            arrived.manifest.sky,
-            &gradient,
-        );
+    for room in &rooms {
+        commands.entity(room).despawn();
+    }
+    // A UI-only Place has no scene or spawn, and leaves the sky as it was. It shows on a big
+    // panel in a plain room, which the player arrives in as at a spawn.
+    if arrived.manifest.spawn.is_none() {
+        commands.spawn((
+            UiRoom,
+            Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(ROOM)))),
+            MeshMaterial3d(materials.add(FLOOR_COLOR)),
+        ));
+        *collision = Collision::Built(Box::new(room_world()));
+        let (transform, player) = &mut *player;
+        let pose = Pose {
+            feet: Vec3::ZERO,
+            yaw: 0.0,
+            velocity: Vec3::ZERO,
+        };
+        player.arrive(transform, &pose, Vec3::ZERO);
+        panel.size = sizes.ui_place;
+        panel.place(Vec3::Y * EYE, Vec3::NEG_Z, &mut transforms);
+    } else {
+        if !rooms.is_empty() {
+            panel.size = sizes.menu;
+            panel.close(&mut pointer);
+        }
+        for camera in &cameras {
+            show_sky(
+                &mut commands.entity(camera),
+                arrived.manifest.sky,
+                &gradient,
+            );
+        }
     }
     // A crossing carries the whole floor through the Portal, so the head already lands right.
     recenter.0 |= arrived.crossing.is_none();
+}
+
+/// The room's floor, to walk on.
+fn room_world() -> motor::World {
+    let corners = [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)];
+    let points = corners.map(|(x, z)| Vec3::new(x, 0.0, z) * ROOM).to_vec();
+    // Counter-clockwise from above, so the floor faces up.
+    motor::World::new([(points, vec![[0, 1, 2], [0, 2, 3]])])
 }
 
 fn recenter(
@@ -391,11 +570,15 @@ fn show_room(
 fn turn(
     actions: Res<Actions>,
     session: Res<OxrSession>,
+    laser: Res<Laser>,
     mut armed: ResMut<SnapTurn>,
     mut room: ResMut<Room>,
     head: Single<&Transform, With<Head>>,
     mut player: Single<(&mut Transform, &mut Player), Without<Head>>,
 ) {
+    if laser.on_panel && laser.hand == 1 {
+        return;
+    }
     let Ok(stick) = actions.turn.state(&session, Path::NULL) else {
         return;
     };
@@ -424,9 +607,14 @@ fn turned(room: Vec3, head: Vec3, angle: f32) -> Vec3 {
 fn walk(
     actions: Res<Actions>,
     session: Res<OxrSession>,
+    laser: Res<Laser>,
     aim: Single<&GlobalTransform, With<LeftAim>>,
     mut player: Single<&mut Player>,
 ) {
+    if laser.on_panel && laser.hand == 0 {
+        player.wish(Vec3::ZERO);
+        return;
+    }
     let Ok(stick) = actions.walk.state(&session, Path::NULL) else {
         return;
     };
@@ -434,6 +622,117 @@ fn walk(
     let forward = flat(*aim.forward()).normalize_or_zero();
     let right = Vec3::new(-forward.z, 0.0, forward.x);
     player.wish((forward * y + right * x).clamp_length_max(1.0));
+}
+
+/// Whether a bool action went down since the last sync.
+fn pressed(action: &Action<bool>, session: &OxrSession) -> bool {
+    action
+        .state(session, Path::NULL)
+        .is_ok_and(|s| s.changed_since_last_sync && s.current_state)
+}
+
+fn held(action: &Action<bool>, session: &OxrSession) -> bool {
+    action
+        .state(session, Path::NULL)
+        .is_ok_and(|s| s.current_state)
+}
+
+/// The menu button opens the panel in front of the head, or closes it.
+fn summon(
+    actions: Res<Actions>,
+    session: Res<OxrSession>,
+    head: Single<&GlobalTransform, With<Head>>,
+    mut panel: ResMut<Panel>,
+    mut pointer: MessageWriter<PointerInput>,
+    mut transforms: Query<&mut Transform>,
+) {
+    if !pressed(&actions.menu, &session) {
+        return;
+    }
+    if panel.open {
+        panel.close(&mut pointer);
+    } else {
+        panel.open(&head, &mut transforms);
+    }
+}
+
+/// Points the laser from the hand whose trigger was pressed last, and presses with its trigger.
+fn point(
+    actions: Res<Actions>,
+    session: Res<OxrSession>,
+    mut laser: ResMut<Laser>,
+    mut panel: ResMut<Panel>,
+    mut pointer: MessageWriter<PointerInput>,
+    aims: Query<(&GlobalTransform, &Aim, &Children)>,
+    quads: Query<&GlobalTransform>,
+    mut beams: Query<(&mut Transform, &mut Visibility), With<Beam>>,
+) {
+    for (hand, select) in actions.select.iter().enumerate() {
+        if pressed(select, &session) && hand != laser.hand {
+            panel.press(false, &mut pointer);
+            laser.hand = hand;
+        }
+    }
+    let mut hit = None;
+    for (aim, Aim(hand), children) in &aims {
+        let active = *hand == laser.hand && panel.open;
+        if active {
+            hit = quads
+                .get(panel.quad)
+                .ok()
+                .and_then(|quad| panels::hit(quad, aim.translation(), *aim.forward()));
+        }
+        let reach = hit.map_or(LASER_REACH, |(_, distance)| distance);
+        for child in children {
+            if let Ok((mut transform, mut visibility)) = beams.get_mut(*child) {
+                *visibility = if active {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                };
+                // The beam runs along the aim's -Z, from the hand to where it lands.
+                transform.translation = Vec3::NEG_Z * reach / 2.0;
+                transform.scale = Vec3::new(1.0, 1.0, reach);
+            }
+        }
+    }
+    laser.on_panel = hit.is_some();
+    panel.point(hit.map(|(pixel, _)| pixel), &mut pointer);
+    panel.press(held(&actions.select[laser.hand], &session), &mut pointer);
+}
+
+/// The laser hand's stick scrolls what the laser is on. A Vive trackpad scrolls only while
+/// clicked, so a resting thumb doesn't.
+fn scroll(
+    time: Res<Time>,
+    actions: Res<Actions>,
+    session: Res<OxrSession>,
+    laser: Res<Laser>,
+    panel: Res<Panel>,
+    mut pointer: MessageWriter<PointerInput>,
+) {
+    if !laser.on_panel {
+        return;
+    }
+    let hand = laser.hand;
+    let vive = session
+        .current_interaction_profile(actions.hands[hand])
+        .is_ok_and(|profile| profile == actions.vive);
+    if vive && !held(&actions.pad_click[hand], &session) {
+        return;
+    }
+    let stick = if hand == 0 {
+        &actions.walk
+    } else {
+        &actions.turn
+    };
+    let Ok(stick) = stick.state(&session, Path::NULL) else {
+        return;
+    };
+    let push = stick.current_state.y;
+    if push.abs() > 0.1 {
+        panel.scroll(push, time.delta_secs(), &mut pointer);
+    }
 }
 
 fn flat(v: Vec3) -> Vec3 {
