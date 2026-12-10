@@ -1,9 +1,9 @@
 namespace settings
 
-class Settings {
-  let home: String? = None
-  let menu_panel_width: Float? = None
-  let menu_panel_distance: Float? = None
-  let ui_place_panel_width: Float? = None
-  let ui_place_panel_distance: Float? = None
-}
+class Settings(
+  home: String? = None
+  menu_panel_width: Float? = None
+  menu_panel_distance: Float? = None
+  ui_place_panel_width: Float? = None
+  ui_place_panel_distance: Float? = None
+)
