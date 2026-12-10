@@ -18,8 +18,10 @@ use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use crate::panels::{self, Panel};
+use crate::portals::Pose;
+use crate::settings::PanelSizes;
 use crate::places::{Arrived, Status};
-use crate::player::{Arriving, Collision, Eye, Movement, Player, Showing, Walking};
+use crate::player::{Arriving, Collision, EYE, Eye, Movement, Player, Showing, Walking};
 use crate::sky::{self, Gradient};
 use place::Sky;
 
@@ -115,6 +117,8 @@ const LASER_REACH: f32 = 2.0;
 const LASER_WIDTH: f32 = 0.003;
 const LASER_COLOR: Color = Color::srgb(0.5, 0.7, 1.0);
 const FLOOR_COLOR: Color = Color::srgb(0.35, 0.35, 0.38);
+/// Half the width of the room for UI-only Places, in meters. A placeholder.
+const ROOM: f32 = 10.0;
 
 #[derive(Resource)]
 struct Actions {
@@ -160,7 +164,7 @@ struct Aim(usize);
 #[derive(Component)]
 struct Beam;
 
-/// The plain floor shown under a UI-only Place.
+/// The floor of the room a UI-only Place shows in.
 #[derive(Component)]
 struct UiRoom;
 
@@ -403,12 +407,13 @@ fn arrive(
     mut arrived: MessageReader<Arrived>,
     cameras: Query<Entity, With<XrCamera>>,
     gradient: Res<Gradient>,
+    sizes: Res<PanelSizes>,
     mut recenter: ResMut<Recenter>,
     mut panel: ResMut<Panel>,
     mut pointer: MessageWriter<PointerInput>,
+    mut collision: ResMut<Collision>,
     rooms: Query<Entity, With<UiRoom>>,
-    head: Option<Single<&GlobalTransform, With<Head>>>,
-    feet: Single<&Transform, With<Player>>,
+    mut player: Single<(&mut Transform, &mut Player)>,
     mut transforms: Query<&mut Transform, Without<Player>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
@@ -417,39 +422,50 @@ fn arrive(
     let Some(arrived) = arrived.read().last() else {
         return;
     };
-    // A UI-only Place has no spawn, and leaves the player and the sky as they were. It shows on
-    // a big panel over a plain floor.
-    if arrived.manifest.spawn.is_none() {
-        if rooms.is_empty() {
-            commands.spawn((
-                UiRoom,
-                Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(10.0)))),
-                MeshMaterial3d(materials.add(FLOOR_COLOR)),
-                Transform::from_translation(feet.translation),
-            ));
-        }
-        panel.width = panels::BIG_WIDTH;
-        if let Some(head) = head {
-            panel.open(&head, panels::BIG_DISTANCE, &mut transforms);
-        }
-        return;
-    }
     for room in &rooms {
         commands.entity(room).despawn();
     }
-    if panel.width != panels::WIDTH {
-        panel.width = panels::WIDTH;
-        panel.close(&mut pointer);
-    }
-    for camera in &cameras {
-        show_sky(
-            &mut commands.entity(camera),
-            arrived.manifest.sky,
-            &gradient,
-        );
+    // A UI-only Place has no scene or spawn, and leaves the sky as it was. It shows on a big
+    // panel in a plain room, which the player arrives in as at a spawn.
+    if arrived.manifest.spawn.is_none() {
+        commands.spawn((
+            UiRoom,
+            Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(ROOM)))),
+            MeshMaterial3d(materials.add(FLOOR_COLOR)),
+        ));
+        *collision = Collision::Built(Box::new(room_world()));
+        let (transform, player) = &mut *player;
+        let pose = Pose {
+            feet: Vec3::ZERO,
+            yaw: 0.0,
+            velocity: Vec3::ZERO,
+        };
+        player.arrive(transform, &pose, Vec3::ZERO);
+        panel.size = sizes.ui_place;
+        panel.place(Vec3::Y * EYE, Vec3::NEG_Z, &mut transforms);
+    } else {
+        if !rooms.is_empty() {
+            panel.size = sizes.menu;
+            panel.close(&mut pointer);
+        }
+        for camera in &cameras {
+            show_sky(
+                &mut commands.entity(camera),
+                arrived.manifest.sky,
+                &gradient,
+            );
+        }
     }
     // A crossing carries the whole floor through the Portal, so the head already lands right.
     recenter.0 |= arrived.crossing.is_none();
+}
+
+/// The room's floor, to walk on.
+fn room_world() -> motor::World {
+    let corners = [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)];
+    let points = corners.map(|(x, z)| Vec3::new(x, 0.0, z) * ROOM).to_vec();
+    // Counter-clockwise from above, so the floor faces up.
+    motor::World::new([(points, vec![[0, 1, 2], [0, 2, 3]])])
 }
 
 fn recenter(
@@ -636,12 +652,7 @@ fn summon(
     if panel.open {
         panel.close(&mut pointer);
     } else {
-        let distance = if panel.width == panels::WIDTH {
-            panels::DISTANCE
-        } else {
-            panels::BIG_DISTANCE
-        };
-        panel.open(&head, distance, &mut transforms);
+        panel.open(&head, &mut transforms);
     }
 }
 

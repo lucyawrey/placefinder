@@ -8,6 +8,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use ui::UiRoot;
 
+use crate::settings::{PanelSize, PanelSizes};
+
 /// The panel the app's UI is drawn on in VR: a camera drawing the UI roots into an image, shown
 /// on a quad in the world. It's opened in front of the head and stays put until closed.
 #[derive(Resource)]
@@ -16,8 +18,7 @@ pub struct Panel {
     pub image: Handle<Image>,
     pub quad: Entity,
     pub open: bool,
-    /// The quad's width, in meters.
-    pub width: f32,
+    pub size: PanelSize,
     /// The pointer's last position on the image, in pixels, if it's on the panel.
     at: Option<Vec2>,
     pressed: bool,
@@ -26,10 +27,6 @@ pub struct Panel {
 /// The image's size, in pixels.
 pub const PIXELS: UVec2 = UVec2::new(1280, 800);
 // Placeholders for Lucy to tune by hand.
-pub const WIDTH: f32 = 1.2;
-pub const DISTANCE: f32 = 1.0;
-pub const BIG_WIDTH: f32 = 3.2;
-pub const BIG_DISTANCE: f32 = 2.2;
 /// How far below the eyes the panel's middle sits, in meters.
 const BELOW_EYES: f32 = 0.15;
 const BACKGROUND: Color = Color::srgb(0.12, 0.12, 0.14);
@@ -41,7 +38,7 @@ pub const LASER: PointerId = PointerId::Custom(Uuid::from_u128(0x006c_6173_6572)
 
 impl Panel {
     pub fn height(&self) -> f32 {
-        self.width * PIXELS.y as f32 / PIXELS.x as f32
+        self.size.width * PIXELS.y as f32 / PIXELS.x as f32
     }
 
     fn location(&self, position: Vec2) -> Location {
@@ -54,15 +51,25 @@ impl Panel {
         }
     }
 
-    /// Opens the panel `distance` in front of `head`, level, facing it.
+    /// Opens the panel in front of `head`, level, facing it.
     pub fn open<F: QueryFilter>(
         &mut self,
         head: &GlobalTransform,
-        distance: f32,
         transforms: &mut Query<&mut Transform, F>,
     ) {
         let forward = Vec3::new(head.forward().x, 0.0, head.forward().z).normalize_or(Vec3::NEG_Z);
-        let middle = head.translation() + forward * distance - Vec3::Y * BELOW_EYES;
+        self.place(head.translation(), forward, transforms);
+    }
+
+    /// Opens the panel at its distance in front of `eyes`, a little below them, facing back.
+    /// `forward` is level.
+    pub fn place<F: QueryFilter>(
+        &mut self,
+        eyes: Vec3,
+        forward: Vec3,
+        transforms: &mut Query<&mut Transform, F>,
+    ) {
+        let middle = eyes + forward * self.size.distance - Vec3::Y * BELOW_EYES;
         if let Ok(mut quad) = transforms.get_mut(self.quad) {
             quad.translation = middle;
             // The quad faces +Z, so it faces the head when its -Z points away.
@@ -159,6 +166,7 @@ pub fn hit(quad: &GlobalTransform, origin: Vec3, direction: Vec3) -> Option<(Vec
 }
 
 pub fn spawn(
+    sizes: Res<PanelSizes>,
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -202,7 +210,7 @@ pub fn spawn(
         image,
         quad,
         open: false,
-        width: WIDTH,
+        size: sizes.menu,
         at: None,
         pressed: false,
     });
@@ -226,7 +234,7 @@ pub fn give_back_roots(roots: Query<Entity, With<UiRoot>>, mut commands: Command
     }
 }
 
-/// Shows the panel while it's open, at its width.
+/// Shows the panel while it's open, at its size.
 pub fn show(
     panel: Res<Panel>,
     mut cameras: Query<&mut Camera>,
@@ -244,7 +252,7 @@ pub fn show(
         } else {
             Visibility::Hidden
         };
-        transform.scale = Vec3::new(panel.width, panel.height(), 1.0);
+        transform.scale = Vec3::new(panel.size.width, panel.height(), 1.0);
     }
 }
 
@@ -290,6 +298,7 @@ mod tests {
         use bevy::picking::events::PointerPress;
         let mut app = crate::places::tests::app();
         app.init_resource::<Pressed>()
+            .init_resource::<PanelSizes>()
             .add_systems(Startup, spawn)
             .add_systems(Update, show);
         app.update();
