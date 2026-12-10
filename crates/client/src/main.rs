@@ -8,6 +8,7 @@ mod labels;
 mod log_file;
 mod mcp;
 mod mouse_capture;
+mod panels;
 mod places;
 mod player;
 mod portals;
