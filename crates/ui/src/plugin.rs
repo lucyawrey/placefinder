@@ -1,16 +1,27 @@
 use std::collections::HashMap;
 
-use accesskit::{Node as Access, Role};
+use accesskit::{Node as Access, Role, Toggled};
 use bevy::a11y::AccessibilityNode;
-use bevy::input_focus::tab_navigation::{TabGroup, TabIndex, TabNavigationPlugin};
-use bevy::input_focus::{InputFocus, InputFocusPlugin, InputFocusVisible};
+use bevy::input::keyboard::KeyboardInput;
+use bevy::input_focus::tab_navigation::{NavAction, TabGroup, TabIndex, TabNavigationPlugin};
+use bevy::input_focus::{
+    FocusCause, FocusedInput, InputFocus, InputFocusPlugin, InputFocusVisible,
+};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::{EditableText, FontSize, TextCursorStyle};
-use bevy::ui::{Pressed, UiSystems};
-use bevy::ui_widgets::{Activate, Button as Pressable, TextInput as Editable};
+use bevy::ui::{Checked, InteractionDisabled, OverrideClip, Pressed, UiSystems};
+use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
+use bevy::ui_widgets::{
+    Activate, Button as Pressable, Checkbox, ControlOrientation, MenuAction, MenuButton, MenuEvent,
+    MenuFocusState, MenuItem, MenuPopup, ScrollArea, ScrollIntoView, Scrollbar, ScrollbarThumb,
+    SelectAllOnFocus, Slider, SliderRange, SliderStep, SliderThumb, SliderValue,
+    TextInput as Editable, TrackClick, ValueChange,
+};
 
-use crate::element::{self, Align, Direction, Element, Justify, Kind, Length, Space};
+use crate::element::{
+    self, Align, Direction, Element, Justify, Kind, Length, Position, Scroll, Space, Value,
+};
 use crate::tree::{Id, Tree};
 
 /// Draws each `UiRoot`'s tree with Bevy UI, redrawing only what changed.
@@ -25,14 +36,26 @@ impl Plugin for UiPlugin {
             app.add_plugins(TabNavigationPlugin);
         }
         app.add_message::<FollowLink>()
-            .add_message::<Activated>()
+            .add_message::<Event>()
             .add_systems(
                 PostUpdate,
-                (start, draw, show_state, show_focus)
+                (
+                    start,
+                    read_typing,
+                    show_state,
+                    draw,
+                    show_focus,
+                    scroll_to_focus,
+                    show_scrollbars,
+                )
                     .chain()
                     .before(UiSystems::Prepare),
             )
-            .add_observer(activate);
+            .add_observer(activate)
+            .add_observer(submit)
+            .add_observer(toggle)
+            .add_observer(slide)
+            .add_observer(open_select);
     }
 }
 
@@ -42,6 +65,8 @@ pub struct UiRoot {
     pub tree: Tree,
     /// What images' `src` is joined to for loading: an asset path ending in `/`.
     pub assets: String,
+    /// Where its elements come in Tab order: groups with lower numbers come first.
+    pub tab_group: i32,
 }
 
 /// A link was followed. The client decides what its target means.
@@ -50,15 +75,165 @@ pub struct FollowLink {
     pub target: String,
 }
 
-/// A pressable box was pressed.
-#[derive(Message)]
-pub struct Activated {
+/// Something happened to an element.
+#[derive(Message, Clone, Debug, PartialEq)]
+pub struct Event {
     pub root: Entity,
-    pub id: Id,
+    pub element: Id,
+    pub kind: EventKind,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum EventKind {
+    /// A pressable element was pressed.
+    Activate,
+    /// A control's value changed: typing in a text input, or using a toggle, select or slider.
+    Change(Value),
+    /// Enter was pressed in a text input, which holds this text.
+    Submit(String),
+}
+
+/// The entities drawing a root's elements.
 #[derive(Component, Default)]
-struct Drawn(HashMap<Id, Entity>);
+pub struct Drawn(HashMap<Id, Drawing>);
+
+impl Drawn {
+    /// The entity drawing the element, once drawn.
+    pub fn entity(&self, id: Id) -> Option<Entity> {
+        self.0.get(&id).map(|d| d.entity)
+    }
+
+    /// The element whose children are drawn inside `holder`.
+    fn holding(&self, holder: Entity) -> Option<Id> {
+        self.0
+            .iter()
+            .find(|(_, d)| d.holder() == holder)
+            .map(|(&id, _)| id)
+    }
+}
+
+struct Drawing {
+    entity: Entity,
+    shape: Shape,
+    /// Entities inside `entity` that draw parts of the element, as `Shape::parts` lists them.
+    parts: Vec<Entity>,
+}
+
+impl Drawing {
+    /// Where the element's children go.
+    fn holder(&self) -> Entity {
+        match self.shape {
+            Shape::Scroll(_) => self.parts[1],
+            Shape::Select => self.parts[1],
+            _ => self.entity,
+        }
+    }
+}
+
+/// Which parts an element is drawn with.
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Plain,
+    /// The scrolling area, the box inside it holding the children, then a scrollbar for each axis.
+    Scroll(Scroll),
+    /// The box that shows the state, then the text.
+    Toggle,
+    /// The thumb.
+    Slider,
+    /// The chosen item's text, then the popup list.
+    Select,
+}
+
+impl Shape {
+    fn of(element: &Element) -> Shape {
+        match (element.kind, element.scroll) {
+            (Kind::Box, Some(scroll)) => Shape::Scroll(scroll),
+            (Kind::Toggle, _) => Shape::Toggle,
+            (Kind::Slider, _) => Shape::Slider,
+            (Kind::Select, _) => Shape::Select,
+            _ => Shape::Plain,
+        }
+    }
+
+    fn parts(self, entity: Entity, commands: &mut Commands) -> Vec<Entity> {
+        let mut part = |bundle: Node| commands.spawn((bundle, ChildOf(entity))).id();
+        match self {
+            Shape::Plain => vec![],
+            Shape::Scroll(scroll) => {
+                let content = part(Node::default());
+                commands.entity(content).insert(ScrollArea);
+                let inner = commands.spawn((Node::default(), ChildOf(content))).id();
+                let mut parts = vec![content, inner];
+                let axes = [
+                    (Scroll::Vertical, ControlOrientation::Vertical, 2, 1),
+                    (Scroll::Horizontal, ControlOrientation::Horizontal, 1, 2),
+                ];
+                for (axis, orientation, column, row) in axes {
+                    if scroll != axis && scroll != Scroll::Both {
+                        continue;
+                    }
+                    let bar = commands
+                        .spawn((
+                            Scrollbar::new(content, orientation, 16.0),
+                            Node {
+                                grid_column: GridPlacement::start(column),
+                                grid_row: GridPlacement::start(row),
+                                min_width: px(BAR),
+                                min_height: px(BAR),
+                                ..default()
+                            },
+                            ChildOf(entity),
+                            children![(
+                                ScrollbarThumb {
+                                    border_radius: BorderRadius::all(px(BAR / 2.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(color(element::Color::Muted)),
+                            )],
+                        ))
+                        .id();
+                    parts.push(bar);
+                }
+                parts
+            }
+            Shape::Toggle => vec![part(Node::default()), part(Node::default())],
+            Shape::Slider => {
+                let thumb = part(Node::default());
+                commands.entity(thumb).insert(SliderThumb);
+                vec![thumb]
+            }
+            Shape::Select => {
+                let label = part(Node::default());
+                let popup = part(Node::default());
+                let below = |side| PopoverPlacement {
+                    side,
+                    align: PopoverAlign::Start,
+                    gap: Space::Xs.px(),
+                };
+                commands.entity(popup).insert((
+                    MenuPopup::default(),
+                    Visibility::Hidden,
+                    GlobalZIndex(SELECT_LAYER),
+                    OverrideClip,
+                    Popover {
+                        positions: vec![below(PopoverSide::Bottom), below(PopoverSide::Top)],
+                        window_margin: Space::M.px(),
+                    },
+                ));
+                vec![label, popup]
+            }
+        }
+    }
+}
+
+/// A scrollbar's thickness, in pixels.
+const BAR: f32 = 8.0;
+
+/// A select's open list draws above all other UI.
+const SELECT_LAYER: i32 = 100;
+
+/// A slider thumb's width, in pixels.
+const THUMB: f32 = 16.0;
 
 #[derive(Component)]
 struct Draws {
@@ -66,60 +241,143 @@ struct Draws {
     id: Id,
 }
 
-fn start(new: Query<Entity, Added<UiRoot>>, mut commands: Commands) {
-    for root in &new {
+fn start(new: Query<(Entity, &UiRoot), Added<UiRoot>>, mut commands: Commands) {
+    for (root, ui) in &new {
         commands.entity(root).insert((
             Drawn::default(),
-            TabGroup::new(0),
+            TabGroup::new(ui.tab_group),
             BackgroundColor(color(element::Color::Background)),
         ));
     }
 }
 
+/// What a drawn entity shows now, which drawing it again keeps.
+#[derive(Default)]
+struct Current {
+    pressed: bool,
+    hovered: bool,
+    /// A text input's text.
+    text: Option<String>,
+    focused: bool,
+}
+
 fn draw(
     mut roots: Query<(Entity, &mut UiRoot, &mut Drawn)>,
     assets: Res<AssetServer>,
-    states: Query<(Has<Pressed>, Option<&Hovered>)>,
+    states: Query<(Has<Pressed>, Option<&Hovered>, Option<&EditableText>)>,
+    parents: Query<&ChildOf>,
+    children: Query<&Children>,
+    mut focus: ResMut<InputFocus>,
     mut commands: Commands,
 ) {
     for (root, mut ui, mut drawn) in &mut roots {
         let ui = &mut *ui;
-        let changes = ui.tree.take_changes();
+        let mut changes = ui.tree.take_changes();
+        let refocus = focus
+            .get()
+            .filter(|&f| {
+                changes
+                    .removed
+                    .iter()
+                    .any(|&id| drawn.entity(id) == Some(f))
+            })
+            .map(|focused| next_focus(&ui.tree, &drawn, focused, &parents, &children));
         for id in changes.removed {
-            if let Some(entity) = drawn.0.remove(&id) {
-                commands.entity(entity).try_despawn();
+            if let Some(drawing) = drawn.0.remove(&id) {
+                commands.entity(drawing.entity).try_despawn();
             }
         }
+        // A select shows its chosen item's text, so it's drawn again when its items change.
+        let selects: Vec<Id> = changes
+            .updated
+            .iter()
+            .chain(&changes.reordered)
+            .flat_map(|&id| [Some(id), ui.tree.parent(id)])
+            .flatten()
+            .filter(|&id| ui.tree.element(id).kind == Kind::Select)
+            .collect();
+        changes.updated.extend(selects);
+        let mut stale = Vec::new();
         for &id in &changes.updated {
-            let entity = *drawn
-                .0
-                .entry(id)
-                .or_insert_with(|| commands.spawn(Draws { root, id }).id());
+            let shape = Shape::of(ui.tree.element(id));
+            let drawing = drawn.0.entry(id).or_insert_with(|| {
+                let entity = commands.spawn(Draws { root, id }).id();
+                Drawing {
+                    entity,
+                    shape,
+                    parts: shape.parts(entity, &mut commands),
+                }
+            });
+            if drawing.shape != shape {
+                stale.append(&mut drawing.parts);
+                drawing.shape = shape;
+                drawing.parts = shape.parts(drawing.entity, &mut commands);
+                changes.reordered.insert(id);
+            }
             let image = &ui.tree.element(id).src;
             let image = (!image.is_empty()).then(|| assets.load(format!("{}{image}", ui.assets)));
-            let look = states
-                .get(entity)
-                .map_or(Look::default(), |(pressed, hovered)| Look {
+            let current = states.get(drawing.entity).map_or(
+                Current::default(),
+                |(pressed, hovered, text)| Current {
                     pressed,
                     hovered: hovered.is_some_and(Hovered::get),
-                });
-            draw_element(&mut commands.entity(entity), &ui.tree, id, image, look);
+                    text: text.map(|t| t.value().to_string()),
+                    focused: focus.get() == Some(drawing.entity),
+                },
+            );
+            draw_element(&mut commands, drawing, &ui.tree, id, image, current);
         }
         for parent in changes.reordered {
             let children: Vec<Entity> = ui
                 .tree
                 .children(parent)
                 .iter()
-                .map(|c| drawn.0[c])
+                .map(|c| drawn.0[c].entity)
                 .collect();
             commands
-                .entity(drawn.0[&parent])
+                .entity(drawn.0[&parent].holder())
                 .replace_children(&children);
+        }
+        for part in stale {
+            commands.entity(part).try_despawn();
         }
         let top = ui.tree.root();
         if changes.updated.contains(&top) {
-            commands.entity(root).add_child(drawn.0[&top]);
+            commands.entity(root).add_child(drawn.0[&top].entity);
         }
+        match refocus {
+            Some(Some(next)) => focus.set(drawn.0[&next].entity, FocusCause::Navigated),
+            Some(None) => focus.clear(),
+            None => {}
+        }
+    }
+}
+
+/// Where focus goes when the focused entity's element, or one holding it, is removed: to the
+/// element now at the removed one's place among its parent's children, else the one before it, if
+/// it can take focus. Runs before the removed entities are despawned.
+fn next_focus(
+    tree: &Tree,
+    drawn: &Drawn,
+    focused: Entity,
+    parents: &Query<&ChildOf>,
+    children: &Query<&Children>,
+) -> Option<Id> {
+    let mut gone = focused;
+    loop {
+        let &ChildOf(holder) = parents.get(gone).ok()?;
+        let parent = drawn.holding(holder)?;
+        if tree.contains(parent) {
+            let index = children.get(holder).ok()?.iter().position(|e| e == gone)?;
+            let siblings = tree.children(parent);
+            let at = index.min(siblings.len().checked_sub(1)?);
+            return [Some(at), at.checked_sub(1)]
+                .into_iter()
+                .flatten()
+                .map(|i| siblings[i])
+                .find(|&next| tree.element(next).focusable());
+        }
+        gone = drawn.entity(parent)?;
     }
 }
 
@@ -127,27 +385,39 @@ fn draw(
 struct Look {
     pressed: bool,
     hovered: bool,
+    disabled: bool,
 }
 
 impl Look {
     fn shade(self, c: Color) -> Color {
-        match (self.pressed, self.hovered) {
+        let c = match (self.pressed, self.hovered) {
             (true, _) => c.darker(0.15),
             (false, true) => c.lighter(0.06),
             (false, false) => c,
+        };
+        if self.disabled {
+            c.with_alpha(c.alpha() * 0.5)
+        } else {
+            c
         }
     }
 }
 
 fn draw_element(
-    entity: &mut EntityCommands,
+    commands: &mut Commands,
+    drawing: &Drawing,
     tree: &Tree,
     id: Id,
     image: Option<Handle<Image>>,
-    look: Look,
+    current: Current,
 ) {
     let element = tree.element(id);
     let kind = element.kind;
+    let look = Look {
+        pressed: current.pressed,
+        hovered: current.hovered,
+        disabled: element.disabled,
+    };
     let font = TextFont {
         font_size: FontSize::Px(tree.font_size(id).px()),
         ..default()
@@ -156,22 +426,33 @@ fn draw_element(
     let inline = tree
         .parent(id)
         .is_some_and(|p| tree.element(p).kind == Kind::Text);
+    let node = match drawing.shape {
+        Shape::Scroll(scroll) => {
+            let (outer, area, inner) = scroll_nodes(node(element), scroll);
+            commands.entity(drawing.parts[0]).insert(area);
+            commands.entity(drawing.parts[1]).insert(inner);
+            outer
+        }
+        _ => node(element),
+    };
+    draw_parts(commands, drawing, tree, id, look, &words);
+    let mut entity = commands.entity(drawing.entity);
     if inline {
         entity.insert(TextSpan::new(element.words()));
     } else {
         entity.insert((
-            node(element),
+            node,
             BackgroundColor(look.shade(background(element))),
             BorderColor::all(element.border_color.map_or(Color::NONE, color)),
         ));
-        if matches!(kind, Kind::Text | Kind::Button | Kind::Link) {
+        if matches!(kind, Kind::Text | Kind::Button | Kind::Link | Kind::Item) {
             entity.insert(Text::new(element.text.clone()));
         }
     }
     if inline
         || matches!(
             kind,
-            Kind::Text | Kind::Button | Kind::Link | Kind::TextInput
+            Kind::Text | Kind::Button | Kind::Link | Kind::TextInput | Kind::Item
         )
     {
         entity.insert(words);
@@ -180,43 +461,215 @@ fn draw_element(
         Kind::TextInput => {
             entity.insert((
                 Editable,
-                EditableText::new(&element.value),
                 TextCursorStyle {
                     color: color(element::Color::Foreground),
                     selection_color: color(element::Color::Accent),
                     ..default()
                 },
             ));
+            // Text set from code doesn't replace what's being typed.
+            let value = element.value.text().to_string();
+            match current.text {
+                None => {
+                    entity.insert(EditableText::new(value));
+                }
+                Some(shown) if !current.focused && shown != value => {
+                    entity
+                        .entry::<EditableText>()
+                        .and_modify(move |mut text| text.editor_mut().set_text(&value));
+                }
+                Some(_) => {}
+            }
+            if element.select_all_on_focus {
+                entity.insert(SelectAllOnFocus);
+            } else {
+                entity.remove::<SelectAllOnFocus>();
+            }
         }
         Kind::Image => {
             entity.insert(ImageNode::new(image.unwrap_or_default()));
         }
+        Kind::Toggle => {
+            entity.insert(Checkbox);
+            // `Checkbox` reads its state from `Checked`.
+            if element.checked {
+                entity.insert(Checked);
+            } else {
+                entity.remove::<Checked>();
+            }
+        }
+        Kind::Slider => {
+            // Without a step, arrow keys move a hundredth of the range.
+            let step = if element.step > 0.0 {
+                element.step
+            } else {
+                (element.max - element.min) / 100.0
+            };
+            entity.insert((
+                Slider {
+                    track_click: TrackClick::Snap,
+                    ..default()
+                },
+                SliderValue(slider_value(element)),
+                SliderRange::new(element.min, element.max),
+                SliderStep(step),
+            ));
+        }
+        Kind::Select => {
+            entity.insert(MenuButton);
+        }
+        Kind::Item => {
+            entity.insert(MenuItem);
+        }
         _ => {}
     }
-    if let Some(role) = role(element) {
-        let mut access = Access::new(role);
-        let label = label(tree, id);
-        if !label.is_empty() {
-            access.set_label(label);
-        }
-        if let Some(heading) = element.heading {
-            access.set_level(heading as usize + 1);
-        }
+    // After `Checkbox`, `Slider`, `MenuButton` and `MenuItem`, which bring roles of their own.
+    if let Some(access) = access(tree, id) {
         entity.insert(AccessibilityNode(access));
     }
-    if element.pressable() {
-        entity.insert((Pressable, Hovered::default()));
+    // A select's button is pressed to open it.
+    if element.pressable() || kind == Kind::Select {
+        entity.insert(Pressable);
     } else {
-        entity.remove::<(Pressable, Hovered)>();
+        entity.remove::<Pressable>();
+    }
+    if element.pressable() || matches!(kind, Kind::Toggle | Kind::Select | Kind::Item) {
+        entity.insert(Hovered::default());
+    } else {
+        entity.remove::<Hovered>();
     }
     if element.focusable() {
         entity.insert(TabIndex(0));
     } else {
         entity.remove::<TabIndex>();
     }
+    if element.disabled {
+        entity.insert(InteractionDisabled);
+    } else {
+        entity.remove::<InteractionDisabled>();
+    }
 }
 
-/// `None` leaves the role Bevy gives, as for a text input.
+/// Draws the parts inside a toggle, slider or select.
+fn draw_parts(
+    commands: &mut Commands,
+    drawing: &Drawing,
+    tree: &Tree,
+    id: Id,
+    look: Look,
+    words: &(TextFont, TextColor),
+) {
+    let element = tree.element(id);
+    match drawing.shape {
+        Shape::Toggle => {
+            let size = px(tree.font_size(id).px());
+            let fill = if element.checked {
+                element::Color::Accent
+            } else {
+                element::Color::Clear
+            };
+            commands.entity(drawing.parts[0]).insert((
+                Node {
+                    width: size,
+                    height: size,
+                    border: UiRect::all(px(Space::Xs.px())),
+                    border_radius: BorderRadius::all(px(Space::S.px())),
+                    ..default()
+                },
+                BackgroundColor(look.shade(color(fill))),
+                BorderColor::all(look.shade(color(tree.color(id)))),
+            ));
+            commands
+                .entity(drawing.parts[1])
+                .insert((Text::new(element.text.clone()), words.clone()));
+        }
+        Shape::Slider => {
+            let span = element.max - element.min;
+            let at = if span > 0.0 {
+                (slider_value(element) - element.min) / span
+            } else {
+                0.0
+            };
+            // The thumb travels the track's width less its own, as `Slider` expects.
+            commands.entity(drawing.parts[0]).insert((
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: px(THUMB),
+                    height: percent(100),
+                    left: percent(at * 100.0),
+                    margin: UiRect::left(px(-THUMB * at)),
+                    border_radius: BorderRadius::all(px(Space::S.px())),
+                    ..default()
+                },
+                BackgroundColor(look.shade(color(element::Color::Accent))),
+            ));
+        }
+        Shape::Select => {
+            commands
+                .entity(drawing.parts[0])
+                .insert((Text::new(chosen_text(tree, id)), words.clone()));
+            commands.entity(drawing.parts[1]).insert((
+                Node {
+                    position_type: PositionType::Absolute,
+                    flex_direction: FlexDirection::Column,
+                    min_width: percent(100),
+                    padding: UiRect::vertical(px(Space::S.px())),
+                    border_radius: BorderRadius::all(px(Space::S.px())),
+                    ..default()
+                },
+                BackgroundColor(color(element::Color::Surface)),
+            ));
+        }
+        Shape::Plain | Shape::Scroll(_) => {}
+    }
+}
+
+fn slider_value(element: &Element) -> f32 {
+    element.value.number().clamp(element.min, element.max)
+}
+
+/// The text of a select's chosen item.
+fn chosen_text(tree: &Tree, id: Id) -> &str {
+    let value = &tree.element(id).value;
+    tree.children(id)
+        .iter()
+        .map(|&item| tree.element(item))
+        .find(|item| item.value == *value)
+        .map_or("", |item| &item.text)
+}
+
+/// What assistive technology is told about the element. `None` leaves what Bevy gives, as for a
+/// text input.
+fn access(tree: &Tree, id: Id) -> Option<Access> {
+    let element = tree.element(id);
+    let mut access = Access::new(role(element)?);
+    let label = label(tree, id);
+    if !label.is_empty() {
+        access.set_label(label);
+    }
+    if let Some(heading) = element.heading {
+        access.set_level(heading as usize + 1);
+    }
+    if element.disabled {
+        access.set_disabled();
+    }
+    match element.kind {
+        Kind::Toggle => access.set_toggled(if element.checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        }),
+        Kind::Slider => {
+            access.set_numeric_value(slider_value(element).into());
+            access.set_min_numeric_value(element.min.into());
+            access.set_max_numeric_value(element.max.into());
+        }
+        Kind::Select => access.set_value(chosen_text(tree, id)),
+        _ => {}
+    }
+    Some(access)
+}
+
 fn role(element: &Element) -> Option<Role> {
     match element.kind {
         Kind::Box if element.pressable() => Some(Role::Button),
@@ -228,40 +681,65 @@ fn role(element: &Element) -> Option<Role> {
         Kind::Link => Some(Role::Link),
         Kind::TextInput => None,
         Kind::Image => Some(Role::Image),
+        Kind::Toggle => Some(Role::CheckBox),
+        Kind::Select => Some(Role::ComboBox),
+        Kind::Item => Some(Role::MenuItem),
+        Kind::Slider => Some(Role::Slider),
     }
 }
 
 /// An element's words, with a `Text`'s spans and links joined.
 fn label(tree: &Tree, id: Id) -> String {
     let own = tree.element(id).text.clone();
-    tree.children(id)
-        .iter()
-        .fold(own, |words, &child| words + tree.element(child).words())
+    match tree.element(id).kind {
+        Kind::Select => own,
+        _ => tree
+            .children(id)
+            .iter()
+            .fold(own, |words, &child| words + tree.element(child).words()),
+    }
 }
 
 fn node(element: &Element) -> Node {
     let space = |s: Option<Space>| px(s.map_or(0.0, Space::px));
     let default_padding = match element.kind {
-        Kind::Button | Kind::TextInput => Some(Space::M),
+        Kind::Button | Kind::TextInput | Kind::Select => Some(Space::M),
+        Kind::Item => Some(Space::S),
         _ => None,
     };
-    let gap = space(element.gap);
+    let (default_width, default_height) = match element.kind {
+        Kind::Slider => (Some(Length::Px(160.0)), Some(Length::Px(THUMB))),
+        _ => (None, None),
+    };
+    let (default_direction, default_gap, default_align) = match element.kind {
+        Kind::Toggle => (Direction::Horizontal, Some(Space::M), Align::Center),
+        _ => (Direction::Vertical, None, Align::Stretch),
+    };
+    let gap = space(element.gap.or(default_gap));
     Node {
-        flex_direction: match element.direction {
-            Some(Direction::Horizontal) => FlexDirection::Row,
-            Some(Direction::Vertical) | None => FlexDirection::Column,
+        flex_direction: match element.direction.unwrap_or(default_direction) {
+            Direction::Horizontal => FlexDirection::Row,
+            Direction::Vertical => FlexDirection::Column,
         },
         row_gap: gap,
         column_gap: gap,
         padding: UiRect::all(space(element.padding.or(default_padding))),
         margin: UiRect::all(space(element.margin)),
-        width: length(element.width),
-        height: length(element.height),
-        align_items: match element.align {
-            Some(Align::Start) => AlignItems::FlexStart,
-            Some(Align::Center) => AlignItems::Center,
-            Some(Align::End) => AlignItems::FlexEnd,
-            Some(Align::Stretch) | None => AlignItems::Stretch,
+        position_type: match element.position {
+            Some(Position::Absolute) => PositionType::Absolute,
+            Some(Position::Relative) | None => PositionType::Relative,
+        },
+        top: length(element.top),
+        left: length(element.left),
+        right: length(element.right),
+        bottom: length(element.bottom),
+        width: length(element.width.or(default_width)),
+        height: length(element.height.or(default_height)),
+        align_items: match element.align.unwrap_or(default_align) {
+            Align::Start => AlignItems::FlexStart,
+            Align::Center => AlignItems::Center,
+            Align::End => AlignItems::FlexEnd,
+            Align::Stretch => AlignItems::Stretch,
         },
         justify_content: match element.justify {
             Some(Justify::Start) | None => JustifyContent::FlexStart,
@@ -273,6 +751,60 @@ fn node(element: &Element) -> Node {
         border_radius: BorderRadius::all(space(element.radius)),
         ..default()
     }
+}
+
+/// Splits a scrolling box's node in three: the outer one places and frames it, with a grid that
+/// puts the scrollbars beside and below the scrolling area, and the inner one, in the area, lays out
+/// its children. The inner one grows with its children, so they keep their size instead of
+/// shrinking to fit the area.
+fn scroll_nodes(node: Node, scroll: Scroll) -> (Node, Node, Node) {
+    let fill = || {
+        GridTrack::minmax(
+            MinTrackSizingFunction::Px(0.0),
+            MaxTrackSizingFunction::Fraction(1.0),
+        )
+    };
+    let area = Node {
+        overflow: match scroll {
+            Scroll::Vertical => Overflow::scroll_y(),
+            Scroll::Horizontal => Overflow::scroll_x(),
+            Scroll::Both => Overflow::scroll(),
+        },
+        // The inner node fills the area across the axis that doesn't scroll.
+        flex_direction: match scroll {
+            Scroll::Horizontal => FlexDirection::Row,
+            _ => FlexDirection::Column,
+        },
+        align_items: match scroll {
+            Scroll::Both => AlignItems::FlexStart,
+            _ => AlignItems::Stretch,
+        },
+        grid_column: GridPlacement::start(1),
+        grid_row: GridPlacement::start(1),
+        ..default()
+    };
+    let inner = Node {
+        flex_direction: node.flex_direction,
+        row_gap: node.row_gap,
+        column_gap: node.column_gap,
+        padding: node.padding,
+        align_items: node.align_items,
+        justify_content: node.justify_content,
+        min_width: percent(100),
+        min_height: percent(100),
+        flex_shrink: 0.0,
+        ..default()
+    };
+    let outer = Node {
+        display: Display::Grid,
+        grid_template_columns: vec![fill(), GridTrack::auto()],
+        grid_template_rows: vec![fill(), GridTrack::auto()],
+        padding: UiRect::ZERO,
+        row_gap: Val::ZERO,
+        column_gap: Val::ZERO,
+        ..node
+    };
+    (outer, area, inner)
 }
 
 fn length(length: Option<Length>) -> Val {
@@ -287,7 +819,7 @@ fn length(length: Option<Length>) -> Val {
 fn background(element: &Element) -> Color {
     let default = match element.kind {
         Kind::Button => Some(element::Color::Accent),
-        Kind::TextInput => Some(element::Color::Surface),
+        Kind::TextInput | Kind::Select | Kind::Item | Kind::Slider => Some(element::Color::Surface),
         _ => None,
     };
     element.background.or(default).map_or(Color::NONE, color)
@@ -306,36 +838,46 @@ fn color(token: element::Color) -> Color {
     Color::srgba(r, g, b, a)
 }
 
-/// Shades what's hovered or pressed the frame it changes, before what pressing does.
+/// Writes what's typed into the focused text input's `value`. Only a focused input is read, as
+/// only typing changes its text then, and text set from code waits for it to lose focus.
+fn read_typing(
+    mut roots: Query<&mut UiRoot>,
+    focus: Res<InputFocus>,
+    inputs: Query<(&Draws, &EditableText), Changed<EditableText>>,
+    mut events: MessageWriter<Event>,
+) {
+    let Some((draws, typed)) = focus.get().and_then(|f| inputs.get(f).ok()) else {
+        return;
+    };
+    let Ok(mut ui) = roots.get_mut(draws.root) else {
+        return;
+    };
+    let typed = typed.value().to_string();
+    if ui.tree.element(draws.id).value.text() != typed {
+        let value = Value::Text(typed);
+        ui.tree.update(draws.id, |e| e.value = value.clone());
+        events.write(Event {
+            root: draws.root,
+            element: draws.id,
+            kind: EventKind::Change(value),
+        });
+    }
+}
+
+/// Draws what's hovered or pressed again, in the frame it changes and before what pressing does,
+/// so it and its parts show the new look.
 fn show_state(
     changed: Query<Entity, Or<(Added<Pressed>, Changed<Hovered>)>>,
     mut released: RemovedComponents<Pressed>,
-    roots: Query<&UiRoot>,
-    mut drawn: Query<(
-        &Draws,
-        Has<Pressed>,
-        Option<&Hovered>,
-        Option<&mut BackgroundColor>,
-        Option<&mut TextColor>,
-    )>,
+    drawn: Query<&Draws>,
+    mut roots: Query<&mut UiRoot>,
 ) {
     for entity in changed.iter().chain(released.read()) {
-        let Ok((draws, pressed, hovered, background_color, words)) = drawn.get_mut(entity) else {
-            continue;
-        };
-        let Ok(ui) = roots.get(draws.root) else {
-            continue;
-        };
-        let element = ui.tree.element(draws.id);
-        let look = Look {
-            pressed,
-            hovered: hovered.is_some_and(Hovered::get),
-        };
-        if let Some(mut background_color) = background_color {
-            background_color.0 = look.shade(background(element));
-        }
-        if let Some(mut words) = words {
-            words.0 = look.shade(color(text_color(&ui.tree, draws.id)));
+        if let Ok(draws) = drawn.get(entity)
+            && let Ok(mut ui) = roots.get_mut(draws.root)
+            && ui.tree.contains(draws.id)
+        {
+            ui.tree.update(draws.id, |_| {});
         }
     }
 }
@@ -378,28 +920,189 @@ fn show_focus(
     }
 }
 
+/// Hides a scrollbar while its area's content fits, keeping its space so nothing moves when it
+/// shows.
+fn show_scrollbars(
+    mut bars: Query<(&Scrollbar, &ChildOf, &mut Visibility)>,
+    drawn: Query<(), With<Draws>>,
+    areas: Query<&ComputedNode>,
+) {
+    for (bar, &ChildOf(scrolling), mut visibility) in &mut bars {
+        let Ok(area) = areas.get(bar.target) else {
+            continue;
+        };
+        if !drawn.contains(scrolling) {
+            continue;
+        }
+        let overflow = area.content_size() - area.size();
+        let overflows = match bar.orientation {
+            ControlOrientation::Vertical => overflow.y > 0.5,
+            ControlOrientation::Horizontal => overflow.x > 0.5,
+        };
+        let shown = if overflows {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
+        visibility.set_if_neq(shown);
+    }
+}
+
+/// Scrolls what takes focus into view.
+fn scroll_to_focus(focus: Res<InputFocus>, mut commands: Commands) {
+    if let Some(entity) = focus.get().filter(|_| focus.is_changed()) {
+        commands.trigger(ScrollIntoView { entity });
+    }
+}
+
 fn activate(
     activate: On<Activate>,
     drawn: Query<&Draws>,
-    roots: Query<&UiRoot>,
+    mut roots: Query<&mut UiRoot>,
     mut follow: MessageWriter<FollowLink>,
-    mut activated: MessageWriter<Activated>,
+    mut events: MessageWriter<Event>,
 ) {
     let Ok(draws) = drawn.get(activate.entity) else {
         return;
     };
-    let Ok(ui) = roots.get(draws.root) else {
+    let Ok(mut ui) = roots.get_mut(draws.root) else {
         return;
     };
     let element = ui.tree.element(draws.id);
-    if element.kind == Kind::Link {
-        follow.write(FollowLink {
-            target: element.target.clone(),
-        });
-    } else {
-        activated.write(Activated {
+    match element.kind {
+        Kind::Link => {
+            follow.write(FollowLink {
+                target: element.target.clone(),
+            });
+        }
+        // Pressing a select opens it.
+        Kind::Select => {}
+        Kind::Item => {
+            let value = element.value.clone();
+            let select = ui.tree.parent(draws.id).expect("an item is in a select");
+            ui.tree.update(select, |e| e.value = value.clone());
+            events.write(Event {
+                root: draws.root,
+                element: select,
+                kind: EventKind::Change(value),
+            });
+        }
+        _ => {
+            events.write(Event {
+                root: draws.root,
+                element: draws.id,
+                kind: EventKind::Activate,
+            });
+        }
+    }
+}
+
+fn submit(
+    input: On<FocusedInput<KeyboardInput>>,
+    inputs: Query<(&Draws, &EditableText)>,
+    mut events: MessageWriter<Event>,
+) {
+    let key = &input.input;
+    if key.state.is_pressed()
+        && !key.repeat
+        && key.key_code == KeyCode::Enter
+        && let Ok((draws, typed)) = inputs.get(input.focused_entity)
+    {
+        events.write(Event {
             root: draws.root,
-            id: draws.id,
+            element: draws.id,
+            kind: EventKind::Submit(typed.value().to_string()),
         });
+    }
+}
+
+fn toggle(
+    change: On<ValueChange<bool>>,
+    drawn: Query<&Draws>,
+    mut roots: Query<&mut UiRoot>,
+    events: MessageWriter<Event>,
+) {
+    let checked = change.value;
+    record(change.source, &drawn, &mut roots, events, |e| {
+        e.checked = checked;
+        Value::Bool(checked)
+    });
+}
+
+fn slide(
+    change: On<ValueChange<f32>>,
+    drawn: Query<&Draws>,
+    mut roots: Query<&mut UiRoot>,
+    events: MessageWriter<Event>,
+) {
+    let value = change.value;
+    record(change.source, &drawn, &mut roots, events, |e| {
+        let snapped = if e.step > 0.0 {
+            e.min + ((value - e.min) / e.step).round() * e.step
+        } else {
+            value
+        };
+        e.value = Value::Number(snapped.clamp(e.min, e.max));
+        e.value.clone()
+    });
+}
+
+/// Applies a control's change to its element and reports the new value.
+fn record(
+    source: Entity,
+    drawn: &Query<&Draws>,
+    roots: &mut Query<&mut UiRoot>,
+    mut events: MessageWriter<Event>,
+    change: impl FnOnce(&mut Element) -> Value,
+) {
+    let Ok(draws) = drawn.get(source) else {
+        return;
+    };
+    let Ok(mut ui) = roots.get_mut(draws.root) else {
+        return;
+    };
+    let mut value = None;
+    ui.tree.update(draws.id, |e| value = Some(change(e)));
+    events.write(Event {
+        root: draws.root,
+        element: draws.id,
+        kind: EventKind::Change(value.expect("update runs its change")),
+    });
+}
+
+/// Opens and closes a select's list, as its button, items and list ask.
+fn open_select(
+    mut menu: On<MenuEvent>,
+    drawn: Query<&Draws>,
+    roots: Query<(&UiRoot, &Drawn)>,
+    shown: Query<&Visibility>,
+    mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
+) {
+    let select = menu.source;
+    let Ok(draws) = drawn.get(select) else {
+        return;
+    };
+    let Ok((ui, drawings)) = roots.get(draws.root) else {
+        return;
+    };
+    if ui.tree.element(draws.id).kind != Kind::Select {
+        return;
+    }
+    menu.propagate(false);
+    let popup = drawings.0[&draws.id].parts[1];
+    let open = shown.get(popup).is_ok_and(|v| *v == Visibility::Visible);
+    let opening = |nav| (Visibility::Visible, MenuFocusState::Opening(nav));
+    match menu.action {
+        MenuAction::Open(nav) => {
+            commands.entity(popup).insert(opening(nav));
+        }
+        MenuAction::Toggle if !open => {
+            commands.entity(popup).insert(opening(NavAction::First));
+        }
+        MenuAction::Toggle | MenuAction::CloseAll => {
+            commands.entity(popup).insert(Visibility::Hidden);
+        }
+        MenuAction::FocusRoot => focus.set(select, FocusCause::Navigated),
     }
 }

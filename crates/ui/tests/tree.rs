@@ -119,3 +119,70 @@ fn an_effect_reruns_when_a_signal_it_reads_is_set() {
     tree.set(count, 5);
     assert_eq!(*tree.get(doubled), 10);
 }
+
+#[test]
+fn a_bound_effect_stops_when_its_element_is_removed() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static RUNS: AtomicU32 = AtomicU32::new(0);
+    let mut tree = Tree::new(Element::new(Kind::Box));
+    let label = tree.append(tree.root(), text(""));
+    let name = tree.signal(String::new());
+    tree.bind(label, name, |e, words| {
+        RUNS.fetch_add(1, Ordering::Relaxed);
+        e.text = words;
+    });
+    tree.remove(label);
+    tree.set(name, "b".into());
+    assert_eq!(RUNS.load(Ordering::Relaxed), 1);
+    tree.bind(label, name, |e, words| e.text = words);
+}
+
+#[test]
+fn an_element_is_found_by_its_id() {
+    let mut tree = Tree::new(Element::new(Kind::Box));
+    let go = tree.append(
+        tree.root(),
+        Element {
+            id: "go".into(),
+            ..Element::new(Kind::Button)
+        },
+    );
+    assert_eq!(tree.find("go"), Some(go));
+    assert_eq!(tree.find("stop"), None);
+    tree.remove(go);
+    assert_eq!(tree.find("go"), None);
+}
+
+fn words(tree: &Tree, id: ui::Id) -> Vec<String> {
+    tree.children(id)
+        .iter()
+        .map(|&c| tree.element(c).text.clone())
+        .collect()
+}
+
+#[test]
+fn a_list_keeps_one_child_per_key_through_inserts_removals_and_moves() {
+    let mut tree = Tree::new(Element::new(Kind::Box));
+    let root = tree.root();
+    let items = tree.signal(vec!["a", "b", "c"]);
+    tree.list(
+        root,
+        items,
+        |item| *item,
+        |tree, parent, item| tree.append(parent, text(item)),
+    );
+    assert_eq!(words(&tree, root), ["a", "b", "c"]);
+    let [a, _, c] = *tree.children(root) else {
+        panic!()
+    };
+
+    tree.set(items, vec!["c", "d", "a", "d"]);
+    assert_eq!(words(&tree, root), ["c", "d", "a"]);
+    assert_eq!(tree.children(root)[0], c);
+    assert_eq!(tree.children(root)[2], a);
+
+    tree.set(items, vec![]);
+    assert_eq!(tree.children(root), []);
+    assert!(!tree.contains(a));
+}

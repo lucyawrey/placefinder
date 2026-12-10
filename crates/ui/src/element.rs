@@ -1,4 +1,7 @@
-use serde::Deserialize;
+use std::fmt;
+
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 pub enum Kind {
@@ -11,6 +14,10 @@ pub enum Kind {
     Link,
     TextInput,
     Image,
+    Toggle,
+    Select,
+    Item,
+    Slider,
 }
 
 /// One element's fields, as `ui.check` declares them. Fields an element's kind doesn't
@@ -21,15 +28,31 @@ pub enum Kind {
 pub struct Element {
     #[serde(skip)]
     pub kind: Kind,
+    /// A name for finding the element from code, unique within its file.
+    pub id: String,
     pub text: String,
     /// Where a `Link` leads: any target a Portal takes.
     pub target: String,
     /// An `Image`'s file, relative to the Place.
     pub src: String,
-    pub value: String,
+    /// Text for a `TextInput`, `Select` and `Item`; a number for a `Slider`.
+    pub value: Value,
+    pub checked: bool,
+    pub min: f32,
+    pub max: f32,
+    /// What a `Slider`'s value snaps to; 0 for none.
+    pub step: f32,
+    pub disabled: bool,
+    pub select_all_on_focus: bool,
     pub heading: Option<Heading>,
     pub pressable: bool,
     pub focusable: bool,
+    pub scroll: Option<Scroll>,
+    pub position: Option<Position>,
+    pub top: Option<Length>,
+    pub left: Option<Length>,
+    pub right: Option<Length>,
+    pub bottom: Option<Length>,
     pub direction: Option<Direction>,
     pub gap: Option<Space>,
     pub padding: Option<Space>,
@@ -50,6 +73,7 @@ impl Element {
     pub fn new(kind: Kind) -> Element {
         Element {
             kind,
+            max: 1.0,
             ..Element::default()
         }
     }
@@ -76,8 +100,92 @@ impl Element {
     }
 
     pub fn focusable(&self) -> bool {
-        self.focusable || matches!(self.kind, Kind::Button | Kind::Link | Kind::TextInput)
+        let control = matches!(
+            self.kind,
+            Kind::Button
+                | Kind::Link
+                | Kind::TextInput
+                | Kind::Toggle
+                | Kind::Select
+                | Kind::Item
+                | Kind::Slider
+        );
+        (self.focusable || control) && !self.disabled
     }
+}
+
+/// A control's value, and what a `Change` event carries.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Text(String),
+    Number(f32),
+    Bool(bool),
+}
+
+impl Default for Value {
+    fn default() -> Value {
+        Value::Text(String::new())
+    }
+}
+
+impl Value {
+    /// The text, or "" for a number or a bool.
+    pub fn text(&self) -> &str {
+        match self {
+            Value::Text(text) => text,
+            _ => "",
+        }
+    }
+
+    /// The number, or 0 for text or a bool.
+    pub fn number(&self) -> f32 {
+        match self {
+            Value::Number(n) => *n,
+            _ => 0.0,
+        }
+    }
+}
+
+/// `ui.check` says which kinds take text and which a number, so either reads here.
+impl<'de> Deserialize<'de> for Value {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
+        struct ValueVisitor;
+
+        impl Visitor<'_> for ValueVisitor {
+            type Value = Value;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("text or a number")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Value, E> {
+                Ok(Value::Text(v.into()))
+            }
+
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<Value, E> {
+                Ok(Value::Number(v as f32))
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Value, E> {
+                Ok(Value::Number(v as f32))
+            }
+        }
+
+        deserializer.deserialize_any(ValueVisitor)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub enum Scroll {
+    Vertical,
+    Horizontal,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub enum Position {
+    Relative,
+    Absolute,
 }
 
 // Token values are placeholders until the maintainer picks them.

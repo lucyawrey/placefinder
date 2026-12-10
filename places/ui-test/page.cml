@@ -1,4 +1,4 @@
-<Box padding=L gap=M width=Fill height=Fill>
+<Box padding=L gap=M width=Fill height=Fill scroll=Vertical>
   <Text heading=H1>UI Test Heading</Text>
   <Text><Span>This text is inside a span that is inside a text block.</Span><Link target="..#ui-test"> This link </Link><Span>is an inline link to Placefinder's default home. The following link is to the </Span><Link target="../meadow#home">meadow</Link><Span>.</Span></Text>
   <Box gap=M>
@@ -13,4 +13,46 @@
   </Box>
   <TextInput value="Default input text :)" width=Px(320)/>
   <Image src="icon.png" width=Px(96) height=Px(96)/>
+  <Text heading=H2>Controls</Text>
+  <Toggle text="A toggle"/>
+  <Toggle checked=true text="A checked toggle"/>
+  <Toggle disabled=true text="A disabled toggle"/>
+  <Box direction=Horizontal gap=M align=Center>
+    <Select value="b" width=Px(200.0)>
+      <Item value="a" text="First choice"/>
+      <Item value="b" text="Second choice"/>
+      <Item value="c" text="Third choice"/>
+    </Select>
+    <Text>The open list draws over the text below.</Text>
+  </Box>
+  <Box direction=Horizontal gap=M align=Center>
+    <Slider value=0.5/>
+    <Text>A smooth slider</Text>
+  </Box>
+  <Box direction=Horizontal gap=M align=Center>
+    <Slider value=3.0 min=0.0 max=10.0 step=1.0/>
+    <Text>A slider in steps of 1</Text>
+  </Box>
+  <Slider value=0.2 disabled=true/>
+  <Text heading=H2>Scrolling</Text>
+  <Box id="long-list" height=Px(160.0) width=Px(320.0) scroll=Vertical gap=S padding=S background=Surface>
+    <Button>Item 1</Button>
+    <Button>Item 2</Button>
+    <Button>Item 3</Button>
+    <Button>Item 4</Button>
+    <Button>Item 5</Button>
+    <Button>Item 6</Button>
+    <Button>Item 7</Button>
+    <Button>Item 8</Button>
+    <Button>Item 9</Button>
+    <Button>Item 10</Button>
+    <Button>Item 11</Button>
+    <Button>Item 12</Button>
+  </Box>
+  <Box height=Px(80.0) width=Px(320.0) scroll=Vertical padding=S background=Surface>
+    <Text>This box scrolls, but its text fits, so its scrollbar is hidden.</Text>
+  </Box>
+  <Box height=Px(120.0) width=Px(320.0) scroll=Both padding=S background=Surface>
+    <Text width=Px(600.0)>This box scrolls both ways. Its text is wider than the box, and there is more of it than fits, so it overflows down as well as across. Keep reading to scroll further. Another line of words to fill the box. And one more line after that, to be sure it overflows.</Text>
+  </Box>
 </Box>

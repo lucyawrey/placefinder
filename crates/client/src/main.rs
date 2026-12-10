@@ -7,6 +7,7 @@ mod folders;
 mod labels;
 mod log_file;
 mod mcp;
+mod mouse_capture;
 mod places;
 mod player;
 mod portals;
@@ -91,6 +92,7 @@ fn main() {
         labels::LabelsPlugin,
         sky::SkyPlugin,
         address_bar::AddressBarPlugin,
+        mouse_capture::MouseCapturePlugin,
         ui::UiPlugin,
     ));
     if vr {

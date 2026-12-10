@@ -1,0 +1,6 @@
+<Box direction=Horizontal gap=M padding=Px(6.0) align=Center width=Fill>
+  <TextInput id="address" select_all_on_focus=true padding=S width=Fill/>
+  <Box id="spinner" width=Px(14.0) height=Px(14.0) border=Px(3.0)/>
+  <Button id="go" padding=S/>
+  <Text id="status" position=Absolute top=Percent(100.0) left=Px(8.0) color=Rgb(255, 153, 128)/>
+</Box>

@@ -43,6 +43,17 @@ enum Length {
   Percent(Float)
 }
 
+enum Scroll {
+  Vertical
+  Horizontal
+  Both
+}
+
+enum Position {
+  Relative
+  Absolute
+}
+
 enum Direction {
   Horizontal
   Vertical
@@ -65,13 +76,20 @@ enum Justify {
 interface Element {}
 
 class Box: Element {
+  let id: String = ""
   let pressable: Bool = false
   let focusable: Bool = false
+  let scroll: Scroll? = None
   let children: Element[] = []
   let direction: Direction? = None
   let gap: Space? = None
   let padding: Space? = None
   let margin: Space? = None
+  let position: Position? = None
+  let top: Length? = None
+  let left: Length? = None
+  let right: Length? = None
+  let bottom: Length? = None
   let width: Length? = None
   let height: Length? = None
   let align: Align? = None
@@ -85,12 +103,18 @@ class Box: Element {
 }
 
 class Button: Element {
+  let id: String = ""
   let text: String = ""
   let children: Element[] = []
   let direction: Direction? = None
   let gap: Space? = None
   let padding: Space? = None
   let margin: Space? = None
+  let position: Position? = None
+  let top: Length? = None
+  let left: Length? = None
+  let right: Length? = None
+  let bottom: Length? = None
   let width: Length? = None
   let height: Length? = None
   let align: Align? = None
@@ -104,6 +128,7 @@ class Button: Element {
 }
 
 class Text: Element {
+  let id: String = ""
   let text: String = ""
   let heading: Heading? = None
   let children: Element[] = []
@@ -111,6 +136,11 @@ class Text: Element {
   let gap: Space? = None
   let padding: Space? = None
   let margin: Space? = None
+  let position: Position? = None
+  let top: Length? = None
+  let left: Length? = None
+  let right: Length? = None
+  let bottom: Length? = None
   let width: Length? = None
   let height: Length? = None
   let align: Align? = None
@@ -123,21 +153,30 @@ class Text: Element {
   let radius: Space? = None
 }
 
-class Break: Element {}
+class Break: Element {
+  let id: String = ""
+}
 
 class Span: Element {
+  let id: String = ""
   let text: String
   let color: Color? = None
   let font_size: TextSize? = None
 }
 
 class Link: Element {
+  let id: String = ""
   let target: String
   let text: String
   let direction: Direction? = None
   let gap: Space? = None
   let padding: Space? = None
   let margin: Space? = None
+  let position: Position? = None
+  let top: Length? = None
+  let left: Length? = None
+  let right: Length? = None
+  let bottom: Length? = None
   let width: Length? = None
   let height: Length? = None
   let align: Align? = None
@@ -151,9 +190,16 @@ class Link: Element {
 }
 
 class TextInput: Element {
+  let id: String = ""
   let value: String = ""
+  let select_all_on_focus: Bool = false
   let padding: Space? = None
   let margin: Space? = None
+  let position: Position? = None
+  let top: Length? = None
+  let left: Length? = None
+  let right: Length? = None
+  let bottom: Length? = None
   let width: Length? = None
   let height: Length? = None
   let background: Color? = None
@@ -165,12 +211,89 @@ class TextInput: Element {
 }
 
 class Image: Element {
+  let id: String = ""
   let src: String
   let padding: Space? = None
   let margin: Space? = None
+  let position: Position? = None
+  let top: Length? = None
+  let left: Length? = None
+  let right: Length? = None
+  let bottom: Length? = None
   let width: Length? = None
   let height: Length? = None
   let background: Color? = None
+  let border: Space? = None
+  let border_color: Color? = None
+  let radius: Space? = None
+}
+
+class Toggle: Element {
+  let id: String = ""
+  let checked: Bool = false
+  let text: String = ""
+  let disabled: Bool = false
+  let margin: Space? = None
+  let position: Position? = None
+  let top: Length? = None
+  let left: Length? = None
+  let right: Length? = None
+  let bottom: Length? = None
+  let width: Length? = None
+  let height: Length? = None
+  let background: Color? = None
+  let color: Color? = None
+  let font_size: TextSize? = None
+  let border: Space? = None
+  let border_color: Color? = None
+  let radius: Space? = None
+}
+
+class Select: Element {
+  let id: String = ""
+  let value: String = ""
+  let disabled: Bool = false
+  let children: Element[] = []
+  let margin: Space? = None
+  let position: Position? = None
+  let top: Length? = None
+  let left: Length? = None
+  let right: Length? = None
+  let bottom: Length? = None
+  let width: Length? = None
+  let height: Length? = None
+  let background: Color? = None
+  let color: Color? = None
+  let font_size: TextSize? = None
+  let border: Space? = None
+  let border_color: Color? = None
+  let radius: Space? = None
+}
+
+class Item: Element {
+  let id: String = ""
+  let value: String
+  let text: String
+}
+
+class Slider: Element {
+  let id: String = ""
+  let value: Float = 0.0
+  let min: Float = 0.0
+  let max: Float = 1.0
+  let step: Float = 0.0
+  let disabled: Bool = false
+  let margin: Space? = None
+  let position: Position? = None
+  let top: Length? = None
+  let left: Length? = None
+  let right: Length? = None
+  let bottom: Length? = None
+  let width: Length? = None
+  let height: Length? = None
+  let background: Color? = None
+  let color: Color? = None
+  let font_size: TextSize? = None
   let border: Space? = None
   let border_color: Color? = None
   let radius: Space? = None
