@@ -267,6 +267,9 @@ fn text_set_from_code_shows_unless_the_input_has_focus() {
         .set(input, FocusCause::Navigated);
     set(&mut app, "b");
     assert_eq!(shown(&app), "a");
+    app.world_mut().resource_mut::<InputFocus>().clear();
+    set(&mut app, "c");
+    assert_eq!(shown(&app), "c");
 }
 
 #[test]

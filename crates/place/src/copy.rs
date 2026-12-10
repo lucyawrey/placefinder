@@ -43,6 +43,7 @@ texts! {
     field_needs_scene,
     page_not_text,
     element_misplaced,
+    duplicate_element_id,
     scene_without_scene,
     go_button,
     load_failed,

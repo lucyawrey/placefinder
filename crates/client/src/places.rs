@@ -6,7 +6,6 @@ use bevy::world_serialization::WorldAssetRoot;
 use place::{Address, Base, Manifest};
 use ui::{FollowLink, Tree, UiRoot};
 
-use crate::address_bar::HEIGHT;
 use crate::portals::Crossing;
 use crate::source::{Bases, SOURCE};
 
@@ -152,6 +151,7 @@ fn load(address: &Address) -> Loaded {
             place::Text::element_misplaced.fill(&[("element", &format!("{kind:?}"))])
         }
         ui::ReadError::OutsidePlace(src) => place::Text::file_outside_place.fill(&[("path", &src)]),
+        ui::ReadError::DuplicateId(id) => place::Text::duplicate_element_id.fill(&[("id", &id)]),
     })?;
     Ok((base, manifest, Some(tree)))
 }
@@ -193,10 +193,11 @@ fn fetch_manifest(
                     UiRoot {
                         tree,
                         assets: place_files,
+                        tab_group: 0,
                     },
+                    // The address bar sets `top`.
                     Node {
                         position_type: PositionType::Absolute,
-                        top: px(HEIGHT),
                         left: px(0),
                         right: px(0),
                         bottom: px(0),

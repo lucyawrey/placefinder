@@ -16,7 +16,7 @@ use bevy::ui_widgets::{
     Activate, Button as Pressable, Checkbox, ControlOrientation, MenuAction, MenuButton, MenuEvent,
     MenuFocusState, MenuItem, MenuPopup, ScrollArea, ScrollIntoView, Scrollbar, ScrollbarThumb,
     SelectAllOnFocus, Slider, SliderRange, SliderStep, SliderThumb, SliderValue,
-    TextInput as Editable, ValueChange,
+    TextInput as Editable, TrackClick, ValueChange,
 };
 
 use crate::element::{
@@ -122,7 +122,7 @@ impl Drawing {
     /// Where the element's children go.
     fn holder(&self) -> Entity {
         match self.shape {
-            Shape::Scroll(_) => self.parts[0],
+            Shape::Scroll(_) => self.parts[1],
             Shape::Select => self.parts[1],
             _ => self.entity,
         }
@@ -133,7 +133,7 @@ impl Drawing {
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
     Plain,
-    /// The scrolling content, then a scrollbar for each axis.
+    /// The scrolling area, the box inside it holding the children, then a scrollbar for each axis.
     Scroll(Scroll),
     /// The box that shows the state, then the text.
     Toggle,
@@ -161,7 +161,8 @@ impl Shape {
             Shape::Scroll(scroll) => {
                 let content = part(Node::default());
                 commands.entity(content).insert(ScrollArea);
-                let mut parts = vec![content];
+                let inner = commands.spawn((Node::default(), ChildOf(content))).id();
+                let mut parts = vec![content, inner];
                 let axes = [
                     (Scroll::Vertical, ControlOrientation::Vertical, 2, 1),
                     (Scroll::Horizontal, ControlOrientation::Horizontal, 1, 2),
@@ -422,8 +423,9 @@ fn draw_element(
         .is_some_and(|p| tree.element(p).kind == Kind::Text);
     let node = match drawing.shape {
         Shape::Scroll(scroll) => {
-            let (outer, content) = scroll_nodes(node(element), scroll);
-            commands.entity(drawing.parts[0]).insert(content);
+            let (outer, area, inner) = scroll_nodes(node(element), scroll);
+            commands.entity(drawing.parts[0]).insert(area);
+            commands.entity(drawing.parts[1]).insert(inner);
             outer
         }
         _ => node(element),
@@ -461,9 +463,17 @@ fn draw_element(
                 },
             ));
             // Text set from code doesn't replace what's being typed.
-            let value = element.value.text();
-            if !current.focused && current.text.as_deref() != Some(value) {
-                entity.insert(EditableText::new(value));
+            let value = element.value.text().to_string();
+            match current.text {
+                None => {
+                    entity.insert(EditableText::new(value));
+                }
+                Some(shown) if !current.focused && shown != value => {
+                    entity
+                        .entry::<EditableText>()
+                        .and_modify(move |mut text| text.editor_mut().set_text(&value));
+                }
+                Some(_) => {}
             }
             if element.select_all_on_focus {
                 entity.insert(SelectAllOnFocus);
@@ -485,7 +495,10 @@ fn draw_element(
                 (element.max - element.min) / 100.0
             };
             entity.insert((
-                Slider::default(),
+                Slider {
+                    track_click: TrackClick::Snap,
+                    ..default()
+                },
                 SliderValue(slider_value(element)),
                 SliderRange::new(element.min, element.max),
                 SliderStep(step),
@@ -503,7 +516,8 @@ fn draw_element(
     if let Some(access) = access(tree, id) {
         entity.insert(AccessibilityNode(access));
     }
-    if element.pressable() {
+    // A select's button is pressed to open it.
+    if element.pressable() || kind == Kind::Select {
         entity.insert(Pressable);
     } else {
         entity.remove::<Pressable>();
@@ -728,29 +742,46 @@ fn node(element: &Element) -> Node {
     }
 }
 
-/// Splits a scrolling box's node: the outer one places and frames it, with a grid that puts the
-/// scrollbars beside and below the content, and the content one lays out its children.
-fn scroll_nodes(node: Node, scroll: Scroll) -> (Node, Node) {
+/// Splits a scrolling box's node in three: the outer one places and frames it, with a grid that
+/// puts the scrollbars beside and below the scrolling area, and the inner one, in the area, lays out
+/// its children. The inner one grows with its children, so they keep their size instead of
+/// shrinking to fit the area.
+fn scroll_nodes(node: Node, scroll: Scroll) -> (Node, Node, Node) {
     let fill = || {
         GridTrack::minmax(
             MinTrackSizingFunction::Px(0.0),
             MaxTrackSizingFunction::Fraction(1.0),
         )
     };
-    let content = Node {
+    let area = Node {
+        overflow: match scroll {
+            Scroll::Vertical => Overflow::scroll_y(),
+            Scroll::Horizontal => Overflow::scroll_x(),
+            Scroll::Both => Overflow::scroll(),
+        },
+        // The inner node fills the area across the axis that doesn't scroll.
+        flex_direction: match scroll {
+            Scroll::Horizontal => FlexDirection::Row,
+            _ => FlexDirection::Column,
+        },
+        align_items: match scroll {
+            Scroll::Both => AlignItems::FlexStart,
+            _ => AlignItems::Stretch,
+        },
+        grid_column: GridPlacement::start(1),
+        grid_row: GridPlacement::start(1),
+        ..default()
+    };
+    let inner = Node {
         flex_direction: node.flex_direction,
         row_gap: node.row_gap,
         column_gap: node.column_gap,
         padding: node.padding,
         align_items: node.align_items,
         justify_content: node.justify_content,
-        overflow: match scroll {
-            Scroll::Vertical => Overflow::scroll_y(),
-            Scroll::Horizontal => Overflow::scroll_x(),
-            Scroll::Both => Overflow::scroll(),
-        },
-        grid_column: GridPlacement::start(1),
-        grid_row: GridPlacement::start(1),
+        min_width: percent(100),
+        min_height: percent(100),
+        flex_shrink: 0.0,
         ..default()
     };
     let outer = Node {
@@ -762,7 +793,7 @@ fn scroll_nodes(node: Node, scroll: Scroll) -> (Node, Node) {
         column_gap: Val::ZERO,
         ..node
     };
-    (outer, content)
+    (outer, area, inner)
 }
 
 fn length(length: Option<Length>) -> Val {
