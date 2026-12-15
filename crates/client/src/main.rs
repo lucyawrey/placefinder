@@ -8,6 +8,7 @@ mod labels;
 mod log_file;
 mod mcp;
 mod mouse_capture;
+mod panels;
 mod places;
 mod player;
 mod portals;
@@ -102,7 +103,9 @@ fn main() {
         app.add_plugins(mcp::McpPlugin { port });
     }
     // After `LogPlugin`, so a broken settings file is logged.
-    let target = address.unwrap_or_else(settings::home);
+    let settings = settings::read();
+    app.insert_resource(settings.panels);
+    let target = address.unwrap_or(settings.home);
     app.world_mut().write_message(places::Travel {
         target,
         from_portal: false,
