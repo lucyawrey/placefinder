@@ -79,8 +79,10 @@ impl Panel {
     }
 
     /// Moves the laser to `at`, a pixel on the image, or off the panel, and sends what changed.
+    /// While pressed, leaving the panel keeps the last pixel, as a mouse does leaving the window,
+    /// so a drag doesn't jump to the edge.
     pub fn point(&mut self, at: Option<Vec2>, pointer: &mut MessageWriter<PointerInput>) {
-        if at == self.at {
+        if at == self.at || (at.is_none() && self.pressed) {
             return;
         }
         // Off the panel is outside the image, which ends hovering.
@@ -94,13 +96,10 @@ impl Panel {
         ));
     }
 
-    /// Presses or releases the trigger. A press only lands on the panel.
-    pub fn press(&mut self, down: bool, pointer: &mut MessageWriter<PointerInput>) {
-        if down == self.pressed {
+    /// Presses where the laser is. A press only lands on the panel.
+    pub fn press(&mut self, pointer: &mut MessageWriter<PointerInput>) {
+        if self.pressed {
             return;
-        }
-        if !down {
-            return self.release(pointer);
         }
         let Some(at) = self.at.filter(|_| self.open) else {
             return;
@@ -113,7 +112,10 @@ impl Panel {
         ));
     }
 
-    fn release(&mut self, pointer: &mut MessageWriter<PointerInput>) {
+    pub fn release(&mut self, pointer: &mut MessageWriter<PointerInput>) {
+        if !self.pressed {
+            return;
+        }
         self.pressed = false;
         let at = self.at.unwrap_or(Vec2::splat(-1.0));
         pointer.write(PointerInput::new(
@@ -140,9 +142,7 @@ impl Panel {
 
     /// Closes the panel, letting go of any press and ending hovering.
     pub fn close(&mut self, pointer: &mut MessageWriter<PointerInput>) {
-        if self.pressed {
-            self.release(pointer);
-        }
+        self.release(pointer);
         self.point(None, pointer);
         self.open = false;
     }
@@ -321,7 +321,7 @@ mod tests {
                 |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
                     panel.open = true;
                     panel.point(Some(PIXELS.as_vec2() / 2.0), &mut pointer);
-                    panel.press(true, &mut pointer);
+                    panel.press(&mut pointer);
                 },
             )
             .unwrap();

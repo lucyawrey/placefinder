@@ -12,7 +12,7 @@ use bevy_mod_openxr::session::OxrSession;
 use bevy_mod_openxr::spaces::OxrSpaceLocationFlags;
 use bevy_mod_xr::camera::XrCamera;
 use bevy_mod_xr::session::{
-    XrPreDestroySession, XrSessionCreated, XrTracker, XrTrackingRoot, session_available,
+    XrPreDestroySession, XrSessionCreated, XrState, XrTracker, XrTrackingRoot, session_available,
 };
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -61,10 +61,10 @@ impl Plugin for VrPlugin {
                         show_room,
                         mirror,
                         panels::take_roots,
-                        panels::show,
                     )
                         .chain()
                         .run_if(openxr_session_running),
+                    panels::show,
                 )
                     .chain()
                     .after(Arriving)
@@ -357,13 +357,18 @@ fn start(
 
 /// A session that restarts, as when a headset's stream drops, runs `start` again.
 fn end(
-    spaces: Query<Entity, Or<(With<Head>, With<Aim>, With<Grip>)>>,
+    spaces: Query<Entity, Or<(With<Head>, With<Aim>, With<Grip>, With<UiRoom>)>>,
     mut panel: ResMut<Panel>,
     mut pointer: MessageWriter<PointerInput>,
+    mut collision: ResMut<Collision>,
+    rooms: Query<(), With<UiRoom>>,
     mut commands: Commands,
 ) {
     for space in &spaces {
         commands.entity(space).despawn();
+    }
+    if !rooms.is_empty() {
+        *collision = Collision::None;
     }
     panel.close(&mut pointer);
 }
@@ -413,6 +418,8 @@ fn arrive(
     mut pointer: MessageWriter<PointerInput>,
     mut collision: ResMut<Collision>,
     rooms: Query<Entity, With<UiRoom>>,
+    status: Option<Res<XrState>>,
+    session: Option<Res<OxrSession>>,
     mut player: Single<(&mut Transform, &mut Player)>,
     mut transforms: Query<&mut Transform, Without<Player>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -425,9 +432,12 @@ fn arrive(
     for room in &rooms {
         commands.entity(room).despawn();
     }
-    // A UI-only Place has no scene or spawn, and leaves the sky as it was. It shows on a big
-    // panel in a plain room, which the player arrives in as at a spawn.
+    // A UI-only Place has no scene or spawn, and leaves the sky as it was. In a running session
+    // it shows on a big panel in a plain room, which the player arrives in as at a spawn.
     if arrived.manifest.spawn.is_none() {
+        if !openxr_session_running(status, session) {
+            return;
+        }
         commands.spawn((
             UiRoom,
             Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(ROOM)))),
@@ -444,10 +454,8 @@ fn arrive(
         panel.size = sizes.ui_place;
         panel.place(Vec3::Y * EYE, Vec3::NEG_Z, &mut transforms);
     } else {
-        if !rooms.is_empty() {
-            panel.size = sizes.menu;
-            panel.close(&mut pointer);
-        }
+        panel.size = sizes.menu;
+        panel.close(&mut pointer);
         for camera in &cameras {
             show_sky(
                 &mut commands.entity(camera),
@@ -669,7 +677,7 @@ fn point(
 ) {
     for (hand, select) in actions.select.iter().enumerate() {
         if pressed(select, &session) && hand != laser.hand {
-            panel.press(false, &mut pointer);
+            panel.release(&mut pointer);
             laser.hand = hand;
         }
     }
@@ -698,7 +706,13 @@ fn point(
     }
     laser.on_panel = hit.is_some();
     panel.point(hit.map(|(pixel, _)| pixel), &mut pointer);
-    panel.press(held(&actions.select[laser.hand], &session), &mut pointer);
+    // Only a trigger pulled on the panel presses, not one held while sweeping onto it.
+    let select = &actions.select[laser.hand];
+    if pressed(select, &session) {
+        panel.press(&mut pointer);
+    } else if !held(select, &session) {
+        panel.release(&mut pointer);
+    }
 }
 
 /// The laser hand's stick scrolls what the laser is on. A Vive trackpad scrolls only while
