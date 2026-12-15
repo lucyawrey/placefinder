@@ -3,6 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod address_bar;
+mod bridge;
 mod folders;
 mod labels;
 mod log_file;
@@ -22,31 +23,29 @@ use bevy::log::{DEFAULT_FILTER, LogPlugin};
 use bevy::prelude::*;
 use bevy::window::PresentMode;
 
-/// `client [--vr] [--mcp [port]] [address]`: opens the Placefinder prototype at the address if one
-/// is given, else at the home Place, in a headset if `--vr` is given and serving the developer MCP
-/// if `--mcp` is.
+/// `placefinder [--vr] [--mcp [port]] [open <address> | mcp [port]]`. With no command, opens the
+/// Placefinder prototype at the home Place, or `open` at the address, in a headset if `--vr` is
+/// given and serving the developer MCP if `--mcp` is. `mcp` runs the stdio bridge to a client's
+/// developer MCP instead.
 fn main() {
+    let launch = parse(std::env::args().skip(1)).unwrap_or_else(|e| {
+        #[cfg(all(windows, not(debug_assertions)))]
+        attach_console();
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+    let (address, mcp_port, vr) = match launch {
+        // Without attaching a console: the agent's pipes are its stdio, and attaching could
+        // replace them.
+        Launch::Bridge { port } => return bridge::run(port),
+        Launch::Client {
+            address,
+            mcp_port,
+            vr,
+        } => (address, mcp_port, vr),
+    };
     #[cfg(all(windows, not(debug_assertions)))]
     attach_console();
-    let mut args = std::env::args().skip(1).peekable();
-    let (mut mcp_port, mut address, mut vr) = (None, None, false);
-    while let Some(arg) = args.next() {
-        if arg == "--vr" {
-            vr = true;
-            continue;
-        }
-        if arg != "--mcp" {
-            address = Some(arg);
-            continue;
-        }
-        let port = args.next_if(|a| !a.is_empty() && a.bytes().all(|b| b.is_ascii_digit()));
-        mcp_port = Some(port.map_or(mcp::PORT, |p| {
-            p.parse().unwrap_or_else(|_| {
-                eprintln!("{}", place::Text::port_too_large.fill(&[("port", &p)]));
-                std::process::exit(1);
-            })
-        }));
-    }
 
     let mut app = App::new();
     source::register(&mut app);
@@ -114,6 +113,82 @@ fn main() {
     app.run();
 }
 
+/// What the command line asks for.
+#[derive(Debug, PartialEq)]
+enum Launch {
+    /// The client, at the address or else the home Place, in a headset if `vr`, serving the
+    /// developer MCP on `mcp_port` if there is one.
+    Client {
+        address: Option<String>,
+        mcp_port: Option<u16>,
+        vr: bool,
+    },
+    /// The stdio bridge to the developer MCP on `port`.
+    Bridge { port: u16 },
+}
+
+/// Reads the arguments after the program's name. Flags can come anywhere; the first other word
+/// is the command.
+fn parse(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
+    let mut args = args.into_iter().peekable();
+    let (mut mcp_port, mut vr, mut words) = (None, false, Vec::new());
+    while let Some(arg) = args.next() {
+        if arg == "--vr" {
+            vr = true;
+        } else if arg == "--mcp" {
+            let port = args.next_if(|a| is_port(a));
+            mcp_port = Some(port.map_or(Ok(mcp::PORT), |p| port_number(&p))?);
+        } else if arg.starts_with("--") {
+            return Err(unknown(&arg));
+        } else {
+            words.push(arg);
+        }
+    }
+    let mut words = words.into_iter();
+    let launch = match words.next().as_deref() {
+        None => Launch::Client {
+            address: None,
+            mcp_port,
+            vr,
+        },
+        Some("open") => Launch::Client {
+            address: Some(
+                words
+                    .next()
+                    .ok_or_else(|| place::Text::open_without_address.get().to_string())?,
+            ),
+            mcp_port,
+            vr,
+        },
+        Some("mcp") => Launch::Bridge {
+            port: match words.next() {
+                Some(port) if is_port(&port) => port_number(&port)?,
+                Some(other) => return Err(unknown(&other)),
+                // `placefinder --mcp 7500 mcp` reaches the client that `--mcp 7500` serves.
+                None => mcp_port.unwrap_or(mcp::PORT),
+            },
+        },
+        Some(other) => return Err(unknown(other)),
+    };
+    match words.next() {
+        Some(extra) => Err(unknown(&extra)),
+        None => Ok(launch),
+    }
+}
+
+fn is_port(arg: &str) -> bool {
+    !arg.is_empty() && arg.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn port_number(port: &str) -> Result<u16, String> {
+    port.parse()
+        .map_err(|_| place::Text::port_too_large.fill(&[("port", &port)]))
+}
+
+fn unknown(argument: &str) -> String {
+    place::Text::unknown_argument.fill(&[("argument", &argument)])
+}
+
 /// Without a console of its own, the client prints to the terminal it was started from, if any.
 #[cfg(all(windows, not(debug_assertions)))]
 fn attach_console() {
@@ -124,4 +199,73 @@ fn attach_console() {
     const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
     // Fails when there's no parent terminal, which is fine.
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(args: &str) -> Result<Launch, String> {
+        parse(args.split_whitespace().map(String::from))
+    }
+
+    fn client(address: Option<&str>, mcp_port: Option<u16>) -> Result<Launch, String> {
+        Ok(Launch::Client {
+            address: address.map(String::from),
+            mcp_port,
+            vr: false,
+        })
+    }
+
+    #[test]
+    fn opens_home_or_the_address_given_with_open() {
+        assert_eq!(parsed(""), client(None, None));
+        assert_eq!(parsed("open places"), client(Some("places"), None));
+        assert_eq!(
+            parsed("open place://localhost:8080"),
+            client(Some("place://localhost:8080"), None)
+        );
+    }
+
+    #[test]
+    fn flags_can_come_before_or_after_the_command() {
+        let meadow = client(Some("places/meadow"), Some(mcp::PORT));
+        assert_eq!(parsed("--mcp open places/meadow"), meadow);
+        assert_eq!(parsed("open places/meadow --mcp"), meadow);
+        assert_eq!(
+            parsed("open --mcp 7500 places"),
+            client(Some("places"), Some(7500))
+        );
+        assert_eq!(parsed("--mcp 7500"), client(None, Some(7500)));
+        let vr = Ok(Launch::Client {
+            address: Some("places".into()),
+            mcp_port: None,
+            vr: true,
+        });
+        assert_eq!(parsed("--vr open places"), vr);
+        assert_eq!(parsed("open places --vr"), vr);
+    }
+
+    #[test]
+    fn mcp_runs_the_bridge_on_the_port_given() {
+        assert_eq!(parsed("mcp"), Ok(Launch::Bridge { port: mcp::PORT }));
+        assert_eq!(parsed("mcp 7500"), Ok(Launch::Bridge { port: 7500 }));
+        assert_eq!(parsed("--mcp 7600 mcp"), Ok(Launch::Bridge { port: 7600 }));
+    }
+
+    #[test]
+    fn refuses_what_it_doesnt_know() {
+        assert_eq!(parsed("places"), Err(unknown("places")));
+        assert_eq!(parsed("--fly"), Err(unknown("--fly")));
+        assert_eq!(parsed("open a b"), Err(unknown("b")));
+        assert_eq!(parsed("mcp here"), Err(unknown("here")));
+        assert_eq!(
+            parsed("open"),
+            Err(place::Text::open_without_address.get().into())
+        );
+        assert_eq!(
+            parsed("mcp 70000"),
+            Err(place::Text::port_too_large.fill(&[("port", &"70000")]))
+        );
+    }
 }

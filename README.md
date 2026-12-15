@@ -23,7 +23,7 @@ cargo build
 
 ## Run
 
-Started without an address, the client opens the home Place, by default the example Places hosted at `place://lucyawrey.github.io/placefinder`. To use another home, set `home = "<address>"` in `settings.con` in the config folder: `~/.config/placefinder/` on Linux, `~/Library/Application Support/Placefinder/` on macOS, `%APPDATA%\Placefinder\` on Windows.
+Started without a command, the client opens the home Place, by default the example Places hosted at `place://lucyawrey.github.io/placefinder`. To use another home, set `home = "<address>"` in `settings.con` in the config folder: `~/.config/placefinder/` on Linux, `~/Library/Application Support/Placefinder/` on macOS, `%APPDATA%\Placefinder\` on Windows.
 
 ```
 cargo run -p client
@@ -32,7 +32,7 @@ cargo run -p client
 Open a Place from a folder directly:
 
 ```
-cargo run -p client -- places
+cargo run -p client -- open places
 ```
 
 A Place's folder holds its manifest as `place.con`, or as `place.json` instead.
@@ -40,14 +40,14 @@ A Place's folder holds its manifest as `place.con`, or as `place.json` instead.
 Play in a VR headset with `--vr`, which needs an OpenXR runtime (such as SteamVR, Monado or WiVRn). Without one, the client runs on the desktop.
 
 ```
-cargo run --release -p client -- --vr places
+cargo run --release -p client -- --vr open places
 ```
 
 Serve a folder of Places on a small HTTP server, then open one over HTTP:
 
 ```
 cargo run -p server -- places 8080
-cargo run -p client -- place://localhost:8080
+cargo run -p client -- open place://localhost:8080
 ```
 
 In the client, click the scene to look around, move with WASD, and press Esc to release the mouse. Type an address in the bar at the top to go there.
@@ -57,9 +57,17 @@ In the client, click the scene to look around, move with WASD, and press Esc to 
 `--mcp` serves an MCP server on `127.0.0.1` (port 7414, or the one given after `--mcp`) with tools to load a Place, read the client's logs, inspect the current Place and take a screenshot:
 
 ```
-cargo run -p client -- --mcp places
+cargo run -p client -- --mcp open places
 claude mcp add --transport http placefinder http://127.0.0.1:7414/mcp
 ```
+
+For an agent that only starts stdio MCP servers, `placefinder mcp [port]` relays its messages to the client's MCP on that port, starting a client at the home Place if none is running. That client stays open after the agent closes:
+
+```
+claude mcp add placefinder -- <path to placefinder> mcp
+```
+
+On macOS, the path is `Placefinder.app/Contents/MacOS/placefinder`; built from source, it's `target/debug/placefinder`.
 
 ## Tests
 

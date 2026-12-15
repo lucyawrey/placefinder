@@ -28,6 +28,8 @@ load_failed = "[error shown when a Place fails to load, with the reason] {reason
 // Command line
 port_too_large = "[a port number that's too large: {port}]"
 vr_unavailable = "[--vr given, but no headset or OpenXR runtime was found, so the client runs on the desktop]"
+unknown_argument = "[an argument the client doesn't know: {argument}]"
+open_without_address = "[open with no address after it]"
 
 // Developer MCP
 mcp_listen_failed = "[the MCP server couldn't listen on port {port}: {error}]"
@@ -36,3 +38,10 @@ mcp_timed_out = "[a request the client didn't answer within 30 seconds]"
 mcp_no_view = "[a screenshot asked for before the client has a window and a camera]"
 mcp_minimized = "[a screenshot asked for while the window is minimized]"
 mcp_closed = "[a request the client closed before answering]"
+
+// Stdio bridge for the developer MCP
+bridge_start_failed = "[a client the stdio bridge couldn't start: {error}]"
+bridge_no_client = "[no client answering on port {port} within 30 seconds of starting one]"
+bridge_send_failed = "[a request the stdio bridge couldn't send to the client: {error}]"
+bridge_timed_out = "[a request the client stopped answering, after 40 seconds]"
+bridge_bad_answer = "[an answer from the client the stdio bridge couldn't read: {answer}]"
