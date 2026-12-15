@@ -18,10 +18,10 @@ use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::{FRAC_PI_2, PI};
 
 use crate::panels::{self, Panel};
-use crate::portals::Pose;
-use crate::settings::PanelSizes;
 use crate::places::{Arrived, Status};
 use crate::player::{Arriving, Collision, EYE, Eye, Movement, Player, Showing, Walking};
+use crate::portals::Pose;
+use crate::settings::PanelSizes;
 use crate::sky::{self, Gradient};
 use place::Sky;
 

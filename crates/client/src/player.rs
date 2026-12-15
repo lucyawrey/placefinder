@@ -65,7 +65,6 @@ impl Player {
         transform.rotation = Quat::from_rotation_y(yaw);
     }
 
-    /// The direction for the next tick, at most 1 long.
     /// Puts the feet at `pose`; falling respawns at `spawn`.
     pub fn arrive(&mut self, transform: &mut Transform, pose: &Pose, spawn: Vec3) {
         transform.translation = pose.feet;
@@ -79,6 +78,7 @@ impl Player {
         self.previous = pose.feet;
     }
 
+    /// The direction for the next tick, at most 1 long.
     pub fn wish(&mut self, wish: Vec3) {
         self.input.wish = wish;
     }
