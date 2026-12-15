@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use base64::Engine;
-use bevy::camera::RenderTarget;
+use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::ecs::system::SystemParam;
 use bevy::log::BoxedLayer;
 use bevy::log::tracing::field::{Field, Visit};
@@ -15,7 +15,8 @@ use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
-use bevy::window::PrimaryWindow;
+use bevy::ui::IsDefaultUiCamera;
+use bevy::window::{PrimaryWindow, WindowOccluded};
 use bevy::winit::WinitSettings;
 use place::Address;
 use rmcp::handler::server::wrapper::Parameters;
@@ -173,7 +174,9 @@ impl Tools {
         }
     }
 
-    #[tool(description = "Take a screenshot of the player's view, as a PNG image.")]
+    #[tool(
+        description = "Take a screenshot of the client's window (the player's view, with the address bar and any UI) as a PNG image."
+    )]
     async fn screenshot(&self) -> CallToolResult {
         match self.ask(Request::Screenshot).await {
             Ok(Ok(png)) => CallToolResult::success(vec![ContentBlock::image(
@@ -208,26 +211,18 @@ fn failure(e: String) -> CallToolResult {
 }
 
 type LoadReply = oneshot::Sender<Result<String, String>>;
+type ScreenshotReply = oneshot::Sender<Result<Vec<u8>, String>>;
 
 fn answer(
     mut commands: Commands,
     inbox: Res<Inbox>,
     mut loads: Local<Vec<(String, LoadReply)>>,
+    mut screenshots: Local<VecDeque<ScreenshotReply>>,
     status: Res<Status>,
     mut travel: MessageWriter<Travel>,
     scene: Scene,
-    window: Query<&Window, With<PrimaryWindow>>,
-    mut images: ResMut<Assets<Image>>,
-    offscreen: Query<(Entity, &Offscreen)>,
-    time: Res<Time>,
-    gradient: Res<Gradient>,
+    mut view: View,
 ) {
-    // A capture that never arrives would leave its camera rendering for good.
-    for (camera, spawned) in &offscreen {
-        if time.elapsed() - spawned.0 > TIMEOUT {
-            commands.entity(camera).despawn();
-        }
-    }
     for (address, reply) in std::mem::take(&mut *loads) {
         match outcome(&status, &address) {
             Some(result) => _ = reply.send(result),
@@ -248,49 +243,107 @@ fn answer(
                 Err(e) => _ = reply.send(Err(e.to_string())),
             },
             Request::Inspect(reply) => _ = reply.send(scene.inspect(&status)),
-            // macOS doesn't draw a covered window, so a window screenshot comes back empty.
-            // A camera following the player's renders into an image instead.
-            Request::Screenshot(reply) => {
-                let (Ok(window), Ok(eye)) = (window.single(), scene.camera.single()) else {
-                    _ = reply.send(Err(place::Text::mcp_no_view.get().into()));
-                    continue;
-                };
-                if window.physical_width() == 0 || window.physical_height() == 0 {
-                    _ = reply.send(Err(place::Text::mcp_minimized.get().into()));
-                    continue;
+            Request::Screenshot(reply) => screenshots.push_back(reply),
+        }
+    }
+    view.screenshot(&mut commands, &mut screenshots, &scene, &status);
+}
+
+/// What taking a screenshot needs.
+#[derive(SystemParam)]
+struct View<'w, 's> {
+    window: Query<'w, 's, (Entity, &'static Window), With<PrimaryWindow>>,
+    occluded: MessageReader<'w, 's, WindowOccluded>,
+    /// Whether the window is fully covered, as winit last said. It says so on macOS and X11.
+    covered: Local<'s, bool>,
+    images: ResMut<'w, Assets<Image>>,
+    offscreen: Query<'w, 's, (Entity, &'static Offscreen)>,
+    time: Res<'w, Time>,
+    gradient: Res<'w, Gradient>,
+}
+
+impl View<'_, '_> {
+    /// Takes the waiting screenshots, each capturing the window as it shows. While another
+    /// camera borrows the UI they wait, so the window and the screenshots get it back first.
+    fn screenshot(
+        &mut self,
+        commands: &mut Commands,
+        waiting: &mut VecDeque<ScreenshotReply>,
+        scene: &Scene,
+        status: &Status,
+    ) {
+        let window = self.window.single().ok();
+        for occluded in self.occluded.read() {
+            if window.is_some_and(|(entity, _)| entity == occluded.window) {
+                *self.covered = occluded.occluded;
+            }
+        }
+        // A capture that never arrives would leave its camera rendering for good.
+        for (camera, spawned) in &self.offscreen {
+            if self.time.elapsed() - spawned.0 > TIMEOUT {
+                commands.entity(camera).despawn();
+            }
+        }
+        let mut borrowed = !self.offscreen.is_empty();
+        while !borrowed && let Some(reply) = waiting.pop_front() {
+            let (Some((_, window)), Ok(eye)) = (window, scene.camera.single()) else {
+                _ = reply.send(Err(place::Text::mcp_no_view.get().into()));
+                continue;
+            };
+            if window.physical_width() == 0 || window.physical_height() == 0 {
+                _ = reply.send(Err(place::Text::mcp_minimized.get().into()));
+                continue;
+            }
+            let mut reply = Some(reply);
+            let mut send = move |captured: &ScreenshotCaptured| {
+                if let Some(reply) = reply.take() {
+                    _ = reply.send(png(captured.image.clone()));
                 }
-                let image = images.add(Image::new_target_texture(
-                    window.physical_width(),
-                    window.physical_height(),
-                    TextureFormat::Rgba8UnormSrgb,
-                    None,
-                ));
-                let camera = commands
-                    .spawn((
-                        sky::camera(),
-                        ScreenSpaceTransmission::default(),
-                        RenderTarget::from(image.clone()),
-                        eye.compute_transform(),
-                        Offscreen(time.elapsed()),
-                    ))
-                    .id();
-                if let Some(current) = &status.current {
-                    sky::show(
-                        &mut commands.entity(camera),
-                        current.manifest.sky,
-                        &gradient,
-                    );
-                }
-                let mut reply = Some(reply);
-                commands.spawn(Screenshot::image(image)).observe(
-                    move |captured: On<ScreenshotCaptured>, mut commands: Commands| {
-                        if let Some(reply) = reply.take() {
-                            _ = reply.send(png(captured.image.clone()));
-                        }
-                        commands.entity(camera).try_despawn();
-                    },
+            };
+            if !*self.covered {
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(move |captured: On<ScreenshotCaptured>| send(&captured));
+                continue;
+            }
+            // macOS doesn't draw a covered window, so a window capture would come back empty.
+            // A camera following the player's renders into an image instead, borrowing the UI
+            // while nobody can see the window.
+            let image = self.images.add(Image::new_target_texture(
+                window.physical_width(),
+                window.physical_height(),
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+            ));
+            let camera = commands
+                .spawn((
+                    sky::camera(),
+                    ScreenSpaceTransmission::default(),
+                    // The window's own scale, so the UI is drawn at the size it has there.
+                    RenderTarget::Image(ImageRenderTarget {
+                        handle: image.clone(),
+                        scale_factor: window.scale_factor(),
+                    }),
+                    eye.compute_transform(),
+                    Offscreen(self.time.elapsed()),
+                    IsDefaultUiCamera,
+                ))
+                .id();
+            if let Some(current) = &status.current {
+                sky::show(
+                    &mut commands.entity(camera),
+                    current.manifest.sky,
+                    &self.gradient,
                 );
             }
+            commands.spawn(Screenshot::image(image)).observe(
+                move |captured: On<ScreenshotCaptured>, mut commands: Commands| {
+                    send(&captured);
+                    // The UI goes back to the window's camera.
+                    commands.entity(camera).try_despawn();
+                },
+            );
+            borrowed = true;
         }
     }
 }
@@ -428,7 +481,7 @@ impl Visit for Fields<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::OnceLock;
@@ -443,7 +496,7 @@ mod tests {
 
     /// The test app with the MCP on a free port, keeping logs in the one global subscriber a
     /// test binary can have.
-    fn mcp_app() -> (App, u16) {
+    pub(crate) fn mcp_app() -> (App, u16) {
         static LOGS: OnceLock<Logs> = OnceLock::new();
         let logs = LOGS.get_or_init(|| {
             let logs = Logs::default();
