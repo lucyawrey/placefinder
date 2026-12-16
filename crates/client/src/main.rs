@@ -37,7 +37,7 @@ fn main() {
     let (address, mcp_port, vr) = match launch {
         // Without attaching a console: the agent's pipes are its stdio, and attaching could
         // replace them.
-        Launch::Bridge { port } => return bridge::run(port),
+        Launch::Bridge { port, vr } => return bridge::run(port, vr),
         Launch::Client {
             address,
             mcp_port,
@@ -124,7 +124,7 @@ enum Launch {
         vr: bool,
     },
     /// The stdio bridge to the developer MCP on `port`.
-    Bridge { port: u16 },
+    Bridge { port: u16, vr: bool },
 }
 
 /// Reads the arguments after the program's name. Flags can come anywhere; the first other word
@@ -138,6 +138,8 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
         } else if arg == "--mcp" {
             let port = args.next_if(|a| is_port(a));
             mcp_port = Some(port.map_or(Ok(mcp::PORT), |p| port_number(&p))?);
+        } else if arg.starts_with("-psn_") {
+            // macOS passes a process serial number on some launches of a downloaded app.
         } else if arg.starts_with("--") {
             return Err(unknown(&arg));
         } else {
@@ -167,6 +169,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
                 // `placefinder --mcp 7500 mcp` reaches the client that `--mcp 7500` serves.
                 None => mcp_port.unwrap_or(mcp::PORT),
             },
+            vr,
         },
         Some(other) => return Err(unknown(other)),
     };
@@ -244,13 +247,16 @@ mod tests {
         });
         assert_eq!(parsed("--vr open places"), vr);
         assert_eq!(parsed("open places --vr"), vr);
+        assert_eq!(parsed("-psn_0_1234 --vr open places"), vr);
     }
 
     #[test]
     fn mcp_runs_the_bridge_on_the_port_given() {
-        assert_eq!(parsed("mcp"), Ok(Launch::Bridge { port: mcp::PORT }));
-        assert_eq!(parsed("mcp 7500"), Ok(Launch::Bridge { port: 7500 }));
-        assert_eq!(parsed("--mcp 7600 mcp"), Ok(Launch::Bridge { port: 7600 }));
+        let bridge = |port, vr| Ok(Launch::Bridge { port, vr });
+        assert_eq!(parsed("mcp"), bridge(mcp::PORT, false));
+        assert_eq!(parsed("mcp 7500"), bridge(7500, false));
+        assert_eq!(parsed("--mcp 7600 mcp"), bridge(7600, false));
+        assert_eq!(parsed("--vr mcp"), bridge(mcp::PORT, true));
     }
 
     #[test]

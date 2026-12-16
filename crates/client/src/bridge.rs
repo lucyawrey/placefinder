@@ -19,12 +19,18 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(40);
 /// How much of an answer it can't read the bridge quotes in its error.
 const QUOTED: usize = 500;
 
-/// Relays stdin to the client's developer MCP on `port` until stdin closes.
-pub fn run(port: u16) {
-    let client = std::env::current_exe()
-        .unwrap_or_else(|_| std::env::args_os().next().unwrap_or_default().into());
+/// Relays stdin to the client's developer MCP on `port` until stdin closes. A client it starts
+/// runs in a headset if `vr`.
+pub fn run(port: u16, vr: bool) {
+    // Inside an AppImage the executable is on its temporary mount, which goes away when the
+    // bridge exits, so a client started from there would lose its files.
+    let client = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| std::env::args_os().next().unwrap_or_default().into());
     let bridge = Bridge {
         port,
+        vr,
         client,
         starting: Mutex::new(()),
     };
@@ -33,6 +39,7 @@ pub fn run(port: u16) {
 
 struct Bridge {
     port: u16,
+    vr: bool,
     /// The executable started, with `--mcp <port>`, when no client answers.
     client: PathBuf,
     /// Held while looking for a client and starting one, so requests in parallel start one.
@@ -145,27 +152,35 @@ impl Bridge {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        detach(&mut command);
-        command
-            .spawn()
-            .map_err(|e| Text::bridge_start_failed.fill(&[("error", &e)]))
+        if self.vr {
+            command.arg("--vr");
+        }
+        spawn_detached(&mut command).map_err(|e| Text::bridge_start_failed.fill(&[("error", &e)]))
     }
 }
 
 /// Keeps the client open after the bridge: closing the agent, which ends the bridge and its
 /// process group, leaves the client for the next session.
 #[cfg(unix)]
-fn detach(command: &mut Command) {
+fn spawn_detached(command: &mut Command) -> std::io::Result<Child> {
     use std::os::unix::process::CommandExt;
-    command.process_group(0);
+    command.process_group(0).spawn()
 }
 
+/// Agents started through libuv, such as Claude Code, run their servers in a job object that
+/// kills every process in it when the agent closes, so the client breaks away from it. A job
+/// that doesn't allow that refuses the start, and the client then starts inside it.
 #[cfg(windows)]
-fn detach(command: &mut Command) {
+fn spawn_detached(command: &mut Command) -> std::io::Result<Child> {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP;
+    command
+        .creation_flags(flags | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn()
+        .or_else(|_| command.creation_flags(flags).spawn())
 }
 
 /// Reads the response until the client closes the connection, giving up after
@@ -230,6 +245,7 @@ mod tests {
         let input: String = messages.iter().map(|m| format!("{m}\n")).collect();
         let bridge = Bridge {
             port,
+            vr: false,
             client: client.into(),
             starting: Mutex::new(()),
         };
