@@ -49,12 +49,19 @@ texts! {
     load_failed,
     port_too_large,
     vr_unavailable,
+    unknown_argument,
+    open_without_address,
     mcp_listen_failed,
     mcp_replaced,
     mcp_timed_out,
     mcp_no_view,
     mcp_minimized,
     mcp_closed,
+    bridge_start_failed,
+    bridge_no_client,
+    bridge_send_failed,
+    bridge_timed_out,
+    bridge_bad_answer,
 }
 
 impl Text {
