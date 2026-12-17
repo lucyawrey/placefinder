@@ -16,6 +16,7 @@ use bevy_mod_xr::session::{
 };
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::{FRAC_PI_2, PI};
+use std::sync::Arc;
 
 use crate::panels::{self, Panel};
 use crate::places::{Arrived, Status};
@@ -23,6 +24,7 @@ use crate::player::{Arriving, Collision, EYE, Eye, Movement, Player, Showing, Wa
 use crate::portals::Pose;
 use crate::settings::PanelSizes;
 use crate::sky::{self, Gradient};
+use crate::views::{DESKTOP_VIEWER, Viewer};
 use place::Sky;
 
 /// Plays in a headset through OpenXR: the headset's floor follows the player's feet and yaw.
@@ -390,12 +392,19 @@ fn sync_actions(actions: Res<Actions>, mut sync: MessageWriter<OxrSyncActionSet>
 /// Gives a headset camera the same sky and transmission as the desktop camera.
 fn camera_added(
     added: On<Add<XrCamera>>,
+    cameras: Query<&XrCamera>,
     status: Res<Status>,
     gradient: Res<Gradient>,
     mut commands: Commands,
 ) {
     let mut camera = commands.entity(added.entity);
-    camera.insert((sky::camera(), ScreenSpaceTransmission::default(), Hdr));
+    let eye = cameras.get(added.entity).map_or(0, |c| c.0 as usize);
+    camera.insert((
+        sky::camera(),
+        ScreenSpaceTransmission::default(),
+        Hdr,
+        Viewer(DESKTOP_VIEWER + 1 + eye),
+    ));
     if let Some(current) = &status.current {
         show_sky(&mut camera, current.manifest.sky, &gradient);
     }
@@ -443,7 +452,7 @@ fn arrive(
             Mesh3d(meshes.add(Plane3d::new(Vec3::Y, Vec2::splat(ROOM)))),
             MeshMaterial3d(materials.add(FLOOR_COLOR)),
         ));
-        *collision = Collision::Built(Box::new(room_world()));
+        *collision = Collision::Built(Arc::new(room_world()));
         let (transform, player) = &mut *player;
         let pose = Pose {
             feet: Vec3::ZERO,

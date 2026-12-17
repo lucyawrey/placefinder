@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::mesh::PrimitiveTopology;
 use bevy::pbr::ScreenSpaceTransmission;
@@ -8,9 +10,10 @@ use bevy_mod_xr::session::session_running;
 use motor::{Input, Settings, State};
 
 use crate::labels::TextQuad;
-use crate::places::{Arrived, Status, Traveling};
-use crate::portals::{self, Portal, Pose};
+use crate::places::{Arrived, Place, Status, Traveling};
+use crate::portals::{self, PortalBox, Pose};
 use crate::sky::{self, Gradient};
+use crate::views::{DESKTOP_VIEWER, Viewer};
 
 /// A first-person player that walks on and bumps into the current Place's meshes.
 pub struct PlayerPlugin;
@@ -112,10 +115,16 @@ pub struct Movement(pub Settings);
 pub enum Collision {
     #[default]
     None,
-    /// The scene has spawned; its world transforms are ready next frame.
-    Spawned,
-    Built(Box<motor::World>),
+    Built(Arc<motor::World>),
 }
+
+/// On a Place's root: its scene has spawned, and its world transforms are ready next frame.
+#[derive(Component)]
+struct SceneSpawned;
+
+/// On a Place's root: its collision world, kept while it's loaded.
+#[derive(Component)]
+struct Solids(Arc<motor::World>);
 
 #[derive(Component)]
 pub struct Eye;
@@ -139,6 +148,7 @@ fn spawn(mut commands: Commands) {
         ))
         .with_child((
             Eye,
+            Viewer(DESKTOP_VIEWER),
             sky::camera(),
             ScreenSpaceTransmission::default(),
             Transform::from_xyz(0.0, EYE, 0.0),
@@ -153,6 +163,7 @@ fn place_on_arrival(
     status: Res<Status>,
     mut player: Single<(&mut Transform, &mut Player)>,
     mut collision: ResMut<Collision>,
+    solids: Query<&Solids>,
     eye: Single<Entity, With<Eye>>,
     gradient: Res<Gradient>,
     movement: Res<Movement>,
@@ -176,25 +187,34 @@ fn place_on_arrival(
     );
     let (transform, player) = &mut *player;
     player.arrive(transform, &pose, spawn_feet);
+    if let Ok(Solids(world)) = solids.get(arrived.root) {
+        land(player, world);
+        *collision = Collision::Built(world.clone());
+    }
+}
+
+/// Puts the feet on the ground beneath them.
+fn land(player: &mut Player, world: &motor::World) {
+    player.state.feet = motor::lift(world, player.state.feet);
+    player.previous = player.state.feet;
 }
 
 /// Lights a scene that brings no lights of its own with a sun, which leaves with the Place.
 fn scene_ready(
     ready: On<WorldInstanceReady>,
-    status: Res<Status>,
+    places: Query<(), With<Place>>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
     lights: Query<(), Or<(With<DirectionalLight>, With<PointLight>, With<SpotLight>)>>,
-    mut collision: ResMut<Collision>,
     mut commands: Commands,
 ) {
-    let Some(root) = status.current.as_ref().map(|c| c.root) else {
+    let Some(root) = parents.get(ready.entity).ok().map(|p| p.parent()) else {
         return;
     };
-    if parents.get(ready.entity).ok().map(|p| p.parent()) != Some(root) {
+    if !places.contains(root) {
         return;
     }
-    *collision = Collision::Spawned;
+    commands.entity(root).insert(SceneSpawned);
     if !children
         .iter_descendants(ready.entity)
         .any(|e| lights.contains(e))
@@ -206,30 +226,38 @@ fn scene_ready(
     }
 }
 
+/// Builds the collision world of each Place whose scene spawned last frame, and walks on it at
+/// once if it's the current Place.
 fn build_world(
     mut collision: ResMut<Collision>,
     mut player: Single<&mut Player>,
     status: Res<Status>,
+    spawned: Query<Entity, With<SceneSpawned>>,
     meshes: Res<Assets<Mesh>>,
-    solids: Query<(Entity, &Mesh3d, &GlobalTransform), (Without<Portal>, Without<TextQuad>)>,
+    solids: Query<(Entity, &Mesh3d, &GlobalTransform), (Without<PortalBox>, Without<TextQuad>)>,
     parents: Query<&ChildOf>,
+    mut commands: Commands,
 ) {
-    let (Collision::Spawned, Some(current)) = (&*collision, &status.current) else {
-        return;
-    };
-    let mut parts = Vec::new();
-    for (entity, handle, global) in &solids {
-        if !parents.iter_ancestors(entity).any(|a| a == current.root) {
-            continue;
+    for root in &spawned {
+        let mut parts = Vec::new();
+        for (entity, handle, global) in &solids {
+            if !parents.iter_ancestors(entity).any(|a| a == root) {
+                continue;
+            }
+            if let Some(mesh) = meshes.get(handle) {
+                parts.extend(triangles(mesh, global));
+            }
         }
-        if let Some(mesh) = meshes.get(handle) {
-            parts.extend(triangles(mesh, global));
+        let world = Arc::new(motor::World::new(parts));
+        if status.current.as_ref().is_some_and(|c| c.root == root) {
+            land(&mut player, &world);
+            *collision = Collision::Built(world.clone());
         }
+        commands
+            .entity(root)
+            .remove::<SceneSpawned>()
+            .insert(Solids(world));
     }
-    let world = motor::World::new(parts);
-    player.state.feet = motor::lift(&world, player.state.feet);
-    player.previous = player.state.feet;
-    *collision = Collision::Built(Box::new(world));
 }
 
 /// A mesh's points, in world space, and triangles, for the collision world being built.

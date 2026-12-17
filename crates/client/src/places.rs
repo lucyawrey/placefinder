@@ -1,4 +1,6 @@
+use bevy::app::{HierarchyPropagatePlugin, Propagate, PropagateSet};
 use bevy::asset::{LoadState, RecursiveDependencyLoadState};
+use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
 use bevy::gltf::{Gltf, GltfLoaderSettings};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
@@ -6,26 +8,50 @@ use bevy::world_serialization::WorldAssetRoot;
 use place::{Address, Base, Manifest};
 use ui::{FollowLink, Tree, UiRoot};
 
-use crate::portals::Crossing;
+use crate::player::Player;
+use crate::portals::{Crossing, Portal};
 use crate::source::{Bases, SOURCE};
 
 /// Loads Places and moves between them. Travel only swaps Places once the new one has fully
-/// loaded; a failed load leaves the current Place as it was.
+/// loaded; a failed load leaves the current Place as it was. The destinations of nearby Portals
+/// load in the background, so travel to them is instant.
 pub struct PlacesPlugin;
 
 impl Plugin for PlacesPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Travel>()
             .add_message::<Arrived>()
+            .add_message::<Spawned>()
             .init_resource::<Status>()
+            .init_resource::<Skipped>()
+            .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
+            // A Place's scene would show in every view for a frame before it has its layer.
+            .configure_sets(
+                PostUpdate,
+                PropagateSet::<RenderLayers>::default().before(VisibilitySystems::CheckVisibility),
+            )
             .add_systems(
                 Update,
-                (follow_links, start_travel, fetch_manifest, finish_travel)
+                (
+                    follow_links,
+                    start_travel,
+                    fetch_manifest,
+                    finish_travel,
+                    prefetch,
+                )
                     .chain()
                     .in_set(Traveling),
             );
     }
 }
+
+/// Render layer 0 holds everything outside a Place, and the layers before this one are the
+/// viewers' own.
+pub const FIRST_PLACE_LAYER: usize = 4;
+/// In metres from a Portal's centre: a destination starts loading within the first and is dropped
+/// beyond the second. Placeholders.
+pub const PREFETCH_DISTANCE: f32 = 8.0;
+const UNLOAD_DISTANCE: f32 = 12.0;
 
 /// The systems that act on `Travel`.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
@@ -39,6 +65,16 @@ pub struct Travel {
     pub from_portal: bool,
     /// How the player stepped into the Portal, for coming out of a linked one.
     pub crossing: Option<Crossing>,
+}
+
+/// A Place's root spawned, whether the player arrives in it now or it loaded beside the current
+/// one.
+#[derive(Message)]
+pub struct Spawned {
+    pub root: Entity,
+    /// Without a fragment.
+    pub address: Address,
+    pub manifest: Manifest,
 }
 
 /// The current Place changed.
@@ -64,18 +100,44 @@ pub struct Current {
     pub root: Entity,
 }
 
+/// A loaded Place with a scene, drawn on its own render layer: the current one or one beside it.
+#[derive(Component)]
+pub struct Place {
+    /// Without a fragment.
+    pub address: Address,
+    pub manifest: Manifest,
+    number: u32,
+    pub layer: usize,
+}
+
+/// Destinations that failed to load beside the current Place, or are UI-only, and so stay
+/// unloaded until the player has left the prefetch distance of every Portal to them.
+#[derive(Resource, Default)]
+struct Skipped(Vec<Address>);
+
 /// A UI-only Place's tree comes with its manifest.
 type Loaded = Result<(Base, Manifest, Option<Tree>), String>;
 
+#[derive(Clone, Copy)]
+enum Purpose {
+    Travel(Option<Crossing>),
+    /// Loading beside the current Place.
+    Prefetch,
+}
+
 #[derive(Component)]
-struct Fetching(Task<(Address, Loaded)>, Option<Crossing>);
+struct Fetching {
+    task: Task<Loaded>,
+    address: Address,
+    purpose: Purpose,
+}
 
 /// A Place on its way in.
 struct Visit {
     address: Address,
     number: u32,
     manifest: Manifest,
-    crossing: Option<Crossing>,
+    purpose: Purpose,
 }
 
 #[derive(Component)]
@@ -99,8 +161,10 @@ fn start_travel(
     mut commands: Commands,
     mut requests: MessageReader<Travel>,
     mut status: ResMut<Status>,
+    mut arrived: MessageWriter<Arrived>,
     fetching: Query<Entity, With<Fetching>>,
     pending: Query<(Entity, &Pending)>,
+    places: Query<(Entity, &Place)>,
     bases: Res<Bases>,
 ) {
     let Some(Travel {
@@ -129,13 +193,36 @@ fn start_travel(
         commands.entity(entity).despawn();
         bases.remove(place.visit.number);
     }
-    status.loading = Some(address.to_string());
     status.error = None;
-    let task = AsyncComputeTaskPool::get().spawn(async move {
-        let result = load(&address);
-        (address, result)
-    });
-    commands.spawn(Fetching(task, *crossing));
+    let key = address.without_fragment();
+    if let Some((root, place)) = places.iter().find(|(_, p)| p.address == key) {
+        let visit = Visit {
+            address,
+            number: place.number,
+            manifest: place.manifest.clone(),
+            purpose: Purpose::Travel(*crossing),
+        };
+        arrive(
+            &mut commands,
+            &mut status,
+            &mut arrived,
+            &bases,
+            root,
+            &visit,
+        );
+        return;
+    }
+    status.loading = Some(address.to_string());
+    commands.spawn(fetch(address, Purpose::Travel(*crossing)));
+}
+
+fn fetch(address: Address, purpose: Purpose) -> Fetching {
+    let loading = address.clone();
+    Fetching {
+        task: AsyncComputeTaskPool::get().spawn(async move { load(&loading) }),
+        address,
+        purpose,
+    }
 }
 
 fn load(address: &Address) -> Loaded {
@@ -160,30 +247,37 @@ fn fetch_manifest(
     mut commands: Commands,
     mut fetching: Query<(Entity, &mut Fetching)>,
     mut status: ResMut<Status>,
+    mut skipped: ResMut<Skipped>,
     mut next_number: Local<u32>,
     mut arrived: MessageWriter<Arrived>,
+    mut spawned: MessageWriter<Spawned>,
     bases: Res<Bases>,
     assets: Res<AssetServer>,
 ) {
     for (entity, mut fetch) in &mut fetching {
-        let Some((address, result)) = block_on(poll_once(&mut fetch.0)) else {
+        let Some(result) = block_on(poll_once(&mut fetch.task)) else {
             continue;
         };
         commands.entity(entity).despawn();
+        let (address, purpose) = (fetch.address.clone(), fetch.purpose);
         let (base, manifest, tree) = match result {
             Ok(loaded) => loaded,
             Err(e) => {
-                fail(&mut status, e);
+                fail(&mut status, &mut skipped, purpose, &address, e);
                 continue;
             }
         };
+        if tree.is_some() && matches!(purpose, Purpose::Prefetch) {
+            skipped.0.push(address.without_fragment());
+            continue;
+        }
         *next_number += 1;
         bases.insert(*next_number, base);
         let visit = Visit {
             address,
             number: *next_number,
             manifest,
-            crossing: fetch.1,
+            purpose,
         };
         let place_files = format!("{SOURCE}://{}/", *next_number);
         if let Some(tree) = tree {
@@ -207,6 +301,11 @@ fn fetch_manifest(
                     GlobalZIndex(-1),
                 ))
                 .id();
+            spawned.write(Spawned {
+                root,
+                address: visit.address.without_fragment(),
+                manifest: visit.manifest.clone(),
+            });
             arrive(
                 &mut commands,
                 &mut status,
@@ -231,12 +330,16 @@ fn fetch_manifest(
 fn finish_travel(
     mut commands: Commands,
     pending: Query<(Entity, &Pending)>,
+    places: Query<&Place>,
     mut status: ResMut<Status>,
+    mut skipped: ResMut<Skipped>,
     mut arrived: MessageWriter<Arrived>,
+    mut spawned: MessageWriter<Spawned>,
     bases: Res<Bases>,
     assets: Res<AssetServer>,
     gltfs: Res<Assets<Gltf>>,
 ) {
+    let mut layers: Vec<usize> = places.iter().map(|p| p.layer).collect();
     for (entity, Pending { visit, gltf }) in &pending {
         let failed = match (
             assets.load_state(gltf),
@@ -255,6 +358,9 @@ fn finish_travel(
             bases.remove(visit.number);
             fail(
                 &mut status,
+                &mut skipped,
+                visit.purpose,
+                &visit.address,
                 failed.unwrap_or_else(|| {
                     let path = visit.manifest.scene.as_deref().unwrap_or_default();
                     place::Text::scene_without_scene.fill(&[("scene", &path)])
@@ -263,22 +369,112 @@ fn finish_travel(
             continue;
         };
         commands.entity(entity).despawn();
+        let layer = (FIRST_PLACE_LAYER..)
+            .find(|l| !layers.contains(l))
+            .expect("there are more layers than Places");
+        layers.push(layer);
+        let address = visit.address.without_fragment();
         let root = commands
             .spawn((
                 Name::new(visit.manifest.name.clone()),
                 Transform::default(),
                 Visibility::default(),
+                Propagate(RenderLayers::layer(layer)),
+                Place {
+                    address: address.clone(),
+                    manifest: visit.manifest.clone(),
+                    number: visit.number,
+                    layer,
+                },
             ))
             .with_child(WorldAssetRoot(scene))
             .id();
-        arrive(
-            &mut commands,
-            &mut status,
-            &mut arrived,
-            &bases,
+        spawned.write(Spawned {
             root,
-            visit,
-        );
+            address,
+            manifest: visit.manifest.clone(),
+        });
+        if let Purpose::Travel(_) = visit.purpose {
+            arrive(
+                &mut commands,
+                &mut status,
+                &mut arrived,
+                &bases,
+                root,
+                visit,
+            );
+        }
+    }
+}
+
+/// Loads the nearest unloaded destination of the current Place's Portals within the prefetch
+/// distance, one at a time, and drops loaded Places the player is far from every Portal to.
+/// Without a player, nothing is near.
+fn prefetch(
+    mut commands: Commands,
+    status: Res<Status>,
+    mut skipped: ResMut<Skipped>,
+    player: Option<Single<&Transform, With<Player>>>,
+    portals: Query<(&Portal, &Transform, &ChildOf)>,
+    places: Query<(Entity, &Place)>,
+    fetching: Query<(Entity, &Fetching)>,
+    pending: Query<(Entity, &Pending)>,
+    bases: Res<Bases>,
+) {
+    let Some(current) = &status.current else {
+        return;
+    };
+    // Place roots stay at the origin, so a Portal's Transform is where it is in the world.
+    let mut near: Vec<(Address, f32)> = Vec::new();
+    if let Some(player) = &player {
+        for (portal, transform, parent) in &portals {
+            if parent.parent() != current.root {
+                continue;
+            }
+            let Ok(address) = current.address.resolve(&portal.target) else {
+                continue;
+            };
+            let distance = transform.translation.distance(player.translation);
+            near.push((address.without_fragment(), distance));
+        }
+    }
+    near.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let within =
+        |address: &Address, limit: f32| near.iter().any(|(a, d)| a == address && *d <= limit);
+    for (root, place) in &places {
+        if root != current.root && !within(&place.address, UNLOAD_DISTANCE) {
+            commands.entity(root).despawn();
+            bases.remove(place.number);
+        }
+    }
+    let mut busy = false;
+    for (entity, fetch) in &fetching {
+        busy = true;
+        if let Purpose::Prefetch = fetch.purpose
+            && !within(&fetch.address, UNLOAD_DISTANCE)
+        {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (entity, Pending { visit, .. }) in &pending {
+        busy = true;
+        if let Purpose::Prefetch = visit.purpose
+            && !within(&visit.address, UNLOAD_DISTANCE)
+        {
+            commands.entity(entity).despawn();
+            bases.remove(visit.number);
+        }
+    }
+    skipped.0.retain(|a| within(a, PREFETCH_DISTANCE));
+    if busy {
+        return;
+    }
+    let loaded = |address: &Address| places.iter().any(|(_, p)| p.address == *address);
+    let next = near.iter().find(|(address, distance)| {
+        *distance <= PREFETCH_DISTANCE && !loaded(address) && !skipped.0.contains(address)
+    });
+    if let Some((address, _)) = next {
+        commands.spawn(fetch(address.clone(), Purpose::Prefetch));
     }
 }
 
@@ -291,7 +487,11 @@ fn arrive(
     root: Entity,
     visit: &Visit,
 ) {
-    if let Some(old) = status.current.take() {
+    // A Place with a scene stays loaded beside the new one, until the player is far from it.
+    if let Some(old) = status.current.take()
+        && old.root != root
+        && old.manifest.ui.is_some()
+    {
         commands.entity(old.root).despawn();
         bases.remove(old.number);
     }
@@ -303,17 +503,34 @@ fn arrive(
     });
     info!("arrived at {}", visit.address);
     status.loading = None;
+    let Purpose::Travel(crossing) = visit.purpose else {
+        unreachable!("only travel arrives");
+    };
     arrived.write(Arrived {
         root,
         manifest: visit.manifest.clone(),
-        crossing: visit.crossing,
+        crossing,
     });
 }
 
-fn fail(status: &mut Status, reason: String) {
-    warn!("failed to load a Place: {reason}");
-    status.loading = None;
-    status.error = Some(reason);
+fn fail(
+    status: &mut Status,
+    skipped: &mut Skipped,
+    purpose: Purpose,
+    address: &Address,
+    reason: String,
+) {
+    match purpose {
+        Purpose::Travel(_) => {
+            warn!("failed to load a Place: {reason}");
+            status.loading = None;
+            status.error = Some(reason);
+        }
+        Purpose::Prefetch => {
+            warn!("failed to load {address} beside the current Place: {reason}");
+            skipped.0.push(address.without_fragment());
+        }
+    }
 }
 
 #[cfg(test)]

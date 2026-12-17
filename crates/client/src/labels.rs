@@ -2,7 +2,7 @@ use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 
-use crate::places::Arrived;
+use crate::places::Spawned;
 
 /// Draws `WorldText` as flat signs in the world, and spawns each Place's `labels`.
 pub struct LabelsPlugin;
@@ -106,10 +106,10 @@ fn target_texture(images: &mut Assets<Image>, width: u32, height: u32) -> Handle
     ))
 }
 
-fn spawn_labels(mut commands: Commands, mut arrived: MessageReader<Arrived>) {
-    for arrived in arrived.read() {
-        for label in &arrived.manifest.labels {
-            commands.entity(arrived.root).with_child((
+fn spawn_labels(mut commands: Commands, mut spawned: MessageReader<Spawned>) {
+    for spawned in spawned.read() {
+        for label in &spawned.manifest.labels {
+            commands.entity(spawned.root).with_child((
                 WorldText::sign(&label.text, label.height as f32),
                 Transform::from_translation(Vec3::from_array(label.center.map(|v| v as f32)))
                     .with_rotation(Quat::from_rotation_y((label.yaw as f32).to_radians())),

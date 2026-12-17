@@ -16,6 +16,7 @@ mod portals;
 mod settings;
 mod sky;
 mod source;
+mod views;
 mod vr;
 
 use bevy::asset::AssetMetaCheck;
@@ -89,6 +90,7 @@ fn main() {
         places::PlacesPlugin,
         player::PlayerPlugin,
         portals::PortalsPlugin,
+        views::ViewsPlugin,
         labels::LabelsPlugin,
         sky::SkyPlugin,
         address_bar::AddressBarPlugin,
