@@ -4,7 +4,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{CameraProjection, Hdr, RenderTarget, SubCameraView};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::light::NotShadowCaster;
-use bevy::math::Vec3A;
+use bevy::math::{Affine3A, Vec3A};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
@@ -46,12 +46,32 @@ const VIEW_SCALE: f32 = 0.5;
 
 /// The camera showing one Portal's destination to one viewer.
 #[derive(Component)]
-struct View {
+pub(crate) struct View {
     portal: Entity,
-    viewer: Entity,
+    pub viewer: Entity,
     layer: usize,
     surface: Entity,
     image: Handle<Image>,
+    pub exit: Exit,
+}
+
+/// How a view carries its viewer's eye through the Portal pair, and its near plane, in world
+/// space with its normal pointing away from the camera.
+#[derive(Clone, Copy)]
+pub(crate) struct Exit {
+    through: Affine3A,
+    point: Vec3,
+    normal: Vec3,
+}
+
+/// Where a view's camera is for an eye at `eye`, and its projection from the eye's.
+pub(crate) fn carry(exit: &Exit, eye: Affine3A, eye_projection: Mat4) -> (Affine3A, Mat4) {
+    let camera = exit.through * eye;
+    let view_from_world = camera.inverse();
+    let normal = view_from_world.transform_vector3(exit.normal);
+    let point = view_from_world.transform_point3(exit.point);
+    let plane = normal.extend(-normal.dot(point));
+    (camera, oblique(eye_projection, plane))
 }
 
 /// Shows a view's image where it lies on the viewer's screen.
@@ -164,6 +184,7 @@ struct Wanted {
     layer: usize,
     entrance: Transform,
     half_size: Vec3,
+    exit: Exit,
     camera: Transform,
     projection: Oblique,
     size: UVec2,
@@ -182,7 +203,7 @@ fn update_views(
     // The helper reads every Transform, and only the views' cameras are moved.
     mut transforms: ParamSet<(
         TransformHelper,
-        Query<(Entity, &View, &mut Transform, &mut Projection, &mut Camera)>,
+        Query<(Entity, &mut View, &mut Transform, &mut Projection, &mut Camera)>,
     )>,
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -220,7 +241,6 @@ fn update_views(
             let Ok(eye) = transforms.p0().compute_global_transform(viewer) else {
                 continue;
             };
-            let carried = Transform::from_matrix((through * eye.affine()).into());
             // The destination's side of its Portal is the one away from the eye's side of this.
             let side = entrance
                 .compute_affine()
@@ -229,12 +249,15 @@ fn update_views(
                 .z
                 .signum();
             let normal = exit.rotation * Vec3::Z * -side;
-            // Past the far face of the destination Portal, so its own box doesn't cover the view.
-            let point = exit.translation + normal * (portal.half_size.z + 0.01);
-            let view_from_world = carried.compute_affine().inverse();
-            let normal = view_from_world.transform_vector3(normal);
-            let point = view_from_world.transform_point3(point);
+            let carrying = Exit {
+                through,
+                // Past the far face of the destination Portal, so its own box doesn't cover the
+                // view.
+                point: exit.translation + normal * (portal.half_size.z + 0.01),
+                normal,
+            };
             let viewer_projection = projection.get_clip_from_view();
+            let (camera, clip_from_view) = carry(&carrying, eye.affine(), viewer_projection);
             wanted.push(Wanted {
                 portal: entity,
                 viewer,
@@ -243,10 +266,11 @@ fn update_views(
                 layer: destination.layer,
                 entrance: *entrance,
                 half_size: portal.half_size,
-                camera: carried,
+                exit: carrying,
+                camera: Transform::from_matrix(camera.into()),
                 projection: Oblique {
                     viewer: viewer_projection,
-                    clip_from_view: oblique(viewer_projection, normal.extend(-normal.dot(point))),
+                    clip_from_view,
                     far: projection.far(),
                 },
                 size: (size.as_vec2() * VIEW_SCALE).as_uvec2().max(UVec2::ONE),
@@ -272,7 +296,7 @@ fn update_views(
             }
         }
     }
-    for (entity, view, mut transform, mut projection, mut camera) in &mut transforms.p1() {
+    for (entity, mut view, mut transform, mut projection, mut camera) in &mut transforms.p1() {
         let Some(index) = wanted
             .iter()
             .position(|w| (w.portal, w.viewer, w.layer) == (view.portal, view.viewer, view.layer))
@@ -282,6 +306,7 @@ fn update_views(
             continue;
         };
         let w = wanted.swap_remove(index);
+        view.exit = w.exit;
         *transform = w.camera;
         if let Projection::Custom(custom) = &mut *projection
             && let Some(oblique) = custom.get_mut::<Oblique>()
@@ -325,6 +350,7 @@ fn update_views(
                 layer: w.layer,
                 surface,
                 image: image.clone(),
+                exit: w.exit,
             },
             sky::camera(),
             Camera {

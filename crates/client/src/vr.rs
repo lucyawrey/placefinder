@@ -2,17 +2,21 @@ use bevy::camera::Hdr;
 use bevy::pbr::ScreenSpaceTransmission;
 use bevy::picking::pointer::PointerInput;
 use bevy::prelude::*;
-use bevy::render::view::ColorGrading;
+use bevy::render::sync_world::RenderEntity;
+use bevy::render::view::{ColorGrading, ExtractedView};
+use bevy::render::{Extract, ExtractSchedule, Render, RenderApp};
 use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBinding};
 use bevy_mod_openxr::action_set_attaching::OxrAttachActionSet;
 use bevy_mod_openxr::action_set_syncing::{OxrActionSetSyncSet, OxrSyncActionSet};
 use bevy_mod_openxr::openxr_session_running;
+use bevy_mod_openxr::render::update_views_render_world;
 use bevy_mod_openxr::resources::OxrInstance;
 use bevy_mod_openxr::session::OxrSession;
 use bevy_mod_openxr::spaces::OxrSpaceLocationFlags;
 use bevy_mod_xr::camera::XrCamera;
 use bevy_mod_xr::session::{
-    XrPreDestroySession, XrSessionCreated, XrState, XrTracker, XrTrackingRoot, session_available,
+    XrPreDestroySession, XrRenderSystems, XrSessionCreated, XrState, XrTracker, XrTrackingRoot,
+    session_available,
 };
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -24,7 +28,7 @@ use crate::player::{Arriving, Collision, EYE, Eye, Movement, Player, Showing, Wa
 use crate::portals::Pose;
 use crate::settings::PanelSizes;
 use crate::sky::{self, Gradient};
-use crate::views::{DESKTOP_VIEWER, Viewer};
+use crate::views::{self, DESKTOP_VIEWER, Exit, View, Viewer};
 use place::Sky;
 
 /// Plays in a headset through OpenXR: the headset's floor follows the player's feet and yaw.
@@ -78,6 +82,54 @@ impl Plugin for VrPlugin {
             )
             .add_systems(Update, fade.after(Showing).run_if(openxr_session_running))
             .add_observer(camera_added);
+        app.sub_app_mut(RenderApp)
+            .add_systems(ExtractSchedule, extract_eye_views)
+            .add_systems(
+                Render,
+                follow_eyes
+                    .in_set(XrRenderSystems::PreRender)
+                    .after(update_views_render_world),
+            );
+    }
+}
+
+/// In the render world, a Portal view's camera made for a headset eye.
+#[derive(Component)]
+struct EyeView {
+    eye: Entity,
+    exit: Exit,
+}
+
+fn extract_eye_views(
+    views: Extract<Query<(RenderEntity, &View)>>,
+    eyes: Extract<Query<RenderEntity, With<XrCamera>>>,
+    mut commands: Commands,
+) {
+    for (entity, view) in &views {
+        if let Ok(eye) = eyes.get(view.viewer) {
+            commands.entity(entity).insert(EyeView {
+                eye,
+                exit: view.exit,
+            });
+        }
+    }
+}
+
+/// OpenXR moves the eyes once more just before rendering, so each eye's views move with it, or
+/// they'd swim against the Portals they show through.
+fn follow_eyes(
+    mut views: Query<(&EyeView, &mut ExtractedView)>,
+    eyes: Query<&ExtractedView, Without<EyeView>>,
+) {
+    for (view, mut extracted) in &mut views {
+        let Ok(eye) = eyes.get(view.eye) else {
+            continue;
+        };
+        let (camera, clip_from_view) =
+            views::carry(&view.exit, eye.world_from_view.affine(), eye.clip_from_view);
+        extracted.world_from_view = camera.into();
+        extracted.clip_from_view = clip_from_view;
+        extracted.clip_from_world = None;
     }
 }
 
