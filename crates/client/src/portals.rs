@@ -579,6 +579,35 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_eye_in_front_of_a_portal_is_carried_behind_its_turned_link() {
+        let half_size = Vec3::new(0.75, 1.0, 0.2);
+        let from = exit(&linked([0.0, 1.0, 0.0], 0.0), Some("gate"), half_size);
+        let to = exit(&linked([10.0, 1.0, 0.0], 90.0), Some("gate"), half_size);
+        let carried = through(&from, &to);
+        // 2 m in front of the first, so 2 m along the second's +Z, which is world +X.
+        assert!(close(
+            carried.transform_point3(Vec3::new(0.0, 1.6, 2.0)),
+            Vec3::new(12.0, 1.6, 0.0)
+        ));
+        assert!(close(carried.transform_vector3(Vec3::NEG_Z), Vec3::NEG_X));
+    }
+
+    #[test]
+    fn a_portal_without_a_named_link_leads_out_of_the_spawn_at_its_own_height() {
+        let mut place = linked([0.0; 3], 0.0);
+        place.spawn = Some(manifest::Spawn {
+            center: [1.0, 0.0, 2.0],
+            yaw: 180.0,
+        });
+        let half_size = Vec3::new(0.75, 1.0, 0.2);
+        for name in [Some("other"), None] {
+            let out = exit(&place, name, half_size);
+            assert!(close(out.translation, Vec3::new(1.0, 1.0, 2.0)));
+            assert!(close(out.forward().into(), Vec3::Z));
+        }
+    }
+
     /// Each sign that takes a name, and the text it draws, once the arrival's signs exist.
     fn signs_on_arrival(app: &mut App, target: &str) -> Vec<(String, Option<String>)> {
         travel(app, target);

@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use base64::Engine;
+use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::ecs::system::SystemParam;
 use bevy::log::BoxedLayer;
@@ -325,6 +326,7 @@ impl View<'_, '_> {
                         scale_factor: window.scale_factor(),
                     }),
                     eye.compute_transform(),
+                    scene.layers.single().cloned().unwrap_or_default(),
                     Offscreen(self.time.elapsed()),
                     IsDefaultUiCamera,
                 ))
@@ -359,6 +361,7 @@ struct Scene<'w, 's> {
     nodes: Query<'w, 's, (&'static Name, &'static GlobalTransform)>,
     player: Query<'w, 's, &'static GlobalTransform, With<Player>>,
     camera: Query<'w, 's, &'static GlobalTransform, With<Eye>>,
+    layers: Query<'w, 's, &'static RenderLayers, With<Eye>>,
 }
 
 impl Scene<'_, '_> {

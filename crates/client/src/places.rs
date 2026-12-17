@@ -715,4 +715,105 @@ pub(crate) mod tests {
             assert_eq!(current(&app), example(""));
         }
     }
+
+    /// An app that walks the player among Portals.
+    fn walking_app() -> App {
+        app_with(|app| {
+            app.add_plugins((crate::player::PlayerPlugin, crate::portals::PortalsPlugin));
+        })
+    }
+
+    /// Puts the player's feet at `feet`, at rest.
+    fn stand(app: &mut App, feet: Vec3) {
+        let mut query = app.world_mut().query::<(&mut Transform, &mut Player)>();
+        let (mut transform, mut player) = query.single_mut(app.world_mut()).unwrap();
+        let pose = crate::portals::Pose {
+            feet,
+            yaw: 0.0,
+            velocity: Vec3::ZERO,
+        };
+        player.arrive(&mut transform, &pose, feet);
+    }
+
+    /// The root of the loaded Place at `name`, beside the current one or not.
+    fn loaded(app: &mut App, name: &str) -> Option<Entity> {
+        let address = Address::parse(&example(name)).unwrap();
+        let mut query = app.world_mut().query::<(Entity, &Place)>();
+        query
+            .iter(app.world())
+            .find(|(_, p)| p.address == address)
+            .map(|(e, _)| e)
+    }
+
+    /// Runs the app until `done`, standing the player at `feet` each frame.
+    fn run_until(app: &mut App, feet: Vec3, mut done: impl FnMut(&mut App) -> bool) {
+        let start = Instant::now();
+        while !done(app) {
+            assert!(start.elapsed() < Duration::from_secs(20), "timed out");
+            stand(app, feet);
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+        }
+    }
+
+    // Home's Portal to the Meadow is at (0, 1, -6), and its spawn 10 m from it.
+    const NEAR_THE_MEADOW: Vec3 = Vec3::new(0.0, 0.0, -3.0);
+    const FAR_AWAY: Vec3 = Vec3::new(0.0, 0.0, 30.0);
+    const IN_THE_MEADOW_PORTAL: Vec3 = Vec3::new(0.0, 0.0, -6.0);
+
+    #[test]
+    fn walking_toward_a_portal_loads_its_destination_and_walking_away_drops_it() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        for _ in 0..10 {
+            app.update();
+        }
+        assert_eq!(loaded(&mut app, "meadow"), None);
+        run_until(&mut app, NEAR_THE_MEADOW, |app| {
+            loaded(app, "meadow").is_some()
+        });
+        run_until(&mut app, FAR_AWAY, |app| loaded(app, "meadow").is_none());
+        assert!(loaded(&mut app, "").is_some());
+    }
+
+    #[test]
+    fn crossing_an_open_portal_arrives_the_same_frame_without_loading_again() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        run_until(&mut app, NEAR_THE_MEADOW, |app| {
+            loaded(app, "meadow").is_some()
+        });
+        let meadow = loaded(&mut app, "meadow");
+        stand(&mut app, IN_THE_MEADOW_PORTAL);
+        app.update();
+        let status = app.world().resource::<Status>();
+        assert_eq!(status.loading, None);
+        assert_eq!(current(&app), format!("{}#home", example("meadow")));
+        assert_eq!(
+            Some(
+                app.world()
+                    .resource::<Status>()
+                    .current
+                    .as_ref()
+                    .unwrap()
+                    .root
+            ),
+            meadow
+        );
+    }
+
+    #[test]
+    fn a_closed_portal_still_travels() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        run_until(&mut app, FAR_AWAY, |_| true);
+        app.update();
+        stand(&mut app, IN_THE_MEADOW_PORTAL);
+        app.update();
+        assert!(app.world().resource::<Status>().loading.is_some());
+        run_until(&mut app, IN_THE_MEADOW_PORTAL, |app| {
+            app.world().resource::<Status>().loading.is_none()
+        });
+        assert_eq!(current(&app), format!("{}#home", example("meadow")));
+    }
 }
