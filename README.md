@@ -26,13 +26,13 @@ cargo build
 Started without a command, the client opens the home Place, by default the example Places hosted at `place://lucyawrey.github.io/placefinder`. To use another home, set `home = "<address>"` in `settings.con` in the config folder: `~/.config/placefinder/` on Linux, `~/Library/Application Support/Placefinder/` on macOS, `%APPDATA%\Placefinder\` on Windows.
 
 ```
-cargo run -p client
+cargo run --release -p client
 ```
 
 Open a Place from a folder directly:
 
 ```
-cargo run -p client -- open places
+cargo run --release -p client -- open places
 ```
 
 A Place's folder holds its manifest as `place.con`, or as `place.json` instead.
