@@ -14,6 +14,7 @@ mod panels;
 mod places;
 mod player;
 mod portals;
+mod ready;
 mod settings;
 mod sky;
 mod source;
@@ -91,6 +92,7 @@ fn main() {
         places::PlacesPlugin,
         player::PlayerPlugin,
         portals::PortalsPlugin,
+        ready::ReadyPlugin,
         views::ViewsPlugin,
         labels::LabelsPlugin,
         sky::SkyPlugin,

@@ -8,7 +8,7 @@ use bevy::world_serialization::WorldAssetRoot;
 use place::{Address, Base, Manifest};
 use ui::{FollowLink, Tree, UiRoot};
 
-use crate::player::Player;
+use crate::player::{Arriving, Player};
 use crate::portals::{Crossing, Portal};
 use crate::source::{Bases, SOURCE};
 
@@ -32,15 +32,17 @@ impl Plugin for PlacesPlugin {
             )
             .add_systems(
                 Update,
-                (
-                    follow_links,
-                    start_travel,
-                    fetch_manifest,
-                    finish_travel,
-                    prefetch,
-                )
+                (follow_links, start_travel, fetch_manifest, finish_travel)
                     .chain()
                     .in_set(Traveling),
+            )
+            // It goes by where the player is, which an arrival changes.
+            .add_systems(
+                Update,
+                prefetch
+                    .in_set(Prefetching)
+                    .after(Traveling)
+                    .after(Arriving),
             );
     }
 }
@@ -55,6 +57,10 @@ const UNLOAD_DISTANCE: f32 = 12.0;
 /// The systems that act on `Travel`.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Traveling;
+
+/// Where Places beside the current one start loading and are dropped.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Prefetching;
 
 /// A request to go to an address. Typed addresses stand alone; a Portal's target is relative
 /// to the current Place.
@@ -865,6 +871,25 @@ pub(crate) mod tests {
         run_until(&mut app, Vec3::ZERO, |app| {
             looks(app) == [closed.clone(), failed.clone()]
         });
+    }
+
+    #[test]
+    fn the_place_just_left_stays_loaded() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        let home = loaded(&mut app, "");
+        // Home's Portal to Clearcoat faces +X, more than the unload distance from Clearcoat's own.
+        let [before, past] = [-7.9, -8.1].map(|x| Vec3::new(x, 0.0, -1.0));
+        run_until(&mut app, before, |app| {
+            loaded(app, "materials/clearcoat").is_some()
+        });
+        for feet in [before, past] {
+            stand(&mut app, feet);
+            app.update();
+        }
+        assert!(current(&app).ends_with("clearcoat#home"));
+        app.update();
+        assert_eq!(loaded(&mut app, ""), home);
     }
 
     #[test]

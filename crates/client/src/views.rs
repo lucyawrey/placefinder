@@ -13,6 +13,7 @@ use crate::cuts::{Cut, Cuts, CutsPlugin, Rect3d};
 use crate::places::{PREFETCH_DISTANCE, Place, Status};
 use crate::player::{Player, Showing};
 use crate::portals::{self, Portal, PortalPanel};
+use crate::ready::Ready;
 use crate::sky::{self, Gradient};
 
 /// Shows, through each open Portal near the player, its destination as seen from where the player
@@ -152,11 +153,11 @@ struct Wanted {
 }
 
 /// Spawns, moves and removes the views of the current Place's open Portals: those within the
-/// prefetch distance whose destination is loaded. Each viewer gets its own view of each it can
+/// prefetch distance whose destination is ready. Each viewer gets its own view of each it can
 /// see.
 fn update_views(
     status: Res<Status>,
-    places: Query<(Entity, &Place)>,
+    places: Query<(Entity, &Place), With<Ready>>,
     portals: Query<(Entity, &Portal, &Transform, &ChildOf, &Children), Without<View>>,
     mut panels: Query<&mut Visibility, With<PortalPanel>>,
     player: Single<&Transform, (With<Player>, Without<View>)>,

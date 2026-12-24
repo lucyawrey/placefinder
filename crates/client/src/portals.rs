@@ -7,7 +7,7 @@ use place::{Address, Manifest, manifest};
 
 use crate::labels::{WorldText, sign_height};
 use crate::places::{
-    Arrived, PREFETCH_DISTANCE, Skip, Skipped, Spawned, Status, Travel, Traveling,
+    Arrived, PREFETCH_DISTANCE, Prefetching, Skip, Skipped, Spawned, Status, Travel, Traveling,
 };
 use crate::player::{Eye, Movement, Placing, Player};
 
@@ -26,7 +26,8 @@ impl Plugin for PortalsPlugin {
                 Update,
                 (
                     enter.after(Placing).before(spawn_portals).before(Traveling),
-                    (spawn_portals, forget_eye, look, pulse).after(Traveling),
+                    (spawn_portals, forget_eye, pulse).after(Traveling),
+                    look.after(Prefetching),
                     fetch_names,
                 ),
             );
