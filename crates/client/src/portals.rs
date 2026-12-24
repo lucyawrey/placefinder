@@ -6,10 +6,13 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use place::{Address, Manifest, manifest};
 
 use crate::labels::{WorldText, sign_height};
+use crate::loading::Loading;
 use crate::places::{
-    Arrived, PREFETCH_DISTANCE, Prefetching, Skip, Skipped, Spawned, Status, Travel, Traveling,
+    Arrived, Failed, PREFETCH_DISTANCE, Place, Prefetching, Spawned, Status, Travel, Traveling,
+    UiOnly,
 };
 use crate::player::{Eye, Movement, Placing, Player};
+use crate::ready::Ready;
 
 /// Shows each Portal in the manifest as a glowing panel and travels when the player walks through.
 pub struct PortalsPlugin;
@@ -26,9 +29,11 @@ impl Plugin for PortalsPlugin {
                 Update,
                 (
                     enter.after(Placing).before(spawn_portals).before(Traveling),
-                    (spawn_portals, forget_eye, pulse).after(Traveling),
+                    (spawn_portals, forget_eye, glow)
+                        .after(Traveling)
+                        .before(Prefetching),
                     look.after(Prefetching),
-                    fetch_names,
+                    fetch_names.before(Prefetching),
                 ),
             );
     }
@@ -39,6 +44,8 @@ pub struct Portal {
     /// Relative to the Place the Portal is in.
     pub target: String,
     pub half_size: Vec2,
+    pub see_through: bool,
+    cross_early: bool,
 }
 
 /// A Portal's glowing panel, which walking collision skips.
@@ -48,11 +55,13 @@ pub struct PortalPanel;
 /// What a closed Portal's panel is made of.
 #[derive(Resource)]
 pub struct Looks {
-    /// Too far away to load, or never opens into a view.
+    /// Too far away to load.
     pub closed: Handle<StandardMaterial>,
     /// Its destination is loading, or next to.
     pub loading: Handle<StandardMaterial>,
     pub failed: Handle<StandardMaterial>,
+    /// Never opens into a view.
+    pub solid: Handle<StandardMaterial>,
 }
 
 const GLOW: LinearRgba = LinearRgba::rgb(0.5, 1.2, 2.5);
@@ -217,7 +226,7 @@ impl PlaceNames {
 #[derive(Component)]
 struct NameFetch {
     address: Address,
-    task: Option<Task<Option<String>>>,
+    task: Option<Task<Option<Manifest>>>,
 }
 
 const LABEL_HEIGHT: f32 = 0.25;
@@ -268,36 +277,45 @@ fn make_looks(mut materials: ResMut<Assets<StandardMaterial>>, mut commands: Com
         emissive: LinearRgba::BLACK,
         ..glowing.clone()
     };
+    let solid = StandardMaterial {
+        alpha_mode: AlphaMode::Opaque,
+        ..glowing.clone()
+    };
     commands.insert_resource(Looks {
         closed: materials.add(glowing.clone()),
         loading: materials.add(glowing),
         failed: materials.add(failed),
+        solid: materials.add(solid),
     });
 }
 
-/// Shows on each closed Portal whether its destination is loading.
+/// Shows on each closed Portal whether its destination is loading, and whether it ever opens.
 fn look(
     status: Res<Status>,
-    skipped: Res<Skipped>,
+    failed: Res<Failed>,
+    ui_only: Res<UiOnly>,
     looks: Res<Looks>,
     player: Single<&Transform, With<Player>>,
     portals: Query<(&Portal, &Transform, &ChildOf)>,
     mut panels: Query<(&ChildOf, &mut MeshMaterial3d<StandardMaterial>), With<PortalPanel>>,
 ) {
     for (panel, mut material) in &mut panels {
-        let destination = portals.get(panel.parent()).ok().and_then(|(p, at, place)| {
-            let current = status
-                .current
-                .as_ref()
-                .filter(|c| c.root == place.parent())?;
-            let near = at.translation.distance(player.translation) <= PREFETCH_DISTANCE;
-            let address = current.address.resolve(&p.target).ok().filter(|_| near)?;
-            Some(address.without_fragment())
-        });
-        let look = match destination.map(|address| skipped.why(&address)) {
-            Some(None) => &looks.loading,
-            Some(Some(Skip::Failed)) => &looks.failed,
-            Some(Some(Skip::UiOnly)) | None => &looks.closed,
+        let Ok((portal, at, place)) = portals.get(panel.parent()) else {
+            continue;
+        };
+        let address = status
+            .current
+            .as_ref()
+            .filter(|c| c.root == place.parent())
+            .and_then(|c| c.address.resolve(&portal.target).ok())
+            .map(|a| a.without_fragment());
+        let near = at.translation.distance(player.translation) <= PREFETCH_DISTANCE;
+        let look = match address {
+            _ if !portal.see_through => &looks.solid,
+            Some(a) if ui_only.0.contains(&a) => &looks.solid,
+            Some(a) if failed.0.contains(&a) => &looks.failed,
+            Some(_) if near => &looks.loading,
+            _ => &looks.closed,
         };
         if material.0 != *look {
             material.0 = look.clone();
@@ -305,9 +323,14 @@ fn look(
     }
 }
 
-fn pulse(time: Res<Time>, looks: Res<Looks>, mut materials: ResMut<Assets<StandardMaterial>>) {
+/// From 0 to 1, how bright something loading is at `seconds`.
+pub fn pulse(seconds: f32) -> f32 {
+    0.5 + 0.5 * (seconds * TAU / PULSE).sin()
+}
+
+fn glow(time: Res<Time>, looks: Res<Looks>, mut materials: ResMut<Assets<StandardMaterial>>) {
     if let Some(mut loading) = materials.get_mut(&looks.loading) {
-        loading.emissive = GLOW * (0.8 + 0.6 * (time.elapsed_secs() * TAU / PULSE).sin());
+        loading.emissive = GLOW * (0.2 + 1.2 * pulse(time.elapsed_secs()));
     }
 }
 
@@ -328,6 +351,8 @@ fn spawn_portals(
                     Portal {
                         target: portal.target.clone(),
                         half_size: size / 2.0,
+                        see_through: portal.see_through,
+                        cross_early: portal.cross_early.unwrap_or(spawned.manifest.cross_early),
                     },
                     frame(portal),
                     Visibility::default(),
@@ -379,6 +404,7 @@ fn fetch_names(
     mut fetches: Query<(Entity, &mut NameFetch)>,
     mut signs: Query<(Entity, &TakesName, Option<&mut WorldText>)>,
     mut names: ResMut<PlaceNames>,
+    mut ui_only: ResMut<UiOnly>,
 ) {
     let mut running = fetches.iter().filter(|(_, f)| f.task.is_some()).count();
     for (entity, mut fetch) in &mut fetches {
@@ -386,22 +412,22 @@ fn fetch_names(
             if running < MAX_NAME_FETCHES {
                 let address = fetch.address.clone();
                 fetch.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-                    place::load(&address)
-                        .ok()
-                        .map(|(_, manifest)| manifest.name)
+                    place::load(&address).ok().map(|(_, manifest)| manifest)
                 }));
                 running += 1;
             }
             continue;
         };
-        let Some(name) = block_on(poll_once(task)) else {
+        let Some(manifest) = block_on(poll_once(task)) else {
             continue;
         };
         commands.entity(entity).despawn();
         running -= 1;
-        if let Some(name) = &name {
-            names.insert(fetch.address.clone(), name.clone());
+        if let Some(manifest) = &manifest {
+            names.insert(fetch.address.clone(), manifest.name.clone());
+            ui_only.note(&fetch.address, manifest.ui.is_some());
         }
+        let name = manifest.map(|m| m.name);
         for (sign, takes_name, text) in &mut signs {
             if takes_name.address != fetch.address {
                 continue;
@@ -422,7 +448,31 @@ fn fetch_names(
     }
 }
 
+/// Whether walking into `portal` crosses: once its destination is ready, or if waiting wouldn't
+/// open it.
+fn lets_through(
+    portal: &Portal,
+    current: &Address,
+    ready: &Query<&Place, With<Ready>>,
+    failed: &Failed,
+    ui_only: &UiOnly,
+) -> bool {
+    let Ok(address) = current.resolve(&portal.target) else {
+        return true;
+    };
+    let address = address.without_fragment();
+    portal.cross_early
+        || !portal.see_through
+        || failed.0.contains(&address)
+        || ui_only.0.contains(&address)
+        || ready.iter().any(|p| p.address == address)
+}
+
 fn enter(
+    loading: Res<Loading>,
+    failed: Res<Failed>,
+    ui_only: Res<UiOnly>,
+    ready: Query<&Place, With<Ready>>,
     portals: Query<(&Portal, &GlobalTransform, &ChildOf)>,
     status: Res<Status>,
     player: Single<(&Transform, &Player)>,
@@ -433,7 +483,8 @@ fn enter(
 ) {
     let (transform, player) = *player;
     let eye = transform.transform_point(eye.translation);
-    let (Some(last), Some(current)) = (last.0.replace(eye), &status.current) else {
+    let (Some(last), Some(current), false) = (last.0.replace(eye), &status.current, loading.0)
+    else {
         return;
     };
     for (portal, global, parent) in &portals {
@@ -447,6 +498,7 @@ fn enter(
                 feet,
                 movement.0.height,
             )
+            && lets_through(portal, &current.address, &ready, &failed, &ui_only)
         {
             travel.write(Travel {
                 target: portal.target.clone(),
@@ -473,6 +525,8 @@ mod tests {
             yaw: 0.0,
             label: label.map(Into::into),
             show_label,
+            see_through: true,
+            cross_early: None,
         }
     }
 
@@ -519,6 +573,7 @@ mod tests {
             portals: vec![gate],
             labels: vec![],
             capture_mouse: false,
+            cross_early: false,
             sky: place::Sky::None,
         }
     }

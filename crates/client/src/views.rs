@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use bevy::transform::helper::TransformHelper;
 
 use crate::cuts::{Cut, Cuts, CutsPlugin, Rect3d};
+use crate::loading::Loading;
 use crate::places::{PREFETCH_DISTANCE, Place, Status};
 use crate::player::{Player, Showing};
 use crate::portals::{self, Portal, PortalPanel};
@@ -118,9 +119,11 @@ fn oblique(mut clip_from_view: Mat4, plane: Vec4) -> Mat4 {
     clip_from_view
 }
 
-/// The player's cameras see the current Place and what's outside every Place.
+/// The player's cameras see the current Place, unless the loading screen is up, and what's outside
+/// every Place.
 fn see_current_place(
     status: Res<Status>,
+    loading: Res<Loading>,
     places: Query<&Place>,
     viewers: Query<(Entity, Option<&RenderLayers>), With<Viewer>>,
     mut commands: Commands,
@@ -128,6 +131,7 @@ fn see_current_place(
     let place = status
         .current
         .as_ref()
+        .filter(|_| !loading.0)
         .and_then(|c| places.get(c.root).ok());
     for (entity, layers) in &viewers {
         let mut wanted = RenderLayers::layer(0);
@@ -157,6 +161,7 @@ struct Wanted {
 /// see.
 fn update_views(
     status: Res<Status>,
+    loading: Res<Loading>,
     places: Query<(Entity, &Place), With<Ready>>,
     portals: Query<(Entity, &Portal, &Transform, &ChildOf, &Children), Without<View>>,
     mut panels: Query<&mut Visibility, With<PortalPanel>>,
@@ -192,7 +197,7 @@ fn update_views(
         let destination = status
             .current
             .as_ref()
-            .filter(|c| c.root == parent.parent())
+            .filter(|c| c.root == parent.parent() && portal.see_through && !loading.0)
             .filter(|_| entrance.translation.distance(player.translation) <= PREFETCH_DISTANCE)
             .and_then(|c| c.address.resolve(&portal.target).ok())
             .and_then(|address| {
@@ -286,7 +291,11 @@ fn update_views(
                 ClearColorConfig::None
             }
         };
-        camera.clear_color = clear(wanted.is_empty());
+        camera.clear_color = if loading.0 {
+            ClearColorConfig::Custom(Color::BLACK)
+        } else {
+            clear(wanted.is_empty())
+        };
         camera.msaa_writeback = MsaaWriteback::Off;
         let first_order = camera.order - wanted.len() as isize;
 

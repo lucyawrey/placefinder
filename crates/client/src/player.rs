@@ -10,9 +10,10 @@ use bevy_mod_xr::session::session_running;
 use motor::{Input, Settings, State};
 
 use crate::labels::TextQuad;
+use crate::loading::{Loading, loading};
 use crate::places::{Arrived, Place, Status, Traveling};
 use crate::portals::{self, PortalPanel, Pose};
-use crate::sky::{self, Gradient};
+use crate::sky;
 use crate::views::Viewer;
 
 /// A first-person player that walks on and bumps into the current Place's meshes.
@@ -30,7 +31,7 @@ impl Plugin for PlayerPlugin {
                 (
                     place_on_arrival.in_set(Arriving),
                     (build_world, finish_world).chain(),
-                    (look, read_input).run_if(not(session_running)),
+                    (look.run_if(not(loading)), read_input).run_if(not(session_running)),
                     show.in_set(Showing),
                 )
                     .chain()
@@ -170,10 +171,7 @@ fn place_on_arrival(
     mut player: Single<(&mut Transform, &mut Player)>,
     mut collision: ResMut<Collision>,
     solids: Query<&Solids>,
-    eye: Single<Entity, With<Eye>>,
-    gradient: Res<Gradient>,
     movement: Res<Movement>,
-    mut commands: Commands,
 ) {
     let Some(arrived) = arrived.read().last() else {
         return;
@@ -182,7 +180,6 @@ fn place_on_arrival(
     let Some(spawn) = &arrived.manifest.spawn else {
         return;
     };
-    sky::show(&mut commands.entity(*eye), arrived.manifest.sky, &gradient);
     let spawn_feet = Vec3::from_array(spawn.center.map(|v| v as f32));
     let fragment = status.current.as_ref().and_then(|c| c.address.fragment());
     let pose = portals::arrival(
@@ -344,13 +341,14 @@ fn look(
 /// Reads input each frame for the next tick: the direction from the keys and facing now, and a
 /// jump press kept until a tick uses it.
 fn read_input(
+    loading: Res<Loading>,
     keys: Res<ButtonInput<KeyCode>>,
     cursor: Single<&CursorOptions>,
     mut player: Single<(&Transform, &mut Player)>,
 ) {
     let (transform, player) = &mut *player;
     let mut wish = Vec3::ZERO;
-    if cursor.grab_mode != CursorGrabMode::None {
+    if cursor.grab_mode != CursorGrabMode::None && !loading.0 {
         for (key, dir) in [
             (KeyCode::KeyW, -Vec3::Z),
             (KeyCode::KeyS, Vec3::Z),

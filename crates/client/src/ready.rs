@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use bevy::camera::RenderTarget;
 use bevy::camera::visibility::{NoCpuCulling, RenderLayers};
@@ -9,7 +10,7 @@ use bevy::render::render_resource::{PipelineCache, TextureFormat};
 use bevy::render::{Render, RenderApp, RenderSystems};
 use place::Sky;
 
-use crate::places::{Place, Status, Traveling};
+use crate::places::{Place, Prefetching, Status, Traveling};
 use crate::sky::{self, Gradient};
 use crate::views::Viewer;
 
@@ -20,8 +21,13 @@ pub struct ReadyPlugin;
 impl Plugin for ReadyPlugin {
     fn build(&self, app: &mut App) {
         let compiling = Compiling::default();
-        app.insert_resource(compiling.clone())
-            .add_systems(Update, (rehearse, finish).chain().after(Traveling));
+        app.insert_resource(compiling.clone()).add_systems(
+            Update,
+            (rehearse, finish)
+                .chain()
+                .after(Traveling)
+                .before(Prefetching),
+        );
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
                 .insert_resource(compiling)
@@ -38,6 +44,7 @@ pub struct Ready;
 #[derive(Component)]
 struct Rehearsal {
     camera: Entity,
+    started: Duration,
     /// Frames in a row with nothing compiling.
     quiet: u32,
 }
@@ -48,16 +55,19 @@ struct Compiling(Arc<AtomicUsize>);
 
 /// A new camera's shaders are asked for a few frames after it's spawned.
 const QUIET: u32 = 5;
+/// How long a Place gets before it's shown with whatever can be drawn.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 fn count(cache: Res<PipelineCache>, compiling: Res<Compiling>) {
     let waiting = cache.waiting_pipelines().count();
     compiling.0.store(waiting, Ordering::Relaxed);
 }
 
-/// Starts on one Place at a time, the current one first, so its shaders don't wait for others'.
+/// Works on one Place at a time, the current one at once, so its shaders don't wait for others'.
 fn rehearse(
     status: Res<Status>,
-    rehearsing: Query<(), With<Rehearsal>>,
+    time: Res<Time<Real>>,
+    rehearsing: Query<(Entity, &Rehearsal)>,
     places: Query<(Entity, &Place), Without<Ready>>,
     viewers: Query<&Msaa, With<Viewer>>,
     gradient: Res<Gradient>,
@@ -66,11 +76,16 @@ fn rehearse(
 ) {
     let current = status.current.as_ref().map(|c| c.root);
     let next = places.iter().min_by_key(|(root, _)| Some(*root) != current);
-    let (true, Some((root, place)), Some(msaa)) =
-        (rehearsing.is_empty(), next, viewers.iter().next())
-    else {
+    let (Some((root, place)), Some(msaa)) = (next, viewers.iter().next()) else {
         return;
     };
+    if let Some((busy, rehearsal)) = rehearsing.iter().next() {
+        if busy == root || Some(root) != current {
+            return;
+        }
+        commands.entity(rehearsal.camera).despawn();
+        commands.entity(busy).remove::<Rehearsal>();
+    }
     let format = TextureFormat::Rgba8UnormSrgb;
     let image = images.add(Image::new_target_texture(64, 64, format, None));
     let mut camera = commands.spawn((
@@ -85,10 +100,15 @@ fn rehearse(
     ));
     sky::show(&mut camera, place.manifest.sky, &gradient);
     let camera = camera.id();
-    commands.entity(root).insert(Rehearsal { camera, quiet: 0 });
+    commands.entity(root).insert(Rehearsal {
+        camera,
+        started: time.elapsed(),
+        quiet: 0,
+    });
 }
 
 fn finish(
+    time: Res<Time<Real>>,
     mut places: Query<(Entity, &Place, &mut Rehearsal)>,
     lit: Query<(), With<EnvironmentMapLight>>,
     compiling: Res<Compiling>,
@@ -99,10 +119,10 @@ fn finish(
         let lit = place.manifest.sky == Sky::None || lit.contains(rehearsal.camera);
         if !lit || compiling.0.load(Ordering::Relaxed) > 0 {
             rehearsal.quiet = 0;
-            continue;
+        } else {
+            rehearsal.quiet += 1;
         }
-        rehearsal.quiet += 1;
-        if rehearsal.quiet > QUIET {
+        if rehearsal.quiet > QUIET || time.elapsed() - rehearsal.started > PATIENCE {
             commands.entity(rehearsal.camera).despawn();
             commands.entity(root).remove::<Rehearsal>().insert(Ready);
         }

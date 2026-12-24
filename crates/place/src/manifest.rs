@@ -27,6 +27,8 @@ pub struct Manifest {
     pub labels: Vec<Label>,
     /// Whether clicking the scene captures the mouse, for looking around and walking.
     pub capture_mouse: bool,
+    /// Whether players can walk into this Place's Portals before their destinations are ready.
+    pub cross_early: bool,
     pub sky: Sky,
 }
 
@@ -63,6 +65,10 @@ pub struct Portal {
     /// Replaces the target Place's name on the Portal's sign.
     pub label: Option<String>,
     pub show_label: bool,
+    /// Whether the destination loads ahead and shows through the Portal.
+    pub see_through: bool,
+    /// Replaces the Place's own `cross_early`.
+    pub cross_early: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

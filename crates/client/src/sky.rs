@@ -13,6 +13,10 @@ use bevy::render::render_resource::{
 };
 use place::Sky;
 
+use crate::loading::Loading;
+use crate::places::Status;
+use crate::views::Viewer;
+
 /// The skies a Place's manifest can pick.
 pub struct SkyPlugin;
 
@@ -22,7 +26,13 @@ impl Plugin for SkyPlugin {
             .add_systems(Startup, setup)
             .add_systems(
                 PostUpdate,
-                (make_atmosphere_light, make_gradient_light, light_cameras).chain(),
+                (
+                    show_viewers,
+                    make_atmosphere_light,
+                    make_gradient_light,
+                    light_cameras,
+                )
+                    .chain(),
             );
     }
 }
@@ -104,6 +114,30 @@ pub fn show(camera: &mut EntityCommands, sky: Sky, gradient: &Gradient) {
             });
         }
         Sky::None => {}
+    }
+}
+
+/// Shows viewers the sky of the last Place with a scene, and none behind the loading screen.
+fn show_viewers(
+    status: Res<Status>,
+    loading: Res<Loading>,
+    viewers: Query<(Entity, Option<&Shows>), With<Viewer>>,
+    gradient: Res<Gradient>,
+    mut scene: Local<Option<Sky>>,
+    mut commands: Commands,
+) {
+    if let Some(current) = &status.current
+        && current.manifest.scene.is_some()
+    {
+        *scene = Some(current.manifest.sky);
+    }
+    let Some(sky) = (if loading.0 { Some(Sky::None) } else { *scene }) else {
+        return;
+    };
+    for (viewer, shows) in &viewers {
+        if shows != Some(&Shows(sky)) {
+            show(&mut commands.entity(viewer), sky, &gradient);
+        }
     }
 }
 

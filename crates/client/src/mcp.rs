@@ -31,7 +31,7 @@ use tokio::sync::oneshot;
 
 use crate::places::{Status, Travel, Traveling};
 use crate::player::{Eye, Player};
-use crate::sky::{self, Gradient};
+use crate::sky;
 use crate::views::Viewer;
 
 pub const PORT: u16 = 7414;
@@ -247,7 +247,7 @@ fn answer(
             Request::Screenshot(reply) => screenshots.push_back(reply),
         }
     }
-    view.screenshot(&mut commands, &mut screenshots, &scene, &status);
+    view.screenshot(&mut commands, &mut screenshots, &scene);
 }
 
 /// What taking a screenshot needs.
@@ -260,7 +260,6 @@ struct View<'w, 's> {
     images: ResMut<'w, Assets<Image>>,
     offscreen: Query<'w, 's, (Entity, &'static mut Offscreen)>,
     time: Res<'w, Time>,
-    gradient: Res<'w, Gradient>,
 }
 
 impl View<'_, '_> {
@@ -271,7 +270,6 @@ impl View<'_, '_> {
         commands: &mut Commands,
         waiting: &mut VecDeque<ScreenshotReply>,
         scene: &Scene,
-        status: &Status,
     ) {
         let window = self.window.single().ok();
         for occluded in self.occluded.read() {
@@ -327,33 +325,24 @@ impl View<'_, '_> {
                 TextureFormat::Rgba8UnormSrgb,
                 None,
             ));
-            let camera = commands
-                .spawn((
-                    Viewer,
-                    sky::camera(default()),
-                    Projection::custom(PerspectiveProjection::default()),
-                    // The window's own scale, so the UI is drawn at the size it has there.
-                    RenderTarget::Image(ImageRenderTarget {
-                        handle: image.clone(),
-                        scale_factor: window.scale_factor(),
-                    }),
-                    eye.compute_transform(),
-                    scene.layers.single().cloned().unwrap_or_default(),
-                    Offscreen {
-                        spawned: self.time.elapsed(),
-                        frames: 0,
-                        capture: Some((image, reply)),
-                    },
-                    IsDefaultUiCamera,
-                ))
-                .id();
-            if let Some(current) = &status.current {
-                sky::show(
-                    &mut commands.entity(camera),
-                    current.manifest.sky,
-                    &self.gradient,
-                );
-            }
+            commands.spawn((
+                Viewer,
+                sky::camera(default()),
+                Projection::custom(PerspectiveProjection::default()),
+                // The window's own scale, so the UI is drawn at the size it has there.
+                RenderTarget::Image(ImageRenderTarget {
+                    handle: image.clone(),
+                    scale_factor: window.scale_factor(),
+                }),
+                eye.compute_transform(),
+                scene.layers.single().cloned().unwrap_or_default(),
+                Offscreen {
+                    spawned: self.time.elapsed(),
+                    frames: 0,
+                    capture: Some((image, reply)),
+                },
+                IsDefaultUiCamera,
+            ));
             borrowed = true;
         }
     }

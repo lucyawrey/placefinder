@@ -7,6 +7,7 @@ mod bridge;
 mod cuts;
 mod folders;
 mod labels;
+mod loading;
 mod log_file;
 mod mcp;
 mod mouse_capture;
@@ -93,6 +94,7 @@ fn main() {
         player::PlayerPlugin,
         portals::PortalsPlugin,
         ready::ReadyPlugin,
+        loading::LoadingPlugin,
         views::ViewsPlugin,
         labels::LabelsPlugin,
         sky::SkyPlugin,

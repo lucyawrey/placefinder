@@ -20,12 +20,13 @@ use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
+use crate::loading::{Loading, loading};
 use crate::panels::{self, Panel};
-use crate::places::{Arrived, Status};
+use crate::places::Arrived;
 use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Showing, Walking};
-use crate::portals::{LastEye, Pose};
+use crate::portals::{LastEye, Looks, Pose};
 use crate::settings::PanelSizes;
-use crate::sky::{self, Gradient};
+use crate::sky;
 use crate::views::{self, Exit, View, Viewer};
 
 /// Plays in a headset through OpenXR: the headset's floor follows the player's feet and yaw.
@@ -66,9 +67,10 @@ impl Plugin for VrPlugin {
                         point,
                         summon,
                         scroll,
-                        turn,
+                        turn.run_if(not(loading)),
                         walk,
                         show_room,
+                        black_out,
                         mirror,
                         panels::take_roots,
                     )
@@ -82,7 +84,9 @@ impl Plugin for VrPlugin {
             )
             .add_systems(
                 FixedUpdate,
-                follow_head.after(Walking).run_if(openxr_session_running),
+                follow_head
+                    .after(Walking)
+                    .run_if(openxr_session_running.and_then(not(loading))),
             )
             .add_systems(Update, fade.after(Showing).run_if(openxr_session_running))
             .add_observer(camera_added);
@@ -397,7 +401,12 @@ fn start(
     }
     // A stand-in controller, lying along the grip's Z axis, which runs through the fist.
     let mesh = meshes.add(Capsule3d::new(0.02, 0.1));
-    let material = materials.add(Color::srgb(0.2, 0.2, 0.22));
+    // Unlit, since nothing lights the loading screen's black space.
+    let material = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.2, 0.2, 0.22),
+        unlit: true,
+        ..default()
+    });
     for grip in &actions.grips {
         let grip = session
             .create_action_space(grip, Path::NULL, Isometry3d::IDENTITY)
@@ -446,23 +455,14 @@ fn sync_actions(actions: Res<Actions>, mut sync: MessageWriter<OxrSyncActionSet>
 }
 
 /// Gives a headset camera the same sky and transmission as the desktop camera.
-fn camera_added(
-    added: On<Add<XrCamera>>,
-    status: Res<Status>,
-    gradient: Res<Gradient>,
-    mut commands: Commands,
-) {
-    let mut camera = commands.entity(added.entity);
-    camera.insert((sky::camera(default()), Viewer));
-    if let Some(current) = &status.current {
-        sky::show(&mut camera, current.manifest.sky, &gradient);
-    }
+fn camera_added(added: On<Add<XrCamera>>, mut commands: Commands) {
+    commands
+        .entity(added.entity)
+        .insert((sky::camera(default()), Viewer));
 }
 
 fn arrive(
     mut arrived: MessageReader<Arrived>,
-    cameras: Query<Entity, With<XrCamera>>,
-    gradient: Res<Gradient>,
     sizes: Res<PanelSizes>,
     mut recenter: ResMut<Recenter>,
     mut panel: ResMut<Panel>,
@@ -507,13 +507,6 @@ fn arrive(
     } else {
         panel.size = sizes.menu;
         panel.close(&mut pointer);
-        for camera in &cameras {
-            sky::show(
-                &mut commands.entity(camera),
-                arrived.manifest.sky,
-                &gradient,
-            );
-        }
     }
     // A crossing carries the whole floor through the Portal, so the head already lands right.
     recenter.0 |= arrived.crossing.is_none();
@@ -590,13 +583,14 @@ fn follow_head(
 /// body couldn't follow it through.
 fn fade(
     collision: Res<Collision>,
+    loading: Res<Loading>,
     head: Single<&Transform, With<Head>>,
     mut eyes: Query<(&Transform, &Projection, &mut ColorGrading), With<XrCamera>>,
     root: Single<&Transform, With<XrTrackingRoot>>,
     player: Single<&Transform, With<Player>>,
 ) {
     let dark = match &*collision {
-        Collision::Built(world) => {
+        Collision::Built(world) if !loading.0 => {
             let room = player.mul_transform(**root);
             let seen = room.transform_point(head.translation);
             let body = player.translation + Vec3::Y * head.translation.y;
@@ -631,6 +625,60 @@ fn show_room(
     mut root: Single<&mut Transform, With<XrTrackingRoot>>,
 ) {
     root.translation = room.previous.lerp(room.now, time.overstep_fraction());
+}
+
+/// The loading screen's rectangle, standing in the black space.
+#[derive(Component)]
+struct LoadingPortal;
+
+/// In meters.
+const RECTANGLE: Vec2 = Vec2::new(0.75, 1.0);
+/// From the eyes: how far away it stands, how far to the right in radians, and how far down.
+const AWAY: f32 = 2.5;
+const RIGHT: f32 = 0.6;
+const DOWN: f32 = 0.6;
+
+/// Stands the rectangle low and to the right of where the player faces when the loading screen
+/// comes up, and again when an arrival moves them, and hides the UI-only Place's room.
+fn black_out(
+    loading: Res<Loading>,
+    looks: Res<Looks>,
+    mut arrived: MessageReader<Arrived>,
+    old: Query<Entity, With<LoadingPortal>>,
+    mut rooms: Query<&mut Visibility, With<UiRoom>>,
+    head: Single<&Transform, With<Head>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    player: Single<&Transform, With<Player>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut commands: Commands,
+) {
+    let moved = arrived.read().count() > 0;
+    for mut room in &mut rooms {
+        room.set_if_neq(if loading.0 {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
+    if loading.0 && !moved && !old.is_empty() {
+        return;
+    }
+    for rectangle in &old {
+        commands.entity(rectangle).despawn();
+    }
+    if !loading.0 {
+        return;
+    }
+    let head = player.mul_transform(**root).mul_transform(**head);
+    let forward = flat(*head.forward()).normalize_or(Vec3::NEG_Z);
+    let toward = Quat::from_rotation_y(-RIGHT) * forward;
+    commands.spawn((
+        LoadingPortal,
+        Mesh3d(meshes.add(Rectangle::from_size(RECTANGLE))),
+        MeshMaterial3d(looks.loading.clone()),
+        Transform::from_translation(head.translation + toward * AWAY - Vec3::Y * DOWN)
+            .looking_to(toward, Vec3::Y),
+    ));
 }
 
 fn turn(
@@ -674,10 +722,11 @@ fn walk(
     actions: Res<Actions>,
     session: Res<OxrSession>,
     laser: Res<Laser>,
+    loading: Res<Loading>,
     aim: Single<&GlobalTransform, With<LeftAim>>,
     mut player: Single<&mut Player>,
 ) {
-    if laser.on_panel && laser.hand == 0 {
+    if loading.0 || (laser.on_panel && laser.hand == 0) {
         player.wish(Vec3::ZERO);
         return;
     }
