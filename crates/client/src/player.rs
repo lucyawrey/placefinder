@@ -4,6 +4,7 @@ use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::mesh::PrimitiveTopology;
 use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::window::{CursorGrabMode, CursorOptions};
 use bevy::world_serialization::WorldInstanceReady;
 use bevy_mod_xr::session::session_running;
@@ -28,7 +29,7 @@ impl Plugin for PlayerPlugin {
                 // Same frame as arrival, before the scene spawns and marks itself ready.
                 (
                     place_on_arrival.in_set(Arriving),
-                    build_world,
+                    (build_world, finish_world).chain(),
                     (look, read_input).run_if(not(session_running)),
                     show.in_set(Showing),
                 )
@@ -226,12 +227,13 @@ fn scene_ready(
     }
 }
 
-/// Builds the collision world of each Place whose scene spawned last frame, and walks on it at
-/// once if it's the current Place.
+/// A Place's collision world while it's built in the background, since a detailed one takes
+/// longer than a frame.
+#[derive(Component)]
+struct Building(Task<motor::World>);
+
+/// Starts building the collision world of each Place whose scene spawned last frame.
 fn build_world(
-    mut collision: ResMut<Collision>,
-    mut player: Single<&mut Player>,
-    status: Res<Status>,
     spawned: Query<Entity, With<SceneSpawned>>,
     meshes: Res<Assets<Mesh>>,
     solids: Query<(Entity, &Mesh3d, &GlobalTransform), (Without<PortalBox>, Without<TextQuad>)>,
@@ -248,14 +250,35 @@ fn build_world(
                 parts.extend(triangles(mesh, global));
             }
         }
-        let world = Arc::new(motor::World::new(parts));
+        let task = AsyncComputeTaskPool::get().spawn(async move { motor::World::new(parts) });
+        commands
+            .entity(root)
+            .remove::<SceneSpawned>()
+            .insert(Building(task));
+    }
+}
+
+/// Keeps each collision world once it's built, and walks on it at once if it's the current
+/// Place's.
+fn finish_world(
+    mut collision: ResMut<Collision>,
+    mut player: Single<&mut Player>,
+    status: Res<Status>,
+    mut building: Query<(Entity, &mut Building)>,
+    mut commands: Commands,
+) {
+    for (root, mut task) in &mut building {
+        let Some(world) = block_on(poll_once(&mut task.0)) else {
+            continue;
+        };
+        let world = Arc::new(world);
         if status.current.as_ref().is_some_and(|c| c.root == root) {
             land(&mut player, &world);
             *collision = Collision::Built(world.clone());
         }
         commands
             .entity(root)
-            .remove::<SceneSpawned>()
+            .remove::<Building>()
             .insert(Solids(world));
     }
 }
@@ -389,6 +412,7 @@ mod tests {
                 break;
             }
             app.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let Collision::Built(world) = app.world().resource::<Collision>() else {
             panic!("no collision world");

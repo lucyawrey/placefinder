@@ -212,9 +212,12 @@ fn draw(
     ) else {
         return;
     };
+    // The camera's next pass resolves the samples, which costs a whole frame's worth of pixels.
+    let mut color = target.get_color_attachment();
+    color.resolve_target = None;
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
         label: Some("portal_cuts"),
-        color_attachments: &[Some(target.get_color_attachment())],
+        color_attachments: &[Some(color)],
         depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
         timestamp_writes: None,
         occlusion_query_set: None,
