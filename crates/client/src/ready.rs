@@ -10,7 +10,9 @@ use bevy::render::render_resource::{PipelineCache, TextureFormat};
 use bevy::render::{Render, RenderApp, RenderSystems};
 use place::Sky;
 
-use crate::places::{Place, Prefetching, Status, Traveling};
+use crate::places::{NEAR, Place, Prefetching, Status, Traveling, ways};
+use crate::player::Player;
+use crate::portals::Portal;
 use crate::sky::{self, Gradient};
 use crate::views::Viewer;
 
@@ -63,24 +65,44 @@ fn count(cache: Res<PipelineCache>, compiling: Res<Compiling>) {
     compiling.0.store(waiting, Ordering::Relaxed);
 }
 
-/// Works on one Place at a time, the current one at once, so its shaders don't wait for others'.
+/// Works on one Place at a time, the current one first and then the nearest. The current one takes
+/// over from any other, and one behind a near Portal from a far one.
 fn rehearse(
     status: Res<Status>,
     time: Res<Time<Real>>,
     rehearsing: Query<(Entity, &Rehearsal)>,
     places: Query<(Entity, &Place), Without<Ready>>,
+    player: Option<Single<&Transform, With<Player>>>,
+    portals: Query<(&Portal, &Transform, &ChildOf)>,
     viewers: Query<&Msaa, With<Viewer>>,
     gradient: Res<Gradient>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
 ) {
-    let current = status.current.as_ref().map(|c| c.root);
-    let next = places.iter().min_by_key(|(root, _)| Some(*root) != current);
-    let (Some((root, place)), Some(msaa)) = (next, viewers.iter().next()) else {
+    let Some(current) = &status.current else {
+        return;
+    };
+    let ways = ways(current, player.as_deref().copied(), &portals);
+    let distance = |root, place: &Place| {
+        if root == current.root {
+            return -1.0;
+        }
+        let way = ways.iter().find(|w| w.address == place.address);
+        way.map_or(f32::INFINITY, |w| w.distance)
+    };
+    let next = places
+        .iter()
+        .map(|(root, place)| (distance(root, place), root, place))
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    let (Some((nearest, root, place)), Some(msaa)) = (next, viewers.iter().next()) else {
         return;
     };
     if let Some((busy, rehearsal)) = rehearsing.iter().next() {
-        if busy == root || Some(root) != current {
+        let busy_at = places
+            .get(busy)
+            .map_or(f32::INFINITY, |(root, place)| distance(root, place));
+        let takes_over = root == current.root || (nearest <= NEAR && busy_at > NEAR);
+        if busy == root || !takes_over {
             return;
         }
         commands.entity(rehearsal.camera).despawn();
@@ -126,5 +148,46 @@ fn finish(
             commands.entity(rehearsal.camera).despawn();
             commands.entity(root).remove::<Rehearsal>().insert(Ready);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::places::tests::{
+        FAR_AWAY, NEAR_THE_MEADOW, app_with, example, loaded, run_until, travel,
+    };
+    use crate::player::PlayerPlugin;
+    use crate::portals::PortalsPlugin;
+
+    #[test]
+    fn a_place_behind_a_near_portal_takes_over_from_a_far_one() {
+        let mut app = app_with(|app| {
+            app.add_plugins((PlayerPlugin, PortalsPlugin, ReadyPlugin));
+        });
+        app.world_mut().spawn((Viewer, Msaa::Off));
+        travel(&mut app, &example(""));
+        let home = loaded(&mut app, "").unwrap();
+        app.world_mut()
+            .entity_mut(home)
+            .remove::<Rehearsal>()
+            .insert(Ready);
+        let mut portals = app.world_mut().query::<(&mut Portal, &ChildOf)>();
+        for (mut portal, parent) in portals.iter_mut(app.world_mut()) {
+            if parent.parent() == home && portal.target.contains("volume") {
+                portal.load_distance = f32::INFINITY;
+            }
+        }
+        // Without a renderer the sky's light never comes, so a rehearsal lasts.
+        let rehearsing = |app: &mut App, name| {
+            loaded(app, name).is_some_and(|root| app.world().get::<Rehearsal>(root).is_some())
+        };
+        run_until(&mut app, FAR_AWAY, |app| {
+            rehearsing(app, "materials/volume")
+        });
+        run_until(&mut app, NEAR_THE_MEADOW, |app| rehearsing(app, "meadow"));
+        let volume = loaded(&mut app, "materials/volume").unwrap();
+        assert!(app.world().get::<Ready>(volume).is_none(), "it waited");
+        assert!(!rehearsing(&mut app, "materials/volume"));
     }
 }

@@ -109,6 +109,7 @@ pub enum ManifestError {
     Invalid(String),
     Version(String),
     DuplicatePortal(String),
+    PortalSize([f64; 2]),
     LoadDistance(f64),
     SceneAndUi,
     NoSceneOrUi,
@@ -127,6 +128,10 @@ impl fmt::Display for ManifestError {
             }
             ManifestError::DuplicatePortal(name) => {
                 f.write_str(&Text::duplicate_portal_name.fill(&[("name", name)]))
+            }
+            ManifestError::PortalSize([width, height]) => {
+                let slots: [(&str, &dyn fmt::Display); 2] = [("width", width), ("height", height)];
+                f.write_str(&Text::bad_portal_size.fill(&slots))
             }
             ManifestError::LoadDistance(distance) => {
                 f.write_str(&Text::bad_load_distance.fill(&[("distance", distance)]))
@@ -171,6 +176,10 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
         if names.clone().take(i).any(|n| n == name) {
             return Err(ManifestError::DuplicatePortal(name.clone()));
         }
+    }
+    let mut sizes = manifest.portals.iter().map(|p| p.size);
+    if let Some(bad) = sizes.find(|size| size.iter().any(|v| *v <= 0.0)) {
+        return Err(ManifestError::PortalSize(bad));
     }
     let mut distances = manifest.portals.iter().filter_map(|p| p.load_distance);
     if let Some(bad) = distances.find(|d| *d <= 0.0) {

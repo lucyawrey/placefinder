@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use bevy::app::{HierarchyPropagatePlugin, Propagate, PropagateSet};
 use bevy::asset::{LoadState, RecursiveDependencyLoadState};
 use bevy::camera::visibility::{RenderLayers, VisibilitySystems};
@@ -53,7 +55,9 @@ const FIRST_PLACE_LAYER: usize = 1;
 /// A destination is dropped at this many times its Portal's load distance. A placeholder.
 const UNLOAD: f32 = 1.5;
 /// In metres. A Portal within it doesn't wait for the load of one beyond it. A placeholder.
-const NEAR: f32 = 8.0;
+pub const NEAR: f32 = 8.0;
+/// How long a failed destination waits before it's tried again. A placeholder.
+const RETRY: Duration = Duration::from_secs(30);
 
 /// The systems that act on `Travel`.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
@@ -116,10 +120,20 @@ pub struct Place {
     pub layer: usize,
 }
 
-/// Destinations that failed to load beside the current Place, and so stay unloaded until the
-/// player has left the load distance of every Portal to them.
+/// Destinations that failed to load beside the current Place, and so stay unloaded for `RETRY`, or
+/// until the player has left the load distance of every Portal to them.
 #[derive(Resource, Default)]
-pub struct Failed(pub Vec<Address>);
+pub struct Failed(Vec<(Address, Timer)>);
+
+impl Failed {
+    pub fn contains(&self, address: &Address) -> bool {
+        self.0.iter().any(|(a, _)| a == address)
+    }
+
+    fn note(&mut self, address: Address) {
+        self.0.push((address, Timer::new(RETRY, TimerMode::Once)));
+    }
+}
 
 /// The Places last found to be UI-only, which never show through a Portal.
 #[derive(Resource, Default)]
@@ -228,7 +242,13 @@ fn start_travel(
             bases.remove(visit.number);
         }
     }
-    if let Some((root, place)) = places.iter().find(|(_, p)| p.address == key) {
+    // Opening the address the player is at loads it again, as a browser does.
+    let reload = !from_portal
+        && status
+            .current
+            .as_ref()
+            .is_some_and(|c| c.address == address);
+    if !reload && let Some((root, place)) = places.iter().find(|(_, p)| p.address == key) {
         let visit = Visit {
             address,
             number: place.number,
@@ -444,11 +464,41 @@ fn finish_travel(
 }
 
 /// Where one of the current Place's Portals leads, and how far it is from the player.
-struct Way {
-    address: Address,
-    distance: f32,
+pub struct Way {
+    pub address: Address,
+    pub distance: f32,
     load_distance: f32,
     see_through: bool,
+}
+
+/// The ways out of `current`, nearest first. None without a player.
+pub fn ways(
+    current: &Current,
+    player: Option<&Transform>,
+    portals: &Query<(&Portal, &Transform, &ChildOf)>,
+) -> Vec<Way> {
+    let Some(player) = player else {
+        return Vec::new();
+    };
+    // Place roots stay at the origin, so a Portal's Transform is where it is in the world.
+    let mut ways: Vec<Way> = portals
+        .iter()
+        .filter(|(.., parent)| parent.parent() == current.root)
+        .filter_map(|(portal, transform, _)| {
+            Some(Way {
+                address: current
+                    .address
+                    .resolve(&portal.target)
+                    .ok()?
+                    .without_fragment(),
+                distance: portal.distance(transform, player.translation),
+                load_distance: portal.load_distance,
+                see_through: portal.see_through,
+            })
+        })
+        .collect();
+    ways.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    ways
 }
 
 /// Loads the nearest unloaded destination of the current Place's Portals within their load
@@ -465,29 +515,12 @@ fn prefetch(
     fetching: Query<(Entity, &Fetching)>,
     pending: Query<(Entity, &Pending)>,
     bases: Res<Bases>,
+    time: Res<Time>,
 ) {
     let Some(current) = &status.current else {
         return;
     };
-    // Place roots stay at the origin, so a Portal's Transform is where it is in the world.
-    let mut ways = Vec::new();
-    if let Some(player) = &player {
-        for (portal, transform, parent) in &portals {
-            if parent.parent() != current.root {
-                continue;
-            }
-            let Ok(address) = current.address.resolve(&portal.target) else {
-                continue;
-            };
-            ways.push(Way {
-                address: address.without_fragment(),
-                distance: portal.distance(transform, player.translation),
-                load_distance: portal.load_distance,
-                see_through: portal.see_through,
-            });
-        }
-    }
-    ways.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    let ways = ways(current, player.as_deref().copied(), &portals);
     let within = |address: &Address, times: f32| {
         ways.iter()
             .any(|w| w.address == *address && w.distance <= w.load_distance * times)
@@ -518,7 +551,9 @@ fn prefetch(
         }
         underway.push(address);
     }
-    failed.0.retain(|a| within(a, 1.0));
+    failed
+        .0
+        .retain_mut(|(a, wait)| !wait.tick(time.delta()).is_finished() && within(a, 1.0));
     let far_only = !ways
         .iter()
         .any(|w| w.distance <= NEAR && underway.contains(&w.address));
@@ -538,7 +573,7 @@ fn prefetch(
             && (underway.is_empty() || w.distance <= NEAR)
             && !underway.contains(&w.address)
             && !loaded(&w.address)
-            && !failed.0.contains(&w.address)
+            && !failed.contains(&w.address)
             && !ui_only.0.contains(&w.address)
     });
     if let Some(way) = next {
@@ -555,10 +590,12 @@ fn arrive(
     root: Entity,
     visit: &Visit,
 ) {
-    // A Place with a scene stays loaded beside the new one, until the player is far from it.
+    // A Place with a scene stays loaded beside the new one, until the player is far from it,
+    // unless the new one is the same Place loaded again.
     if let Some(old) = status.current.take()
         && old.root != root
-        && old.manifest.ui.is_some()
+        && (old.manifest.ui.is_some()
+            || old.address.without_fragment() == visit.address.without_fragment())
     {
         commands.entity(old.root).despawn();
         bases.remove(old.number);
@@ -596,7 +633,7 @@ fn fail(
         }
         Purpose::Prefetch => {
             warn!("failed to load {address} beside the current Place: {reason}");
-            failed.0.push(address.without_fragment());
+            failed.note(address.without_fragment());
         }
     }
 }
@@ -604,7 +641,7 @@ fn fail(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use bevy::asset::AssetMetaCheck;
     use bevy::render::RenderPlugin;
@@ -832,7 +869,7 @@ pub(crate) mod tests {
     }
 
     /// The root of the loaded Place at `name`, beside the current one or not.
-    fn loaded(app: &mut App, name: &str) -> Option<Entity> {
+    pub(crate) fn loaded(app: &mut App, name: &str) -> Option<Entity> {
         let address = Address::parse(&example(name)).unwrap();
         let mut query = app.world_mut().query::<(Entity, &Place)>();
         query
@@ -842,7 +879,7 @@ pub(crate) mod tests {
     }
 
     /// Runs the app until `done`, standing the player at `feet` each frame.
-    fn run_until(app: &mut App, feet: Vec3, mut done: impl FnMut(&mut App) -> bool) {
+    pub(crate) fn run_until(app: &mut App, feet: Vec3, mut done: impl FnMut(&mut App) -> bool) {
         let start = Instant::now();
         while !done(app) {
             assert!(start.elapsed() < Duration::from_secs(20), "timed out");
@@ -853,8 +890,8 @@ pub(crate) mod tests {
     }
 
     // Home's Portal to the Meadow is at (0, 1, -6), and its spawn 10 m from it.
-    const NEAR_THE_MEADOW: Vec3 = Vec3::new(0.0, 0.0, -3.0);
-    const FAR_AWAY: Vec3 = Vec3::new(0.0, 0.0, 30.0);
+    pub(crate) const NEAR_THE_MEADOW: Vec3 = Vec3::new(0.0, 0.0, -3.0);
+    pub(crate) const FAR_AWAY: Vec3 = Vec3::new(0.0, 0.0, 30.0);
     const BEFORE_THE_MEADOW_PORTAL: Vec3 = Vec3::new(0.0, 0.0, -5.9);
     const PAST_THE_MEADOW_PORTAL: Vec3 = Vec3::new(0.0, 0.0, -6.1);
 
@@ -1133,6 +1170,50 @@ pub(crate) mod tests {
         assert!(near(held_at("Solid", true, -2.9), -2.9));
         assert!(near(held_at("Solid", false, -2.9), -2.7));
         assert!(near(held_at("None", true, -3.1), -3.1));
+    }
+
+    #[test]
+    fn opening_the_current_address_loads_the_place_again() {
+        let mut app = walking_app();
+        let folder = to_the_meadow("reload", "", "");
+        travel(&mut app, &folder);
+        let old = loaded_as(&app);
+        let file = Path::new(&folder).join("place.con");
+        let edited = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("name = \"A\"", "name = \"B\"");
+        std::fs::write(&file, edited).unwrap();
+        travel(&mut app, &folder);
+        app.update();
+        let new = loaded_as(&app);
+        assert_eq!((old.1.as_str(), new.1.as_str()), ("A", "B"));
+        assert!(app.world().get_entity(old.0).is_err());
+    }
+
+    /// The current Place's root and name.
+    fn loaded_as(app: &App) -> (Entity, String) {
+        let current = app.world().resource::<Status>().current.as_ref().unwrap();
+        (current.root, current.manifest.name.clone())
+    }
+
+    #[test]
+    fn a_failed_destination_is_tried_again_after_a_while() {
+        let mut app = walking_app();
+        travel(
+            &mut app,
+            &to_the_meadow("retry", "", ", load_distance = None"),
+        );
+        let meadow = Address::parse(&example("meadow")).unwrap();
+        run_until(&mut app, Vec3::ZERO, |app| loaded(app, "meadow").is_some());
+        let root = loaded(&mut app, "meadow").unwrap();
+        app.world_mut().entity_mut(root).despawn();
+        app.world_mut().resource_mut::<Failed>().note(meadow);
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(loaded(&mut app, "meadow"), None);
+        app.world_mut().resource_mut::<Failed>().0[0].1.finish();
+        run_until(&mut app, Vec3::ZERO, |app| loaded(app, "meadow").is_some());
     }
 
     #[test]

@@ -288,3 +288,15 @@ fn a_portal_can_have_its_own_load_distance_or_no_limit_but_not_zero() {
     let (_, manifest) = load(&temp_place("load-distance-json", &[("place.json", json)])).unwrap();
     assert_eq!(manifest.portals[0].load_distance, None);
 }
+
+#[test]
+fn a_portal_needs_a_size_above_zero() {
+    for size in ["-1.5, 2.0", "1.5, 0.0"] {
+        let portal = format!("(target = \"b\", center = (0.0, 1.0, 0.0), size = ({size}))");
+        let manifest = format!("{}\nportals = [{portal}]", versioned("\"0.3.0\""));
+        assert!(matches!(
+            load(&temp_place("portal-size", &[("place.con", &manifest)])),
+            Err(LoadError::Manifest(ManifestError::PortalSize(_)))
+        ));
+    }
+}
