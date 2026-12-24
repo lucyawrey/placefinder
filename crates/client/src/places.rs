@@ -112,7 +112,20 @@ pub struct Place {
 /// Destinations that failed to load beside the current Place, or are UI-only, and so stay
 /// unloaded until the player has left the prefetch distance of every Portal to them.
 #[derive(Resource, Default)]
-struct Skipped(Vec<Address>);
+pub struct Skipped(Vec<(Address, Skip)>);
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Skip {
+    UiOnly,
+    Failed,
+}
+
+impl Skipped {
+    pub fn why(&self, address: &Address) -> Option<Skip> {
+        let (_, why) = self.0.iter().find(|(a, _)| a == address)?;
+        Some(*why)
+    }
+}
 
 /// A UI-only Place's tree comes with its manifest.
 type Loaded = Result<(Base, Manifest, Option<Tree>), String>;
@@ -267,7 +280,7 @@ fn fetch_manifest(
             }
         };
         if tree.is_some() && matches!(purpose, Purpose::Prefetch) {
-            skipped.0.push(address.without_fragment());
+            skipped.0.push((address.without_fragment(), Skip::UiOnly));
             continue;
         }
         *next_number += 1;
@@ -464,13 +477,13 @@ fn prefetch(
             bases.remove(visit.number);
         }
     }
-    skipped.0.retain(|a| within(a, PREFETCH_DISTANCE));
+    skipped.0.retain(|(a, _)| within(a, PREFETCH_DISTANCE));
     if busy {
         return;
     }
     let loaded = |address: &Address| places.iter().any(|(_, p)| p.address == *address);
     let next = near.iter().find(|(address, distance)| {
-        *distance <= PREFETCH_DISTANCE && !loaded(address) && !skipped.0.contains(address)
+        *distance <= PREFETCH_DISTANCE && !loaded(address) && skipped.why(address).is_none()
     });
     if let Some((address, _)) = next {
         commands.spawn(fetch(address.clone(), Purpose::Prefetch));
@@ -527,7 +540,7 @@ fn fail(
         }
         Purpose::Prefetch => {
             warn!("failed to load {address} beside the current Place: {reason}");
-            skipped.0.push(address.without_fragment());
+            skipped.0.push((address.without_fragment(), Skip::Failed));
         }
     }
 }
@@ -807,6 +820,51 @@ pub(crate) mod tests {
             ),
             meadow
         );
+    }
+
+    #[test]
+    fn a_closed_portal_shows_whether_its_destination_is_loading_failed_or_ui_only() {
+        let ui = "version = \"0.3.0\"\nname = \"A\"\nui = \"page.cml\"";
+        let ui = temp_place(
+            "look-ui",
+            &[("place.con", ui), ("page.cml", "<Text>A</Text>")],
+        );
+        let missing = temp_place("look-missing", &[]);
+        let portal = |target: &str, z: f32| {
+            format!("(target = {target:?}, center = (0.0, 1.0, {z:?}), size = (1.0, 2.0))")
+        };
+        let from = format!(
+            "version = \"0.3.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{}, {}]",
+            portal(&ui, -3.0),
+            portal(&missing, 3.0)
+        );
+        let from = temp_place("look-from", &[("place.con", &from)]);
+        let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../places/meadow/scene.glb");
+        std::fs::copy(scene, Path::new(&from).join("scene.glb")).unwrap();
+
+        /// The UI-only Place's Portal, then the missing one's.
+        fn looks(app: &mut App) -> Vec<Handle<StandardMaterial>> {
+            let mut query = app.world_mut().query_filtered::<
+                (&MeshMaterial3d<StandardMaterial>, &GlobalTransform),
+                With<crate::portals::PortalPanel>,
+            >();
+            let mut panels: Vec<_> = query.iter(app.world()).collect();
+            panels.sort_by(|a, b| a.1.translation().z.total_cmp(&b.1.translation().z));
+            panels.iter().map(|(m, _)| m.0.clone()).collect()
+        }
+        let mut app = walking_app();
+        travel(&mut app, &from);
+        let of = app.world().resource::<crate::portals::Looks>();
+        let (closed, loading, failed) = (of.closed.clone(), of.loading.clone(), of.failed.clone());
+        run_until(&mut app, FAR_AWAY, |app| {
+            looks(app) == [closed.clone(), closed.clone()]
+        });
+        stand(&mut app, Vec3::ZERO);
+        app.update();
+        assert_eq!(looks(&mut app), [loading.clone(), loading]);
+        run_until(&mut app, Vec3::ZERO, |app| {
+            looks(app) == [closed.clone(), failed.clone()]
+        });
     }
 
     #[test]

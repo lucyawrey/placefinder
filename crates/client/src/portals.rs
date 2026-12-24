@@ -1,10 +1,14 @@
+use std::f32::consts::TAU;
+
 use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use place::{Address, Manifest, manifest};
 
 use crate::labels::{WorldText, sign_height};
-use crate::places::{Arrived, Spawned, Status, Travel, Traveling};
+use crate::places::{
+    Arrived, PREFETCH_DISTANCE, Skip, Skipped, Spawned, Status, Travel, Traveling,
+};
 use crate::player::{Eye, Movement, Placing, Player};
 
 /// Shows each Portal in the manifest as a glowing panel and travels when the player walks through.
@@ -17,11 +21,12 @@ impl Plugin for PortalsPlugin {
         // arrives the same frame.
         app.init_resource::<PlaceNames>()
             .init_resource::<LastEye>()
+            .add_systems(Startup, make_looks)
             .add_systems(
                 Update,
                 (
                     enter.after(Placing).before(spawn_portals).before(Traveling),
-                    (spawn_portals, forget_eye).after(Traveling),
+                    (spawn_portals, forget_eye, look, pulse).after(Traveling),
                     fetch_names,
                 ),
             );
@@ -38,6 +43,20 @@ pub struct Portal {
 /// A Portal's glowing panel, which walking collision skips.
 #[derive(Component)]
 pub struct PortalPanel;
+
+/// What a closed Portal's panel is made of.
+#[derive(Resource)]
+pub struct Looks {
+    /// Too far away to load, or never opens into a view.
+    pub closed: Handle<StandardMaterial>,
+    /// Its destination is loading, or next to.
+    pub loading: Handle<StandardMaterial>,
+    pub failed: Handle<StandardMaterial>,
+}
+
+const GLOW: LinearRgba = LinearRgba::rgb(0.5, 1.2, 2.5);
+/// Seconds a loading Portal takes to brighten and dim again.
+const PULSE: f32 = 2.0;
 
 /// Where the player's eye was drawn last frame, `None` when it can't be compared with this one.
 #[derive(Resource, Default)]
@@ -234,24 +253,73 @@ fn names_to_fetch(portals: &[manifest::Portal], here: &Address) -> Vec<Address> 
     addresses
 }
 
+fn make_looks(mut materials: ResMut<Assets<StandardMaterial>>, mut commands: Commands) {
+    let glowing = StandardMaterial {
+        base_color: Color::srgba(0.4, 0.7, 1.0, 0.5),
+        emissive: GLOW,
+        alpha_mode: AlphaMode::Blend,
+        double_sided: true,
+        cull_mode: None,
+        ..default()
+    };
+    let failed = StandardMaterial {
+        base_color: Color::srgba(0.3, 0.3, 0.3, 0.7),
+        emissive: LinearRgba::BLACK,
+        ..glowing.clone()
+    };
+    commands.insert_resource(Looks {
+        closed: materials.add(glowing.clone()),
+        loading: materials.add(glowing),
+        failed: materials.add(failed),
+    });
+}
+
+/// Shows on each closed Portal whether its destination is loading.
+fn look(
+    status: Res<Status>,
+    skipped: Res<Skipped>,
+    looks: Res<Looks>,
+    player: Single<&Transform, With<Player>>,
+    portals: Query<(&Portal, &Transform, &ChildOf)>,
+    mut panels: Query<(&ChildOf, &mut MeshMaterial3d<StandardMaterial>), With<PortalPanel>>,
+) {
+    for (panel, mut material) in &mut panels {
+        let destination = portals.get(panel.parent()).ok().and_then(|(p, at, place)| {
+            let current = status
+                .current
+                .as_ref()
+                .filter(|c| c.root == place.parent())?;
+            let near = at.translation.distance(player.translation) <= PREFETCH_DISTANCE;
+            let address = current.address.resolve(&p.target).ok().filter(|_| near)?;
+            Some(address.without_fragment())
+        });
+        let look = match destination.map(|address| skipped.why(&address)) {
+            Some(None) => &looks.loading,
+            Some(Some(Skip::Failed)) => &looks.failed,
+            Some(Some(Skip::UiOnly)) | None => &looks.closed,
+        };
+        if material.0 != *look {
+            material.0 = look.clone();
+        }
+    }
+}
+
+fn pulse(time: Res<Time>, looks: Res<Looks>, mut materials: ResMut<Assets<StandardMaterial>>) {
+    if let Some(mut loading) = materials.get_mut(&looks.loading) {
+        loading.emissive = GLOW * (0.8 + 0.6 * (time.elapsed_secs() * TAU / PULSE).sin());
+    }
+}
+
 fn spawn_portals(
     mut commands: Commands,
     mut spawned: MessageReader<Spawned>,
     mut names: ResMut<PlaceNames>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    looks: Res<Looks>,
 ) {
     for spawned in spawned.read() {
         // So a sign back to this Place already knows its name.
         names.insert(spawned.address.clone(), spawned.manifest.name.clone());
-        let material = materials.add(StandardMaterial {
-            base_color: Color::srgba(0.4, 0.7, 1.0, 0.5),
-            emissive: LinearRgba::rgb(0.5, 1.2, 2.5),
-            alpha_mode: AlphaMode::Blend,
-            double_sided: true,
-            cull_mode: None,
-            ..default()
-        });
         for portal in &spawned.manifest.portals {
             let size = Vec2::from_array(portal.size.map(|v| v as f32));
             let entity = commands
@@ -267,7 +335,7 @@ fn spawn_portals(
                 .with_child((
                     PortalPanel,
                     Mesh3d(meshes.add(Rectangle::from_size(size))),
-                    MeshMaterial3d(material.clone()),
+                    MeshMaterial3d(looks.closed.clone()),
                 ))
                 .id();
             if let Some((text, _)) = first_label(portal) {
