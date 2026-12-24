@@ -12,7 +12,6 @@ use bevy::log::tracing::field::{Field, Visit};
 use bevy::log::tracing::{Event, Subscriber};
 use bevy::log::tracing_subscriber::Layer;
 use bevy::log::tracing_subscriber::layer::Context;
-use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
@@ -332,7 +331,7 @@ impl View<'_, '_> {
                 .spawn((
                     Viewer,
                     sky::camera(default()),
-                    ScreenSpaceTransmission::default(),
+                    Projection::custom(PerspectiveProjection::default()),
                     // The window's own scale, so the UI is drawn at the size it has there.
                     RenderTarget::Image(ImageRenderTarget {
                         handle: image.clone(),

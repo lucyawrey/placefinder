@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::mesh::PrimitiveTopology;
-use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::window::{CursorGrabMode, CursorOptions};
@@ -157,7 +156,7 @@ fn spawn(mut commands: Commands) {
             Eye,
             Viewer,
             sky::camera(default()),
-            ScreenSpaceTransmission::default(),
+            Projection::custom(PerspectiveProjection::default()),
             Transform::from_xyz(0.0, EYE, 0.0),
         ));
 }

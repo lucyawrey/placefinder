@@ -5,7 +5,7 @@ use bevy::light::{
     Atmosphere, AtmosphereEnvironmentMapLight, EnvironmentMapLight, GeneratedEnvironmentMapLight,
     Skybox,
 };
-use bevy::pbr::AtmosphereSettings;
+use bevy::pbr::{AtmosphereSettings, ScreenSpaceTransmission};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
@@ -67,10 +67,13 @@ fn setup(
     commands.spawn(GradientLight);
 }
 
-/// A camera that can show any sky, starting from `depth`. The atmosphere samples depth, and Bevy adds that usage
-/// itself only to cameras it sees change after the atmosphere is extracted, which misses some
-/// cameras with `--vr`. Always `Hdr`, since a Portal's view can only draw into its viewer's
-/// frame when both are.
+/// A camera that can show any sky. The atmosphere samples depth, and Bevy adds that usage itself
+/// only to cameras it sees change after the atmosphere is extracted, which misses some cameras with
+/// `--vr`. Always `Hdr`, since a Portal's view can only draw into its viewer's frame when both are.
+///
+/// Bevy compiles a material's shaders again for cameras that differ in these settings or in their
+/// kind of `Projection`. A Portal's view and its viewer must match, or the Place vanishes for a
+/// moment on arrival, so viewers use `Projection::Custom` as the views have to.
 pub fn camera(depth_load_op: Camera3dDepthLoadOp) -> impl Bundle {
     (
         Camera3d {
@@ -80,6 +83,7 @@ pub fn camera(depth_load_op: Camera3dDepthLoadOp) -> impl Bundle {
                 .into(),
         },
         Hdr,
+        ScreenSpaceTransmission::default(),
     )
 }
 

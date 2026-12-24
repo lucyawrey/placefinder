@@ -1,4 +1,3 @@
-use bevy::pbr::ScreenSpaceTransmission;
 use bevy::picking::pointer::PointerInput;
 use bevy::prelude::*;
 use bevy::render::sync_world::RenderEntity;
@@ -454,11 +453,7 @@ fn camera_added(
     mut commands: Commands,
 ) {
     let mut camera = commands.entity(added.entity);
-    camera.insert((
-        sky::camera(default()),
-        ScreenSpaceTransmission::default(),
-        Viewer,
-    ));
+    camera.insert((sky::camera(default()), Viewer));
     if let Some(current) = &status.current {
         sky::show(&mut camera, current.manifest.sky, &gradient);
     }
