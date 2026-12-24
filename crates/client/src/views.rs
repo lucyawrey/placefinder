@@ -239,11 +239,12 @@ fn update_views(
                     .z
                     .signum();
                 let normal = exit.rotation * Vec3::Z * -side;
+                // Past the far face of the destination Portal, so its own box doesn't cover the
+                // view.
+                let depth = portal.half_size.z + 0.01;
                 let exit = Exit {
                     through: portals::through(entrance, exit),
-                    // Past the far face of the destination Portal, so its own box doesn't cover
-                    // the view.
-                    point: exit.translation + normal * (portal.half_size.z + 0.01),
+                    point: exit.translation + normal * depth,
                     normal,
                 };
                 let viewer_projection = projection.get_clip_from_view();
@@ -254,8 +255,9 @@ fn update_views(
                     place: *place,
                     layer: *layer,
                     distance: entrance.translation.distance(eye.translation()),
+                    // Where the destination starts, so its floor meets this Place's.
                     corners: [(-x, -y), (x, -y), (x, y), (-x, y)]
-                        .map(|(x, y)| entrance.transform_point(Vec3::new(x, y, 0.0))),
+                        .map(|(x, y)| entrance.transform_point(Vec3::new(x, y, -side * depth))),
                     exit,
                     camera: Transform::from_matrix(view.into()),
                     projection: Oblique {
