@@ -16,6 +16,8 @@ class Portal(
   show_label: Bool = true
   see_through: Bool = true
   cross_early: Bool? = None
+  one_sided: Bool = false
+  load_distance: Float? = 8.0
 )
 
 class Spawn(center: (Float, Float, Float), yaw: Float = 0.0)

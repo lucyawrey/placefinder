@@ -50,10 +50,10 @@ impl Plugin for PlacesPlugin {
 const PAGE_LAYER: i32 = -2;
 /// Render layer 0 holds everything outside a Place.
 const FIRST_PLACE_LAYER: usize = 1;
-/// In metres from a Portal's centre: a destination starts loading within the first and is dropped
-/// beyond the second. Placeholders.
-pub const PREFETCH_DISTANCE: f32 = 8.0;
-const UNLOAD_DISTANCE: f32 = 12.0;
+/// A destination is dropped at this many times its Portal's load distance. A placeholder.
+const UNLOAD: f32 = 1.5;
+/// In metres. A Portal within it doesn't wait for the load of one beyond it. A placeholder.
+const NEAR: f32 = 8.0;
 
 /// The systems that act on `Travel`.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
@@ -117,7 +117,7 @@ pub struct Place {
 }
 
 /// Destinations that failed to load beside the current Place, and so stay unloaded until the
-/// player has left the prefetch distance of every Portal to them.
+/// player has left the load distance of every Portal to them.
 #[derive(Resource, Default)]
 pub struct Failed(pub Vec<Address>);
 
@@ -443,9 +443,17 @@ fn finish_travel(
     }
 }
 
-/// Loads the nearest unloaded destination of the current Place's Portals within the prefetch
-/// distance, one at a time, and drops loaded Places the player is far from every Portal to.
-/// Without a player, nothing is near.
+/// Where one of the current Place's Portals leads, and how far it is from the player.
+struct Way {
+    address: Address,
+    distance: f32,
+    load_distance: f32,
+    see_through: bool,
+}
+
+/// Loads the nearest unloaded destination of the current Place's Portals within their load
+/// distance, and drops loaded Places the player is far from every Portal to. They load one at a
+/// time, but a near one doesn't wait for a far one. Without a player, nothing is near.
 fn prefetch(
     mut commands: Commands,
     status: Res<Status>,
@@ -462,7 +470,7 @@ fn prefetch(
         return;
     };
     // Place roots stay at the origin, so a Portal's Transform is where it is in the world.
-    let mut near: Vec<(Address, f32, bool)> = Vec::new();
+    let mut ways = Vec::new();
     if let Some(player) = &player {
         for (portal, transform, parent) in &portals {
             if parent.parent() != current.root {
@@ -471,51 +479,70 @@ fn prefetch(
             let Ok(address) = current.address.resolve(&portal.target) else {
                 continue;
             };
-            let distance = transform.translation.distance(player.translation);
-            near.push((address.without_fragment(), distance, portal.see_through));
+            ways.push(Way {
+                address: address.without_fragment(),
+                distance: portal.distance(transform, player.translation),
+                load_distance: portal.load_distance,
+                see_through: portal.see_through,
+            });
         }
     }
-    near.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let within =
-        |address: &Address, limit: f32| near.iter().any(|(a, d, _)| a == address && *d <= limit);
+    ways.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+    let within = |address: &Address, times: f32| {
+        ways.iter()
+            .any(|w| w.address == *address && w.distance <= w.load_distance * times)
+    };
     for (root, place) in &places {
-        if root != current.root && !within(&place.address, UNLOAD_DISTANCE) {
+        if root != current.root && !within(&place.address, UNLOAD) {
             commands.entity(root).despawn();
             bases.remove(place.number);
         }
     }
-    let mut busy = false;
+    let mut underway = Vec::new();
     for (entity, fetch) in &fetching {
-        busy = true;
+        let address = fetch.address.without_fragment();
         if let Purpose::Prefetch = fetch.purpose
-            && !within(&fetch.address, UNLOAD_DISTANCE)
+            && !within(&address, UNLOAD)
         {
             commands.entity(entity).despawn();
         }
+        underway.push(address);
     }
     for (entity, Pending { visit, .. }) in &pending {
-        busy = true;
+        let address = visit.address.without_fragment();
         if let Purpose::Prefetch = visit.purpose
-            && !within(&visit.address, UNLOAD_DISTANCE)
+            && !within(&address, UNLOAD)
         {
             commands.entity(entity).despawn();
             bases.remove(visit.number);
         }
+        underway.push(address);
     }
-    failed.0.retain(|a| within(a, PREFETCH_DISTANCE));
-    if busy {
+    failed.0.retain(|a| within(a, 1.0));
+    let far_only = !ways
+        .iter()
+        .any(|w| w.distance <= NEAR && underway.contains(&w.address));
+    let free = status.loading.is_none()
+        && match underway.len() {
+            0 => true,
+            1 => far_only,
+            _ => false,
+        };
+    if !free {
         return;
     }
     let loaded = |address: &Address| places.iter().any(|(_, p)| p.address == *address);
-    let next = near.iter().find(|(address, distance, see_through)| {
-        *see_through
-            && *distance <= PREFETCH_DISTANCE
-            && !loaded(address)
-            && !failed.0.contains(address)
-            && !ui_only.0.contains(address)
+    let next = ways.iter().find(|w| {
+        w.see_through
+            && w.distance <= w.load_distance
+            && (underway.is_empty() || w.distance <= NEAR)
+            && !underway.contains(&w.address)
+            && !loaded(&w.address)
+            && !failed.0.contains(&w.address)
+            && !ui_only.0.contains(&w.address)
     });
-    if let Some((address, ..)) = next {
-        commands.spawn(fetch(address.clone(), Purpose::Prefetch));
+    if let Some(way) = next {
+        commands.spawn(fetch(way.address.clone(), Purpose::Prefetch));
     }
 }
 
@@ -1038,6 +1065,72 @@ pub(crate) mod tests {
             0
         );
         assert!(crosses_early(&from));
+    }
+
+    /// Whether the Meadow loads with the player at `z`, its Portal at -3 m having `portal`.
+    fn loads_ahead(name: &str, portal: &str, z: f32) -> bool {
+        let mut app = walking_app();
+        travel(&mut app, &to_the_meadow(name, "", portal));
+        // From far away first, as a Place that already loaded near the spawn is kept for longer.
+        for at in [FAR_AWAY, Vec3::new(0.0, 0.0, z)] {
+            for _ in 0..3 {
+                stand(&mut app, at);
+                app.update();
+            }
+        }
+        let mut fetching = app.world_mut().query::<&Fetching>();
+        let fetching = fetching.iter(app.world()).next().is_some();
+        let mut pending = app.world_mut().query::<&Pending>();
+        let pending = pending.iter(app.world()).next().is_some();
+        fetching || pending || loaded(&mut app, "meadow").is_some()
+    }
+
+    #[test]
+    fn a_portal_loads_ahead_within_its_own_distance() {
+        assert!(loads_ahead("distance-default", "", 4.0));
+        assert!(!loads_ahead("distance-default", "", 7.0));
+        let two = ", load_distance = 2.0";
+        assert!(loads_ahead("distance-two", two, -1.5));
+        assert!(!loads_ahead("distance-two", two, 0.0));
+        let none = ", load_distance = None";
+        assert!(loads_ahead("distance-none", none, 5000.0));
+    }
+
+    #[test]
+    fn a_near_portal_doesnt_wait_for_a_far_one_to_load() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        run_until(&mut app, FAR_AWAY, |app| loaded(app, "meadow").is_none());
+        let root = app
+            .world()
+            .resource::<Status>()
+            .current
+            .as_ref()
+            .unwrap()
+            .root;
+        let mut portals = app.world_mut().query::<(&mut Portal, &ChildOf)>();
+        for (mut portal, parent) in portals.iter_mut(app.world_mut()) {
+            if parent.parent() == root && portal.target.contains("volume") {
+                portal.load_distance = f32::INFINITY;
+            }
+        }
+        let loading = |app: &mut App| {
+            let mut fetching = app.world_mut().query::<&Fetching>();
+            fetching.iter(app.world()).count()
+        };
+        // A load that never ends.
+        let volume = Address::parse(&example("materials/volume")).unwrap();
+        app.world_mut().spawn(Fetching {
+            task: AsyncComputeTaskPool::get().spawn(std::future::pending()),
+            address: volume,
+            purpose: Purpose::Prefetch,
+        });
+        stand(&mut app, FAR_AWAY);
+        app.update();
+        assert_eq!(loading(&mut app), 1);
+        run_until(&mut app, NEAR_THE_MEADOW, |app| {
+            loaded(app, "meadow").is_some()
+        });
     }
 
     #[test]

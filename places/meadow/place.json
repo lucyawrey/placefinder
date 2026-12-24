@@ -5,6 +5,6 @@
   "capture_mouse": true,
   "spawn": { "center": [0, 0, 4] },
   "portals": [
-    { "target": "..#meadow", "name": "home", "center": [0, 1, -6], "size": [1.5, 2], "yaw": 180 }
+    { "target": "..#meadow", "name": "home", "center": [0, 1, -6], "size": [1.5, 2] }
   ]
 }

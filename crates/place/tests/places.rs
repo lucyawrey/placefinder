@@ -107,8 +107,7 @@ fn refuses_other_manifest_versions_but_reads_any_patch() {
 
 #[test]
 fn refuses_two_portals_with_one_name() {
-    let portal =
-        "(target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0), name = \"gate\")";
+    let portal = "(target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0), name = \"gate\")";
     let manifest = format!("{}\nportals = [{portal}, {portal}]", versioned("\"0.3.0\""));
     let address = temp_place("duplicate", &[("place.con", &manifest)]);
     assert!(matches!(
@@ -264,4 +263,26 @@ labels = [(text = "Hello", center = (0.0, 2.0, 0.0), yaw = 90.0)]"#;
     assert!(!place.portals[1].show_label);
     assert_eq!(place.labels[0].text, "Hello");
     assert_eq!((place.labels[0].yaw, place.labels[0].height), (90.0, 0.25));
+}
+
+#[test]
+fn a_portal_can_have_its_own_load_distance_or_no_limit_but_not_zero() {
+    let con = |distance: &str| {
+        let portal =
+            format!("(target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0){distance})");
+        let manifest = format!("{}\nportals = [{portal}]", versioned("\"0.3.0\""));
+        load(&temp_place("load-distance", &[("place.con", &manifest)]))
+            .map(|(_, manifest)| manifest.portals[0].load_distance)
+    };
+    assert_eq!(con("").unwrap(), Some(8.0));
+    assert_eq!(con(", load_distance = 2.5").unwrap(), Some(2.5));
+    assert_eq!(con(", load_distance = None").unwrap(), None);
+    assert!(matches!(
+        con(", load_distance = 0.0"),
+        Err(LoadError::Manifest(ManifestError::LoadDistance(_)))
+    ));
+    let json = r#"{"version": "0.3.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
+        "portals": [{"target": "../b", "center": [1, 2, 3], "size": [1, 2], "load_distance": null}]}"#;
+    let (_, manifest) = load(&temp_place("load-distance-json", &[("place.json", json)])).unwrap();
+    assert_eq!(manifest.portals[0].load_distance, None);
 }

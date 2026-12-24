@@ -59,8 +59,8 @@ pub struct Portal {
     pub size: [f64; 2],
     /// What other Portals' targets link to, as the fragment in `place#name`.
     pub name: Option<String>,
-    /// Degrees about the vertical axis, counter-clockwise from above; at 0 the front, which
-    /// players walk in through, faces +Z.
+    /// Degrees about the vertical axis, counter-clockwise from above; at 0 the front faces +Z.
+    /// Walking into a Portal's front comes out of the front of the one it links to.
     pub yaw: f64,
     /// Replaces the target Place's name on the Portal's sign.
     pub label: Option<String>,
@@ -69,6 +69,10 @@ pub struct Portal {
     pub see_through: bool,
     /// Replaces the Place's own `cross_early`.
     pub cross_early: Option<bool>,
+    /// Whether there's nothing to see or walk into from behind.
+    pub one_sided: bool,
+    /// How near the player comes, in metres, before the destination loads; `None` is no limit.
+    pub load_distance: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -87,6 +91,7 @@ pub enum ManifestError {
     Invalid(String),
     Version(String),
     DuplicatePortal(String),
+    LoadDistance(f64),
     SceneAndUi,
     NoSceneOrUi,
     NoSpawn,
@@ -104,6 +109,9 @@ impl fmt::Display for ManifestError {
             }
             ManifestError::DuplicatePortal(name) => {
                 f.write_str(&Text::duplicate_portal_name.fill(&[("name", name)]))
+            }
+            ManifestError::LoadDistance(distance) => {
+                f.write_str(&Text::bad_load_distance.fill(&[("distance", distance)]))
             }
             ManifestError::SceneAndUi => f.write_str(Text::scene_and_ui.get()),
             ManifestError::NoSceneOrUi => f.write_str(Text::no_scene_or_ui.get()),
@@ -145,6 +153,10 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
         if names.clone().take(i).any(|n| n == name) {
             return Err(ManifestError::DuplicatePortal(name.clone()));
         }
+    }
+    let mut distances = manifest.portals.iter().filter_map(|p| p.load_distance);
+    if let Some(bad) = distances.find(|d| *d <= 0.0) {
+        return Err(ManifestError::LoadDistance(bad));
     }
     match (&manifest.scene, &manifest.ui) {
         (Some(_), Some(_)) => return Err(ManifestError::SceneAndUi),

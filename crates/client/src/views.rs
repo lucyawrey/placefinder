@@ -11,7 +11,7 @@ use bevy::transform::helper::TransformHelper;
 
 use crate::cuts::{Cut, Cuts, CutsPlugin, Rect3d};
 use crate::loading::Loading;
-use crate::places::{PREFETCH_DISTANCE, Place, Status};
+use crate::places::{Place, Status};
 use crate::player::{Player, Showing};
 use crate::portals::{self, Portal, PortalPanel};
 use crate::ready::Ready;
@@ -157,7 +157,7 @@ struct Wanted {
 }
 
 /// Spawns, moves and removes the views of the current Place's open Portals: those within the
-/// prefetch distance whose destination is ready. Each viewer gets its own view of each it can
+/// Portal's load distance whose destination is ready. Each viewer gets its own view of each it can
 /// see.
 fn update_views(
     status: Res<Status>,
@@ -198,7 +198,7 @@ fn update_views(
             .current
             .as_ref()
             .filter(|c| c.root == parent.parent() && portal.see_through && !loading.0)
-            .filter(|_| entrance.translation.distance(player.translation) <= PREFETCH_DISTANCE)
+            .filter(|_| portal.distance(entrance, player.translation) <= portal.load_distance)
             .and_then(|c| c.address.resolve(&portal.target).ok())
             .and_then(|address| {
                 let key = address.without_fragment();
@@ -245,6 +245,9 @@ fn update_views(
                     .transform_point3(eye.translation())
                     .z
                     .signum();
+                if portal.one_sided && side < 0.0 {
+                    continue;
+                }
                 let normal = exit.rotation * Vec3::Z * -side;
                 let exit = Exit {
                     through: portals::through(entrance, exit),
