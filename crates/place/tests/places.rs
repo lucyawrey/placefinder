@@ -101,7 +101,7 @@ fn refuses_other_manifest_versions_but_reads_any_patch() {
             "{version}"
         );
     }
-    let address = temp_place("patch", &[("place.con", &versioned("\"0.2.7\""))]);
+    let address = temp_place("patch", &[("place.con", &versioned("\"0.3.7\""))]);
     assert!(load(&address).is_ok());
 }
 
