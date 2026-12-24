@@ -12,7 +12,7 @@ use motor::{Input, Settings, State};
 use crate::labels::TextQuad;
 use crate::loading::{Loading, loading};
 use crate::places::{Arrived, Place, Status, Traveling};
-use crate::portals::{self, PortalPanel, Pose};
+use crate::portals::{self, PortalBack, PortalPanel, Pose};
 use crate::sky;
 use crate::views::Viewer;
 
@@ -57,6 +57,10 @@ impl Player {
     /// Radians about the vertical axis; at 0 the player faces -Z.
     pub fn yaw(&self) -> f32 {
         self.yaw
+    }
+
+    pub fn feet(&self) -> Vec3 {
+        self.state.feet
     }
 
     pub fn velocity(&self) -> Vec3 {
@@ -238,7 +242,10 @@ struct Building(Task<motor::World>);
 fn build_world(
     spawned: Query<Entity, With<SceneSpawned>>,
     meshes: Res<Assets<Mesh>>,
-    solids: Query<(Entity, &Mesh3d, &GlobalTransform), (Without<PortalPanel>, Without<TextQuad>)>,
+    solids: Query<
+        (Entity, &Mesh3d, &GlobalTransform),
+        (Without<PortalPanel>, Without<PortalBack>, Without<TextQuad>),
+    >,
     parents: Query<&ChildOf>,
     mut commands: Commands,
 ) {

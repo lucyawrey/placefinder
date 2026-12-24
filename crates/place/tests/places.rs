@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use place::fetch::FetchError;
 use place::manifest::ManifestError;
-use place::{Address, LoadError, load};
+use place::{Address, Back, LoadError, Sides, load};
 
 fn example(name: &str) -> Address {
     Address::folder(
@@ -253,14 +253,16 @@ scene = "s.gltf"
 spawn = (center = (0.0, 0.0, 0.0))
 portals = [
     (target = "b", center = (0.0, 1.0, 0.0), size = (1.0, 2.0), label = "To B")
-    (target = "c", center = (2.0, 1.0, 0.0), size = (1.0, 2.0), show_label = false)
+    (target = "c", center = (2.0, 1.0, 0.0), size = (1.0, 2.0), show_label = Sides.Front, back = Back.Solid)
 ]
 labels = [(text = "Hello", center = (0.0, 2.0, 0.0), yaw = 90.0)]"#;
     let (_, place) = load(&temp_place("labels", &[("place.con", manifest)])).unwrap();
     assert_eq!(place.portals[0].label.as_deref(), Some("To B"));
-    assert!(place.portals[0].show_label);
+    assert_eq!(place.portals[0].show_label, Sides::Both);
+    assert_eq!(place.portals[0].back, Back::Portal);
     assert_eq!(place.portals[1].label, None);
-    assert!(!place.portals[1].show_label);
+    assert_eq!(place.portals[1].show_label, Sides::Front);
+    assert_eq!(place.portals[1].back, Back::Solid);
     assert_eq!(place.labels[0].text, "Hello");
     assert_eq!((place.labels[0].yaw, place.labels[0].height), (90.0, 0.25));
 }

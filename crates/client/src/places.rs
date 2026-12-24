@@ -613,6 +613,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::loading::Loading;
+    use crate::player::Collision;
     use crate::ready::Ready;
 
     /// The client's Place loading with no window or GPU.
@@ -1094,6 +1095,44 @@ pub(crate) mod tests {
         assert!(!loads_ahead("distance-two", two, 0.0));
         let none = ", load_distance = None";
         assert!(loads_ahead("distance-none", none, 5000.0));
+    }
+
+    /// Where a player standing at `z` is after a tick, by a Portal at -3 m with this `back`.
+    fn held_at(back: &str, ready: bool, z: f32) -> f32 {
+        let mut app = walking_app();
+        travel(
+            &mut app,
+            &to_the_meadow(
+                &format!("back-{back}"),
+                "",
+                &format!(", back = Back.{back}"),
+            ),
+        );
+        run_until(&mut app, Vec3::ZERO, |app| {
+            let collision = app.world().resource::<Collision>();
+            matches!(collision, Collision::Built(_))
+                && !app.world().resource::<Loading>().0
+                && loaded(app, "meadow").is_some()
+        });
+        if !ready {
+            app.insert_resource(AllReady(false));
+            let meadow = loaded(&mut app, "meadow").unwrap();
+            app.world_mut().entity_mut(meadow).remove::<Ready>();
+        }
+        stand(&mut app, Vec3::new(0.0, 0.0, z));
+        app.world_mut().run_schedule(FixedUpdate);
+        let mut query = app.world_mut().query::<&Player>();
+        query.single(app.world()).unwrap().feet().z
+    }
+
+    #[test]
+    fn a_solid_back_blocks_from_behind_and_from_the_front_only_while_shut() {
+        // The body's radius is 0.3 m.
+        let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+        assert!(near(held_at("Solid", true, -3.1), -3.3));
+        assert!(near(held_at("Solid", true, -2.9), -2.9));
+        assert!(near(held_at("Solid", false, -2.9), -2.7));
+        assert!(near(held_at("None", true, -3.1), -3.1));
     }
 
     #[test]

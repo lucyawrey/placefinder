@@ -8,6 +8,7 @@ use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::math::{Affine3A, Vec3A};
 use bevy::prelude::*;
 use bevy::transform::helper::TransformHelper;
+use place::Back;
 
 use crate::cuts::{Cut, Cuts, CutsPlugin, Rect3d};
 use crate::loading::Loading;
@@ -245,7 +246,7 @@ fn update_views(
                     .transform_point3(eye.translation())
                     .z
                     .signum();
-                if portal.one_sided && side < 0.0 {
+                if portal.back != Back::Portal && side < 0.0 {
                     continue;
                 }
                 let normal = exit.rotation * Vec3::Z * -side;

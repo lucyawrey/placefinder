@@ -51,6 +51,25 @@ pub struct Spawn {
     pub yaw: f64,
 }
 
+/// What a Portal is from behind.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum Back {
+    /// Also a Portal, which comes out of the back of the one it links to.
+    Portal,
+    /// A panel that blocks the player.
+    Solid,
+    /// Nothing, as for a frame in the scene with its own back.
+    None,
+}
+
+/// Where a Portal's sign shows.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum Sides {
+    Both,
+    Front,
+    None,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Portal {
     pub target: String,
@@ -64,13 +83,12 @@ pub struct Portal {
     pub yaw: f64,
     /// Replaces the target Place's name on the Portal's sign.
     pub label: Option<String>,
-    pub show_label: bool,
+    pub show_label: Sides,
     /// Whether the destination loads ahead and shows through the Portal.
     pub see_through: bool,
     /// Replaces the Place's own `cross_early`.
     pub cross_early: Option<bool>,
-    /// Whether there's nothing to see or walk into from behind.
-    pub one_sided: bool,
+    pub back: Back,
     /// How near the player comes, in metres, before the destination loads; `None` is no limit.
     pub load_distance: Option<f64>,
 }

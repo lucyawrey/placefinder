@@ -6,6 +6,18 @@ enum Sky {
   None
 }
 
+enum Back {
+  Portal
+  Solid
+  None
+}
+
+enum Sides {
+  Both
+  Front
+  None
+}
+
 class Portal(
   target: String
   center: (Float, Float, Float)
@@ -13,10 +25,10 @@ class Portal(
   name: String? = None
   yaw: Float = 0.0
   label: String? = None
-  show_label: Bool = true
+  show_label: Sides = Sides.Both
   see_through: Bool = true
   cross_early: Bool? = None
-  one_sided: Bool = false
+  back: Back = Back.Portal
   load_distance: Float? = 8.0
 )
 

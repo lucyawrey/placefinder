@@ -3,14 +3,15 @@ use std::f32::consts::{PI, TAU};
 use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
-use place::{Address, Manifest, manifest};
+use motor::Settings;
+use place::{Address, Back, Manifest, Sides, manifest};
 
 use crate::labels::{WorldText, sign_height};
 use crate::loading::Loading;
 use crate::places::{
     Arrived, Failed, Place, Prefetching, Spawned, Status, Travel, Traveling, UiOnly,
 };
-use crate::player::{Eye, Movement, Placing, Player};
+use crate::player::{Collision, Eye, Movement, Placing, Player, Walking};
 use crate::ready::Ready;
 
 /// Shows each Portal in the manifest as a glowing panel and travels when the player walks through.
@@ -24,6 +25,7 @@ impl Plugin for PortalsPlugin {
         app.init_resource::<PlaceNames>()
             .init_resource::<LastEye>()
             .add_systems(Startup, make_looks)
+            .add_systems(FixedUpdate, hold_off.after(Walking))
             .add_systems(
                 Update,
                 (
@@ -45,7 +47,7 @@ pub struct Portal {
     pub half_size: Vec2,
     pub see_through: bool,
     cross_early: bool,
-    pub one_sided: bool,
+    pub back: Back,
     /// In metres, infinite for no limit.
     pub load_distance: f32,
 }
@@ -63,6 +65,9 @@ impl Portal {
 #[derive(Component)]
 pub struct PortalPanel;
 
+#[derive(Component)]
+pub struct PortalBack;
+
 /// What a closed Portal's panel is made of.
 #[derive(Resource)]
 pub struct Looks {
@@ -73,6 +78,8 @@ pub struct Looks {
     pub failed: Handle<StandardMaterial>,
     /// Never opens into a view.
     pub solid: Handle<StandardMaterial>,
+    /// A solid back.
+    back: Handle<StandardMaterial>,
 }
 
 const GLOW: LinearRgba = LinearRgba::rgb(0.5, 1.2, 2.5);
@@ -140,12 +147,11 @@ fn way_out(portal: &manifest::Portal) -> Transform {
 }
 
 /// Whether an eye that moved from `last` to `eye` went through the Portal at `portal`, with any of
-/// a body `height` tall standing at `feet` within the opening. A one-sided Portal isn't there from
-/// behind.
+/// a body `height` tall standing at `feet` within the opening.
 fn crosses(
     portal: &Transform,
     half_size: Vec2,
-    one_sided: bool,
+    back: Back,
     [last, eye]: [Vec3; 2],
     feet: Vec3,
     height: f32,
@@ -153,11 +159,27 @@ fn crosses(
     let to_portal = portal.compute_affine().inverse();
     let [from, to, feet] = [last, eye, feet].map(|p| to_portal.transform_point3(p));
     let behind = from.z <= 0.0;
-    if behind == (to.z <= 0.0) || (behind && one_sided) || from.distance(to) > LONGEST_STEP {
+    if behind == (to.z <= 0.0)
+        || (behind && back != Back::Portal)
+        || from.distance(to) > LONGEST_STEP
+    {
         return false;
     }
     let at = from.lerp(to, from.z / (from.z - to.z));
     at.x.abs() <= half_size.x && feet.y <= half_size.y && feet.y + height >= -half_size.y
+}
+
+/// How far a body `height` tall standing at `feet` has to move to be `radius` from the Portal at
+/// `portal`, as from a wall of its size.
+fn push(portal: &Transform, half_size: Vec2, feet: Vec3, height: f32, radius: f32) -> Vec3 {
+    let feet = portal.compute_affine().inverse().transform_point3(feet);
+    if feet.y >= half_size.y || feet.y + height <= -half_size.y {
+        return Vec3::ZERO;
+    }
+    let beside = feet.x - feet.x.clamp(-half_size.x, half_size.x);
+    let off = Vec3::new(beside, 0.0, feet.z);
+    let away = off.try_normalize().unwrap_or(Vec3::NEG_Z);
+    portal.rotation * away * (radius - off.length()).max(0.0)
 }
 
 /// A body's feet, facing and velocity in the frame of the Portal at `portal`.
@@ -222,6 +244,14 @@ struct TakesName {
     address: Address,
     /// What the sign shows if the name can't be fetched.
     fallback: String,
+    sides: Sides,
+}
+
+fn portal_sign(text: &str, sides: Sides) -> WorldText {
+    WorldText {
+        two_sided: sides == Sides::Both,
+        ..WorldText::sign(text, LABEL_HEIGHT)
+    }
 }
 
 /// The names of Places seen this session, so signs show them as soon as they spawn.
@@ -257,7 +287,7 @@ const MAX_NAME_FETCHES: usize = 4;
 
 /// What a Portal's sign shows, and whether it shows the target Place's name in its place.
 fn first_label(portal: &manifest::Portal) -> Option<(&str, bool)> {
-    if !portal.show_label {
+    if portal.show_label == Sides::None {
         return None;
     }
     Some(match &portal.label {
@@ -301,11 +331,16 @@ fn make_looks(mut materials: ResMut<Assets<StandardMaterial>>, mut commands: Com
         alpha_mode: AlphaMode::Opaque,
         ..glowing.clone()
     };
+    let back = StandardMaterial {
+        base_color: Color::srgb(0.12, 0.14, 0.18),
+        ..default()
+    };
     commands.insert_resource(Looks {
         closed: materials.add(glowing.clone()),
         loading: materials.add(glowing),
         failed: materials.add(failed),
         solid: materials.add(solid),
+        back: materials.add(back),
     });
 }
 
@@ -368,8 +403,8 @@ fn spawn_portals(
             let size = Vec2::from_array(portal.size.map(|v| v as f32));
             // The panels' materials draw only the front of a face.
             let mut panel = Rectangle::from_size(size).mesh().build();
-            if !portal.one_sided {
-                let back = panel.clone().rotated_by(Quat::from_rotation_y(PI));
+            let back = panel.clone().rotated_by(Quat::from_rotation_y(PI));
+            if portal.back == Back::Portal {
                 panel.merge(&back).expect("both have the same attributes");
             }
             let entity = commands
@@ -379,7 +414,7 @@ fn spawn_portals(
                         half_size: size / 2.0,
                         see_through: portal.see_through,
                         cross_early: portal.cross_early.unwrap_or(spawned.manifest.cross_early),
-                        one_sided: portal.one_sided,
+                        back: portal.back,
                         load_distance: portal.load_distance.map_or(f32::INFINITY, |d| d as f32),
                     },
                     frame(portal),
@@ -392,21 +427,29 @@ fn spawn_portals(
                     MeshMaterial3d(looks.closed.clone()),
                 ))
                 .id();
+            if portal.back == Back::Solid {
+                commands.entity(entity).with_child((
+                    PortalBack,
+                    Mesh3d(meshes.add(back)),
+                    MeshMaterial3d(looks.back.clone()),
+                ));
+            }
             if let Some((text, _)) = first_label(portal) {
                 let y = size.y / 2.0 + LABEL_GAP + sign_height(LABEL_HEIGHT) / 2.0;
                 let mut sign = commands.spawn((Transform::from_xyz(0.0, y, 0.0), ChildOf(entity)));
                 match name_source(portal, &spawned.address) {
                     Some(address) => {
                         if let Some(name) = names.get(&address) {
-                            sign.insert(WorldText::sign(name, LABEL_HEIGHT));
+                            sign.insert(portal_sign(name, portal.show_label));
                         }
                         sign.insert(TakesName {
                             address,
                             fallback: text.into(),
+                            sides: portal.show_label,
                         });
                     }
                     None => {
-                        sign.insert(WorldText::sign(text, LABEL_HEIGHT));
+                        sign.insert(portal_sign(text, portal.show_label));
                     }
                 }
             }
@@ -469,7 +512,7 @@ fn fetch_names(
                     let text = name.as_ref().unwrap_or(&takes_name.fallback);
                     commands
                         .entity(sign)
-                        .insert(WorldText::sign(text, LABEL_HEIGHT));
+                        .insert(portal_sign(text, takes_name.sides));
                 }
             }
         }
@@ -494,6 +537,38 @@ fn lets_through(
         || failed.0.contains(&address)
         || ui_only.0.contains(&address)
         || ready.iter().any(|p| p.address == address)
+}
+
+/// Keeps the body off each solid back: from behind, and from the front while the Portal is shut.
+fn hold_off(
+    loading: Res<Loading>,
+    failed: Res<Failed>,
+    ui_only: Res<UiOnly>,
+    ready: Query<&Place, With<Ready>>,
+    portals: Query<(&Portal, &Transform, &ChildOf), Without<Player>>,
+    status: Res<Status>,
+    mut player: Single<(&Transform, &mut Player)>,
+    collision: Res<Collision>,
+    movement: Res<Movement>,
+) {
+    let (Some(current), Collision::Built(world), false) = (&status.current, &*collision, loading.0)
+    else {
+        return;
+    };
+    let (drawn, player) = &mut *player;
+    for (portal, at, parent) in &portals {
+        if portal.back != Back::Solid || parent.parent() != current.root {
+            continue;
+        }
+        // Where the body was last drawn, since `enter` compares that: a tick may already be past
+        // the Portal of a player who is about to cross it.
+        let behind = (at.rotation.inverse() * (drawn.translation - at.translation)).z <= 0.0;
+        if behind || !lets_through(portal, &current.address, &ready, &failed, &ui_only) {
+            let Settings { height, radius, .. } = movement.0;
+            let by = push(at, portal.half_size, player.feet(), height, radius);
+            player.shift(world, &movement.0, by);
+        }
+    }
 }
 
 fn enter(
@@ -522,7 +597,7 @@ fn enter(
             && crosses(
                 &entrance,
                 portal.half_size,
-                portal.one_sided,
+                portal.back,
                 [last, eye],
                 feet,
                 movement.0.height,
@@ -545,7 +620,7 @@ mod tests {
     use super::*;
     use crate::places::tests::{app_with, example, travel};
 
-    fn portal(target: &str, label: Option<&str>, show_label: bool) -> manifest::Portal {
+    fn portal(target: &str, label: Option<&str>, show_label: Sides) -> manifest::Portal {
         manifest::Portal {
             target: target.into(),
             center: [0.0; 3],
@@ -556,7 +631,7 @@ mod tests {
             show_label,
             see_through: true,
             cross_early: None,
-            one_sided: false,
+            back: Back::Portal,
             load_distance: Some(8.0),
         }
     }
@@ -564,22 +639,25 @@ mod tests {
     #[test]
     fn a_sign_shows_its_label_else_the_target_or_its_name() {
         assert_eq!(
-            first_label(&portal("a", Some("To A"), true)),
+            first_label(&portal("a", Some("To A"), Sides::Both)),
             Some(("To A", false))
         );
-        assert_eq!(first_label(&portal("a", None, true)), Some(("a", true)));
-        assert_eq!(first_label(&portal("a", Some("To A"), false)), None);
+        assert_eq!(
+            first_label(&portal("a", None, Sides::Both)),
+            Some(("a", true))
+        );
+        assert_eq!(first_label(&portal("a", Some("To A"), Sides::None)), None);
     }
 
     #[test]
     fn fetches_each_needed_name_once() {
         let here = Address::folder("/places/home");
         let portals = [
-            portal("a", None, true),
-            portal("./a", None, true),
-            portal("b", Some("To B"), true),
-            portal("c", None, false),
-            portal("d", None, true),
+            portal("a", None, Sides::Both),
+            portal("./a", None, Sides::Both),
+            portal("b", Some("To B"), Sides::Both),
+            portal("c", None, Sides::None),
+            portal("d", None, Sides::Both),
         ];
         let expected = ["a", "d"].map(|t| here.resolve(t).unwrap());
         assert_eq!(names_to_fetch(&portals, &here), expected);
@@ -587,7 +665,7 @@ mod tests {
 
     /// A manifest with one Portal named `gate` at `center`, turned `yaw` degrees.
     fn linked(center: [f64; 3], yaw: f64) -> Manifest {
-        let mut gate = portal("x", None, true);
+        let mut gate = portal("x", None, Sides::Both);
         gate.name = Some("gate".into());
         gate.center = center;
         gate.size = [1.5, 2.0];
@@ -679,30 +757,33 @@ mod tests {
 
     /// Whether a player 1.8 m tall, their eye 1.6 m up, crosses a Portal 1.5 m wide and 2 m tall
     /// standing on the ground at the origin, as their feet go from `from` to `to`.
-    fn walks_through(one_sided: bool, from: Vec3, to: Vec3) -> bool {
+    fn walks_through(back: Back, from: Vec3, to: Vec3) -> bool {
         let gate = frame(&linked([0.0, 1.0, 0.0], 0.0).portals[0]);
         let eyes = [from, to].map(|feet| feet + Vec3::Y * 1.6);
-        crosses(&gate, Vec2::new(0.75, 1.0), one_sided, eyes, to, 1.8)
+        crosses(&gate, Vec2::new(0.75, 1.0), back, eyes, to, 1.8)
     }
 
     #[test]
     fn walking_through_crosses_from_either_side() {
         let (front, behind) = (Vec3::new(0.7, 0.0, 0.05), Vec3::new(0.7, 0.0, -0.05));
-        assert!(walks_through(false, front, behind));
-        assert!(walks_through(false, behind, front));
-        assert!(!walks_through(false, front, front * 0.5));
+        assert!(walks_through(Back::Portal, front, behind));
+        assert!(walks_through(Back::Portal, behind, front));
+        assert!(!walks_through(Back::Portal, front, front * 0.5));
     }
 
     #[test]
-    fn a_one_sided_portal_crosses_only_from_the_front() {
+    fn a_portal_with_a_solid_back_or_none_crosses_only_from_the_front() {
         let (front, behind) = (Vec3::new(0.7, 0.0, 0.05), Vec3::new(0.7, 0.0, -0.05));
-        assert!(walks_through(true, front, behind));
-        assert!(!walks_through(true, behind, front));
+        for back in [Back::Solid, Back::None] {
+            assert!(walks_through(back, front, behind));
+            assert!(!walks_through(back, behind, front));
+        }
     }
 
     #[test]
     fn passing_beside_or_over_doesnt_cross_but_jumping_through_does() {
-        let step = |x, y| walks_through(false, Vec3::new(x, y, 0.05), Vec3::new(x, y, -0.05));
+        let step =
+            |x, y| walks_through(Back::Portal, Vec3::new(x, y, 0.05), Vec3::new(x, y, -0.05));
         assert!(!step(0.8, 0.0));
         assert!(!step(0.0, 2.1));
         assert!(step(0.0, 1.0));
@@ -711,7 +792,7 @@ mod tests {
     #[test]
     fn a_sudden_jump_across_doesnt_cross() {
         assert!(!walks_through(
-            false,
+            Back::Portal,
             Vec3::new(0.0, 0.0, 0.4),
             Vec3::new(0.0, 0.0, -0.4)
         ));
