@@ -9,7 +9,7 @@ enum Sky {
 class Portal(
   target: String
   center: (Float, Float, Float)
-  size: (Float, Float, Float)
+  size: (Float, Float)
   name: String? = None
   yaw: Float = 0.0
   label: String? = None

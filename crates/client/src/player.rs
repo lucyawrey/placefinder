@@ -12,7 +12,7 @@ use motor::{Input, Settings, State};
 
 use crate::labels::TextQuad;
 use crate::places::{Arrived, Place, Status, Traveling};
-use crate::portals::{self, PortalBox, Pose};
+use crate::portals::{self, PortalPanel, Pose};
 use crate::sky::{self, Gradient};
 use crate::views::Viewer;
 
@@ -24,6 +24,7 @@ impl Plugin for PlayerPlugin {
         app.init_resource::<Movement>()
             .init_resource::<Collision>()
             .add_systems(Startup, spawn)
+            .add_systems(Update, show.in_set(Placing).before(Traveling))
             .add_systems(
                 Update,
                 // Same frame as arrival, before the scene spawns and marks itself ready.
@@ -104,7 +105,12 @@ pub struct Arriving;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Walking;
 
-/// Where `show` runs, drawing the player from their feet.
+/// Puts the player where they're drawn this frame, before anything travels, so walking through a
+/// Portal arrives in the same frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Placing;
+
+/// Where `show` runs again, for a player who arrived this frame.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Showing;
 
@@ -236,7 +242,7 @@ struct Building(Task<motor::World>);
 fn build_world(
     spawned: Query<Entity, With<SceneSpawned>>,
     meshes: Res<Assets<Mesh>>,
-    solids: Query<(Entity, &Mesh3d, &GlobalTransform), (Without<PortalBox>, Without<TextQuad>)>,
+    solids: Query<(Entity, &Mesh3d, &GlobalTransform), (Without<PortalPanel>, Without<TextQuad>)>,
     parents: Query<&ChildOf>,
     mut commands: Commands,
 ) {

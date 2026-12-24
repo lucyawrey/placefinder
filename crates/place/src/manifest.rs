@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::Text;
 
 /// The manifest version this client reads: manifests with the same `x.y` and any `z`.
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.3.0";
 
 const CLASS: &str = include_str!("place.check");
 
@@ -53,7 +53,8 @@ pub struct Spawn {
 pub struct Portal {
     pub target: String,
     pub center: Point,
-    pub size: Point,
+    /// Width and height, in metres.
+    pub size: [f64; 2],
     /// What other Portals' targets link to, as the fragment in `place#name`.
     pub name: Option<String>,
     /// Degrees about the vertical axis, counter-clockwise from above; at 0 the front, which

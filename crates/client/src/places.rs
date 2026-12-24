@@ -678,7 +678,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_missing_or_invalid_ui_fails_like_a_missing_scene() {
-        let manifest = "version = \"0.2.0\"\nname = \"A\"\nui = \"page.cml\"";
+        let manifest = "version = \"0.3.0\"\nname = \"A\"\nui = \"page.cml\"";
         let failing = [
             temp_place("missing-ui", &[("place.con", manifest)]),
             temp_place(
@@ -700,7 +700,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_failed_load_keeps_the_current_place() {
-        let manifest = "version = \"0.2.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))";
+        let manifest = "version = \"0.3.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))";
         let failing = [
             temp_place("missing-scene", &[("place.con", manifest)]),
             temp_place("invalid", &[("place.con", "name = 3")]),
@@ -758,7 +758,16 @@ pub(crate) mod tests {
     // Home's Portal to the Meadow is at (0, 1, -6), and its spawn 10 m from it.
     const NEAR_THE_MEADOW: Vec3 = Vec3::new(0.0, 0.0, -3.0);
     const FAR_AWAY: Vec3 = Vec3::new(0.0, 0.0, 30.0);
-    const IN_THE_MEADOW_PORTAL: Vec3 = Vec3::new(0.0, 0.0, -6.0);
+    const BEFORE_THE_MEADOW_PORTAL: Vec3 = Vec3::new(0.0, 0.0, -5.9);
+    const PAST_THE_MEADOW_PORTAL: Vec3 = Vec3::new(0.0, 0.0, -6.1);
+
+    /// Passes the Portal's plane in the last of two frames.
+    fn walk_through_to_the_meadow(app: &mut App) {
+        for feet in [BEFORE_THE_MEADOW_PORTAL, PAST_THE_MEADOW_PORTAL] {
+            stand(app, feet);
+            app.update();
+        }
+    }
 
     #[test]
     fn walking_toward_a_portal_loads_its_destination_and_walking_away_drops_it() {
@@ -783,8 +792,7 @@ pub(crate) mod tests {
             loaded(app, "meadow").is_some()
         });
         let meadow = loaded(&mut app, "meadow");
-        stand(&mut app, IN_THE_MEADOW_PORTAL);
-        app.update();
+        walk_through_to_the_meadow(&mut app);
         let status = app.world().resource::<Status>();
         assert_eq!(status.loading, None);
         assert_eq!(current(&app), format!("{}#home", example("meadow")));
@@ -807,10 +815,9 @@ pub(crate) mod tests {
         travel(&mut app, &example(""));
         run_until(&mut app, FAR_AWAY, |_| true);
         app.update();
-        stand(&mut app, IN_THE_MEADOW_PORTAL);
-        app.update();
+        walk_through_to_the_meadow(&mut app);
         assert!(app.world().resource::<Status>().loading.is_some());
-        run_until(&mut app, IN_THE_MEADOW_PORTAL, |app| {
+        run_until(&mut app, PAST_THE_MEADOW_PORTAL, |app| {
             app.world().resource::<Status>().loading.is_none()
         });
         assert_eq!(current(&app), format!("{}#home", example("meadow")));

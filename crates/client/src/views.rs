@@ -1,4 +1,4 @@
-use bevy::camera::primitives::{Frustum, Sphere};
+use bevy::camera::primitives::Sphere;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{
     Camera3dDepthLoadOp, CameraMainTextureUsages, CameraOutputMode, CameraProjection,
@@ -12,7 +12,7 @@ use bevy::transform::helper::TransformHelper;
 use crate::cuts::{Cut, Cuts, CutsPlugin, Rect3d};
 use crate::places::{PREFETCH_DISTANCE, Place, Status};
 use crate::player::{Player, Showing};
-use crate::portals::{self, Portal, PortalBox};
+use crate::portals::{self, Portal, PortalPanel};
 use crate::sky::{self, Gradient};
 
 /// Shows, through each open Portal near the player, its destination as seen from where the player
@@ -158,14 +158,13 @@ fn update_views(
     status: Res<Status>,
     places: Query<(Entity, &Place)>,
     portals: Query<(Entity, &Portal, &Transform, &ChildOf, &Children), Without<View>>,
-    mut boxes: Query<&mut Visibility, With<PortalBox>>,
+    mut panels: Query<&mut Visibility, With<PortalPanel>>,
     player: Single<&Transform, (With<Player>, Without<View>)>,
     mut viewers: Query<
         (
             Entity,
             &mut Camera,
             &Projection,
-            &Frustum,
             &RenderTarget,
             &Msaa,
             &CameraMainTextureUsages,
@@ -208,7 +207,7 @@ fn update_views(
             Visibility::Inherited
         };
         for child in children {
-            if let Ok(mut shown) = boxes.get_mut(*child) {
+            if let Ok(mut shown) = panels.get_mut(*child) {
                 shown.set_if_neq(visibility);
             }
         }
@@ -217,11 +216,13 @@ fn update_views(
         }
     }
 
-    for (viewer, mut camera, projection, frustum, target, msaa, usages) in &mut viewers {
+    for (viewer, mut camera, projection, target, msaa, usages) in &mut viewers {
         let mut wanted = Vec::new();
         if let Ok(eye) = transforms.p0().compute_global_transform(viewer)
             && camera.is_active
         {
+            // The camera's own is last frame's, from another Place if the player just arrived.
+            let frustum = projection.compute_frustum(&eye);
             for (entity, portal, entrance, place, layer, exit) in &open {
                 let bounds = Sphere {
                     center: entrance.translation.into(),
@@ -239,25 +240,22 @@ fn update_views(
                     .z
                     .signum();
                 let normal = exit.rotation * Vec3::Z * -side;
-                // Past the far face of the destination Portal, so its own box doesn't cover the
-                // view.
-                let depth = portal.half_size.z + 0.01;
                 let exit = Exit {
                     through: portals::through(entrance, exit),
-                    point: exit.translation + normal * depth,
+                    // Just past the destination Portal, so its own panel doesn't cover the view.
+                    point: exit.translation + normal * 0.001,
                     normal,
                 };
                 let viewer_projection = projection.get_clip_from_view();
                 let (view, clip_from_view) = carry(&exit, eye.affine(), viewer_projection);
-                let Vec3 { x, y, .. } = portal.half_size;
+                let Vec2 { x, y } = portal.half_size;
                 wanted.push(Wanted {
                     portal: *entity,
                     place: *place,
                     layer: *layer,
                     distance: entrance.translation.distance(eye.translation()),
-                    // Where the destination starts, so its floor meets this Place's.
                     corners: [(-x, -y), (x, -y), (x, y), (-x, y)]
-                        .map(|(x, y)| entrance.transform_point(Vec3::new(x, y, -side * depth))),
+                        .map(|(x, y)| entrance.transform_point(Vec3::new(x, y, 0.0))),
                     exit,
                     camera: Transform::from_matrix(view.into()),
                     projection: Oblique {

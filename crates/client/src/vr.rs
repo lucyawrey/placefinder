@@ -23,8 +23,8 @@ use std::sync::Arc;
 
 use crate::panels::{self, Panel};
 use crate::places::{Arrived, Status};
-use crate::player::{Arriving, Collision, EYE, Eye, Movement, Player, Showing, Walking};
-use crate::portals::Pose;
+use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Showing, Walking};
+use crate::portals::{LastEye, Pose};
 use crate::settings::PanelSizes;
 use crate::sky::{self, Gradient};
 use crate::views::{self, Exit, View, Viewer};
@@ -49,6 +49,13 @@ impl Plugin for VrPlugin {
                 PreUpdate,
                 sync_actions
                     .before(OxrActionSetSyncSet)
+                    .run_if(openxr_session_running),
+            )
+            .add_systems(
+                Update,
+                (show_room, mirror, hold_crossing)
+                    .chain()
+                    .in_set(Placing)
                     .run_if(openxr_session_running),
             )
             .add_systems(
@@ -541,6 +548,13 @@ fn recenter(
     player.face(transform, yaw);
     room.previous = room.now;
     recenter.0 = false;
+}
+
+/// Until a recenter, the head can be anywhere, so its moves don't cross Portals.
+fn hold_crossing(recenter: Res<Recenter>, mut last: ResMut<LastEye>) {
+    if recenter.0 {
+        last.0 = None;
+    }
 }
 
 /// The player's yaw and the room's offset that put the head over the feet, facing `yaw`.
