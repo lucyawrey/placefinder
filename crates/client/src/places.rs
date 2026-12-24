@@ -45,9 +45,8 @@ impl Plugin for PlacesPlugin {
     }
 }
 
-/// Render layer 0 holds everything outside a Place, and the layers before this one are the
-/// viewers' own.
-pub const FIRST_PLACE_LAYER: usize = 4;
+/// Render layer 0 holds everything outside a Place.
+const FIRST_PLACE_LAYER: usize = 1;
 /// In metres from a Portal's centre: a destination starts loading within the first and is dropped
 /// beyond the second. Placeholders.
 pub const PREFETCH_DISTANCE: f32 = 8.0;

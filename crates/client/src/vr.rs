@@ -1,4 +1,3 @@
-use bevy::camera::Hdr;
 use bevy::pbr::ScreenSpaceTransmission;
 use bevy::picking::pointer::PointerInput;
 use bevy::prelude::*;
@@ -28,8 +27,7 @@ use crate::player::{Arriving, Collision, EYE, Eye, Movement, Player, Showing, Wa
 use crate::portals::Pose;
 use crate::settings::PanelSizes;
 use crate::sky::{self, Gradient};
-use crate::views::{self, DESKTOP_VIEWER, Exit, View, Viewer};
-use place::Sky;
+use crate::views::{self, Exit, View, Viewer};
 
 /// Plays in a headset through OpenXR: the headset's floor follows the player's feet and yaw.
 pub struct VrPlugin;
@@ -444,29 +442,19 @@ fn sync_actions(actions: Res<Actions>, mut sync: MessageWriter<OxrSyncActionSet>
 /// Gives a headset camera the same sky and transmission as the desktop camera.
 fn camera_added(
     added: On<Add<XrCamera>>,
-    cameras: Query<&XrCamera>,
     status: Res<Status>,
     gradient: Res<Gradient>,
     mut commands: Commands,
 ) {
     let mut camera = commands.entity(added.entity);
-    let eye = cameras.get(added.entity).map_or(0, |c| c.0 as usize);
     camera.insert((
-        sky::camera(),
+        sky::camera(default()),
         ScreenSpaceTransmission::default(),
-        Hdr,
-        Viewer(DESKTOP_VIEWER + 1 + eye),
+        Viewer,
     ));
     if let Some(current) = &status.current {
-        show_sky(&mut camera, current.manifest.sky, &gradient);
+        sky::show(&mut camera, current.manifest.sky, &gradient);
     }
-}
-
-/// Keeps `Hdr`, which `sky::show` takes off for some skies: without it the skybox isn't
-/// tonemapped, so `fade`'s exposure wouldn't darken it.
-fn show_sky(camera: &mut EntityCommands, sky: Sky, gradient: &Gradient) {
-    sky::show(camera, sky, gradient);
-    camera.insert(Hdr);
 }
 
 fn arrive(
@@ -518,7 +506,7 @@ fn arrive(
         panel.size = sizes.menu;
         panel.close(&mut pointer);
         for camera in &cameras {
-            show_sky(
+            sky::show(
                 &mut commands.entity(camera),
                 arrived.manifest.sky,
                 &gradient,

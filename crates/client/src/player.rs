@@ -13,7 +13,7 @@ use crate::labels::TextQuad;
 use crate::places::{Arrived, Place, Status, Traveling};
 use crate::portals::{self, PortalBox, Pose};
 use crate::sky::{self, Gradient};
-use crate::views::{DESKTOP_VIEWER, Viewer};
+use crate::views::Viewer;
 
 /// A first-person player that walks on and bumps into the current Place's meshes.
 pub struct PlayerPlugin;
@@ -148,8 +148,8 @@ fn spawn(mut commands: Commands) {
         ))
         .with_child((
             Eye,
-            Viewer(DESKTOP_VIEWER),
-            sky::camera(),
+            Viewer,
+            sky::camera(default()),
             ScreenSpaceTransmission::default(),
             Transform::from_xyz(0.0, EYE, 0.0),
         ));

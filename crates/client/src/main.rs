@@ -4,6 +4,7 @@
 
 mod address_bar;
 mod bridge;
+mod cuts;
 mod folders;
 mod labels;
 mod log_file;

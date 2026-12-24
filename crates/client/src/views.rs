@@ -1,19 +1,15 @@
-use bevy::asset::embedded_asset;
 use bevy::camera::primitives::{Frustum, Sphere};
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{CameraProjection, Hdr, RenderTarget, SubCameraView};
-use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
-use bevy::light::NotShadowCaster;
-use bevy::math::{Affine3A, Vec3A};
-use bevy::mesh::MeshVertexBufferLayoutRef;
-use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
-use bevy::prelude::*;
-use bevy::render::render_resource::{
-    AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError, TextureFormat,
+use bevy::camera::{
+    Camera3dDepthLoadOp, CameraMainTextureUsages, CameraOutputMode, CameraProjection,
+    MsaaWriteback, RenderTarget, SubCameraView,
 };
-use bevy::shader::ShaderRef;
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::math::{Affine3A, Vec3A};
+use bevy::prelude::*;
 use bevy::transform::helper::TransformHelper;
 
+use crate::cuts::{Cut, Cuts, CutsPlugin, Rect3d};
 use crate::places::{PREFETCH_DISTANCE, Place, Status};
 use crate::player::{Player, Showing};
 use crate::portals::{self, Portal, PortalBox};
@@ -25,33 +21,25 @@ pub struct ViewsPlugin;
 
 impl Plugin for ViewsPlugin {
     fn build(&self, app: &mut App) {
-        embedded_asset!(app, "portal_view.wesl");
-        app.add_plugins(MaterialPlugin::<ViewMaterial>::default())
-            .add_systems(
-                Update,
-                (see_current_place, update_views).chain().after(Showing),
-            );
+        app.add_plugins(CutsPlugin).add_systems(
+            Update,
+            (see_current_place, update_views, remove_orphans)
+                .chain()
+                .after(Showing),
+        );
     }
 }
 
-/// A camera the player sees through, and the render layer of the Portal views made for it.
+/// A camera the player sees through.
 #[derive(Component)]
-pub struct Viewer(pub usize);
+pub struct Viewer;
 
-/// The desktop window's viewer layer; each VR eye's follows it.
-pub const DESKTOP_VIEWER: usize = 1;
-
-/// The fraction of a viewer's resolution a view renders at. A placeholder.
-const VIEW_SCALE: f32 = 0.5;
-
-/// The camera showing one Portal's destination to one viewer.
+/// The camera drawing one Portal's destination into one viewer's frame, before the viewer draws.
 #[derive(Component)]
 pub(crate) struct View {
     portal: Entity,
     pub viewer: Entity,
     layer: usize,
-    surface: Entity,
-    image: Handle<Image>,
     pub exit: Exit,
 }
 
@@ -72,30 +60,6 @@ pub(crate) fn carry(exit: &Exit, eye: Affine3A, eye_projection: Mat4) -> (Affine
     let point = view_from_world.transform_point3(exit.point);
     let plane = normal.extend(-normal.dot(point));
     (camera, oblique(eye_projection, plane))
-}
-
-/// Shows a view's image where it lies on the viewer's screen.
-#[derive(Asset, AsBindGroup, TypePath, Clone)]
-struct ViewMaterial {
-    #[texture(0)]
-    #[sampler(1)]
-    image: Handle<Image>,
-}
-
-impl Material for ViewMaterial {
-    fn fragment_shader() -> ShaderRef {
-        "embedded://placefinder/portal_view.wesl".into()
-    }
-
-    fn specialize(
-        _: &MaterialPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _: &MeshVertexBufferLayoutRef,
-        _: MaterialPipelineKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.primitive.cull_mode = None;
-        Ok(())
-    }
 }
 
 /// A viewer's projection with its near plane bent onto the destination Portal's plane, so
@@ -153,19 +117,19 @@ fn oblique(mut clip_from_view: Mat4, plane: Vec4) -> Mat4 {
     clip_from_view
 }
 
-/// The player's cameras see the current Place and their own views.
+/// The player's cameras see the current Place and what's outside every Place.
 fn see_current_place(
     status: Res<Status>,
     places: Query<&Place>,
-    viewers: Query<(Entity, &Viewer, Option<&RenderLayers>)>,
+    viewers: Query<(Entity, Option<&RenderLayers>), With<Viewer>>,
     mut commands: Commands,
 ) {
     let place = status
         .current
         .as_ref()
         .and_then(|c| places.get(c.root).ok());
-    for (entity, viewer, layers) in &viewers {
-        let mut wanted = RenderLayers::from_layers(&[0, viewer.0]);
+    for (entity, layers) in &viewers {
+        let mut wanted = RenderLayers::layer(0);
         if let Some(place) = place {
             wanted = wanted.with(place.layer);
         }
@@ -178,114 +142,67 @@ fn see_current_place(
 /// What a view should show this frame.
 struct Wanted {
     portal: Entity,
-    viewer: Entity,
-    viewer_layer: usize,
     place: Entity,
     layer: usize,
-    entrance: Transform,
-    half_size: Vec3,
+    distance: f32,
+    corners: Rect3d,
     exit: Exit,
     camera: Transform,
     projection: Oblique,
-    size: UVec2,
-    in_view: bool,
 }
 
 /// Spawns, moves and removes the views of the current Place's open Portals: those within the
-/// prefetch distance whose destination is loaded. Each viewer gets its own view of each.
+/// prefetch distance whose destination is loaded. Each viewer gets its own view of each it can
+/// see.
 fn update_views(
     status: Res<Status>,
     places: Query<(Entity, &Place)>,
     portals: Query<(Entity, &Portal, &Transform, &ChildOf, &Children), Without<View>>,
     mut boxes: Query<&mut Visibility, With<PortalBox>>,
     player: Single<&Transform, (With<Player>, Without<View>)>,
-    viewers: Query<(Entity, &Viewer, &Camera, &Projection, &Frustum), Without<View>>,
+    mut viewers: Query<
+        (
+            Entity,
+            &mut Camera,
+            &Projection,
+            &Frustum,
+            &RenderTarget,
+            &Msaa,
+            &CameraMainTextureUsages,
+        ),
+        (With<Viewer>, Without<View>),
+    >,
     // The helper reads every Transform, and only the views' cameras are moved.
     mut transforms: ParamSet<(
         TransformHelper,
-        Query<(Entity, &mut View, &mut Transform, &mut Projection, &mut Camera)>,
+        Query<(
+            Entity,
+            &mut View,
+            &mut Transform,
+            &mut Projection,
+            &mut Camera,
+            &mut Cuts,
+        )>,
     )>,
-    mut images: ResMut<Assets<Image>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<ViewMaterial>>,
     gradient: Res<Gradient>,
     mut commands: Commands,
 ) {
-    let mut wanted = Vec::new();
     let mut open = Vec::new();
-    for (entity, portal, entrance, parent, _) in &portals {
-        let Some(current) = status
+    for (entity, portal, entrance, parent, children) in &portals {
+        let destination = status
             .current
             .as_ref()
             .filter(|c| c.root == parent.parent())
-        else {
-            continue;
-        };
-        if entrance.translation.distance(player.translation) > PREFETCH_DISTANCE {
-            continue;
-        }
-        let Ok(address) = current.address.resolve(&portal.target) else {
-            continue;
-        };
-        let key = address.without_fragment();
-        let Some((place, destination)) = places.iter().find(|(_, p)| p.address == key) else {
-            continue;
-        };
-        open.push(entity);
-        let exit = portals::exit(&destination.manifest, address.fragment(), portal.half_size);
-        let through = portals::through(entrance, &exit);
-        for (viewer, Viewer(viewer_layer), camera, projection, frustum) in &viewers {
-            let Some(size) = camera.physical_target_size().filter(|_| camera.is_active) else {
-                continue;
-            };
-            let Ok(eye) = transforms.p0().compute_global_transform(viewer) else {
-                continue;
-            };
-            // The destination's side of its Portal is the one away from the eye's side of this.
-            let side = entrance
-                .compute_affine()
-                .inverse()
-                .transform_point3(eye.translation())
-                .z
-                .signum();
-            let normal = exit.rotation * Vec3::Z * -side;
-            let carrying = Exit {
-                through,
-                // Past the far face of the destination Portal, so its own box doesn't cover the
-                // view.
-                point: exit.translation + normal * (portal.half_size.z + 0.01),
-                normal,
-            };
-            let viewer_projection = projection.get_clip_from_view();
-            let (camera, clip_from_view) = carry(&carrying, eye.affine(), viewer_projection);
-            wanted.push(Wanted {
-                portal: entity,
-                viewer,
-                viewer_layer: *viewer_layer,
-                place,
-                layer: destination.layer,
-                entrance: *entrance,
-                half_size: portal.half_size,
-                exit: carrying,
-                camera: Transform::from_matrix(camera.into()),
-                projection: Oblique {
-                    viewer: viewer_projection,
-                    clip_from_view,
-                    far: projection.far(),
-                },
-                size: (size.as_vec2() * VIEW_SCALE).as_uvec2().max(UVec2::ONE),
-                in_view: frustum.intersects_sphere(
-                    &Sphere {
-                        center: entrance.translation.into(),
-                        radius: portal.half_size.length(),
-                    },
-                    true,
-                ),
+            .filter(|_| entrance.translation.distance(player.translation) <= PREFETCH_DISTANCE)
+            .and_then(|c| c.address.resolve(&portal.target).ok())
+            .and_then(|address| {
+                let key = address.without_fragment();
+                let (place, destination) = places.iter().find(|(_, p)| p.address == key)?;
+                let exit =
+                    portals::exit(&destination.manifest, address.fragment(), portal.half_size);
+                Some((place, destination.layer, exit))
             });
-        }
-    }
-    for (entity, _, _, _, children) in &portals {
-        let visibility = if open.contains(&entity) {
+        let visibility = if destination.is_some() {
             Visibility::Hidden
         } else {
             Visibility::Inherited
@@ -295,79 +212,156 @@ fn update_views(
                 shown.set_if_neq(visibility);
             }
         }
+        if let Some((place, layer, exit)) = destination {
+            open.push((entity, portal, entrance, place, layer, exit));
+        }
     }
-    for (entity, mut view, mut transform, mut projection, mut camera) in &mut transforms.p1() {
-        let Some(index) = wanted
-            .iter()
-            .position(|w| (w.portal, w.viewer, w.layer) == (view.portal, view.viewer, view.layer))
-        else {
-            commands.entity(entity).despawn();
-            commands.entity(view.surface).despawn();
-            continue;
+
+    for (viewer, mut camera, projection, frustum, target, msaa, usages) in &mut viewers {
+        let mut wanted = Vec::new();
+        if let Ok(eye) = transforms.p0().compute_global_transform(viewer)
+            && camera.is_active
+        {
+            for (entity, portal, entrance, place, layer, exit) in &open {
+                let bounds = Sphere {
+                    center: entrance.translation.into(),
+                    radius: portal.half_size.length(),
+                };
+                if !frustum.intersects_sphere(&bounds, true) {
+                    continue;
+                }
+                // The destination's side of its Portal is the one away from the eye's side of
+                // this.
+                let side = entrance
+                    .compute_affine()
+                    .inverse()
+                    .transform_point3(eye.translation())
+                    .z
+                    .signum();
+                let normal = exit.rotation * Vec3::Z * -side;
+                let exit = Exit {
+                    through: portals::through(entrance, exit),
+                    // Past the far face of the destination Portal, so its own box doesn't cover
+                    // the view.
+                    point: exit.translation + normal * (portal.half_size.z + 0.01),
+                    normal,
+                };
+                let viewer_projection = projection.get_clip_from_view();
+                let (view, clip_from_view) = carry(&exit, eye.affine(), viewer_projection);
+                let Vec3 { x, y, .. } = portal.half_size;
+                wanted.push(Wanted {
+                    portal: *entity,
+                    place: *place,
+                    layer: *layer,
+                    distance: entrance.translation.distance(eye.translation()),
+                    corners: [(-x, -y), (x, -y), (x, y), (-x, y)]
+                        .map(|(x, y)| entrance.transform_point(Vec3::new(x, y, 0.0))),
+                    exit,
+                    camera: Transform::from_matrix(view.into()),
+                    projection: Oblique {
+                        viewer: viewer_projection,
+                        clip_from_view,
+                        far: projection.far(),
+                    },
+                });
+            }
+        }
+        // Nearer Portals draw over farther ones.
+        wanted.sort_by(|a, b| b.distance.total_cmp(&a.distance));
+        let cuts = |kind, portals| Cuts {
+            viewer,
+            kind,
+            portals,
         };
-        let w = wanted.swap_remove(index);
-        view.exit = w.exit;
-        *transform = w.camera;
-        if let Projection::Custom(custom) = &mut *projection
-            && let Some(oblique) = custom.get_mut::<Oblique>()
+        commands
+            .entity(viewer)
+            .insert(cuts(Cut::Hole, wanted.iter().map(|w| w.corners).collect()));
+
+        // The first camera to draw clears the frame they share, and the rest draw over it.
+        let clear = |first| {
+            if first {
+                ClearColorConfig::Default
+            } else {
+                ClearColorConfig::None
+            }
+        };
+        camera.clear_color = clear(wanted.is_empty());
+        camera.msaa_writeback = MsaaWriteback::Off;
+        let first_order = camera.order - wanted.len() as isize;
+
+        let mut shown = Vec::new();
+        for (entity, mut view, mut transform, mut projection, mut camera, mut cuts) in
+            &mut transforms.p1()
         {
-            *oblique = w.projection;
+            if view.viewer != viewer {
+                continue;
+            }
+            let Some(index) = wanted
+                .iter()
+                .position(|w| (w.portal, w.layer) == (view.portal, view.layer))
+            else {
+                commands.entity(entity).despawn();
+                continue;
+            };
+            shown.push(index);
+            let w = &wanted[index];
+            view.exit = w.exit;
+            *transform = w.camera;
+            if let Projection::Custom(custom) = &mut *projection
+                && let Some(oblique) = custom.get_mut::<Oblique>()
+            {
+                *oblique = w.projection;
+            }
+            camera.order = first_order + index as isize;
+            camera.clear_color = clear(index == 0);
+            cuts.portals = vec![w.corners];
         }
-        camera.is_active = w.in_view;
-        if let Some(image) = images.get(&view.image)
-            && image.size() != w.size
-        {
-            images.get_mut(&view.image).unwrap().resize(Extent3d {
-                width: w.size.x,
-                height: w.size.y,
-                ..default()
-            });
+        for (index, w) in wanted.into_iter().enumerate() {
+            if shown.contains(&index) {
+                continue;
+            }
+            let (_, destination) = places.get(w.place).unwrap();
+            let mut camera = commands.spawn((
+                View {
+                    portal: w.portal,
+                    viewer,
+                    layer: w.layer,
+                    exit: w.exit,
+                },
+                cuts(Cut::Window, vec![w.corners]),
+                sky::camera(Camera3dDepthLoadOp::Clear(1.0)),
+                Camera {
+                    order: first_order + index as isize,
+                    clear_color: clear(index == 0),
+                    msaa_writeback: MsaaWriteback::Off,
+                    output_mode: CameraOutputMode::Skip,
+                    ..default()
+                },
+                // Bevy shares the viewer's frame with cameras whose target, samples and usages
+                // match its own.
+                (target.clone(), *msaa, *usages),
+                Projection::custom(w.projection),
+                RenderLayers::layer(w.layer),
+                // The viewer tonemaps the view along with the rest of its frame.
+                Tonemapping::None,
+                DebandDither::Disabled,
+                w.camera,
+            ));
+            sky::show(&mut camera, destination.manifest.sky, &gradient);
         }
     }
-    for w in wanted {
-        let image = images.add(Image::new_target_texture(
-            w.size.x,
-            w.size.y,
-            TextureFormat::Rgba16Float,
-            None,
-        ));
-        let surface = commands
-            .spawn((
-                Mesh3d(meshes.add(Rectangle::new(w.half_size.x * 2.0, w.half_size.y * 2.0))),
-                MeshMaterial3d(materials.add(ViewMaterial {
-                    image: image.clone(),
-                })),
-                w.entrance,
-                RenderLayers::layer(w.viewer_layer),
-                NotShadowCaster,
-            ))
-            .id();
-        let (_, destination) = places.get(w.place).unwrap();
-        let mut camera = commands.spawn((
-            View {
-                portal: w.portal,
-                viewer: w.viewer,
-                layer: w.layer,
-                surface,
-                image: image.clone(),
-                exit: w.exit,
-            },
-            sky::camera(),
-            Camera {
-                order: -1,
-                is_active: w.in_view,
-                ..default()
-            },
-            RenderTarget::Image(image.into()),
-            Projection::custom(w.projection),
-            RenderLayers::layer(w.layer),
-            // The viewer tonemaps the view along with the rest of its frame.
-            Tonemapping::None,
-            DebandDither::Disabled,
-            w.camera,
-        ));
-        sky::show(&mut camera, destination.manifest.sky, &gradient);
-        camera.insert(Hdr);
+}
+
+/// Removes the views of viewers that are gone, as when a headset's session ends.
+fn remove_orphans(
+    views: Query<(Entity, &View)>,
+    viewers: Query<(), With<Viewer>>,
+    mut commands: Commands,
+) {
+    for (entity, view) in &views {
+        if !viewers.contains(view.viewer) {
+            commands.entity(entity).despawn();
+        }
     }
 }
 
