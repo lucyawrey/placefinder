@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use base64::Engine;
+use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::ecs::system::SystemParam;
 use bevy::log::BoxedLayer;
@@ -11,7 +12,6 @@ use bevy::log::tracing::field::{Field, Visit};
 use bevy::log::tracing::{Event, Subscriber};
 use bevy::log::tracing_subscriber::Layer;
 use bevy::log::tracing_subscriber::layer::Context;
-use bevy::pbr::ScreenSpaceTransmission;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
@@ -31,7 +31,8 @@ use tokio::sync::oneshot;
 
 use crate::places::{Status, Travel, Traveling};
 use crate::player::{Eye, Player};
-use crate::sky::{self, Gradient};
+use crate::sky;
+use crate::views::Viewer;
 
 pub const PORT: u16 = 7414;
 const KEPT_LINES: usize = 1000;
@@ -246,7 +247,7 @@ fn answer(
             Request::Screenshot(reply) => screenshots.push_back(reply),
         }
     }
-    view.screenshot(&mut commands, &mut screenshots, &scene, &status);
+    view.screenshot(&mut commands, &mut screenshots, &scene);
 }
 
 /// What taking a screenshot needs.
@@ -257,9 +258,8 @@ struct View<'w, 's> {
     /// Whether the window is fully covered, as winit last said. It says so on macOS and X11.
     covered: Local<'s, bool>,
     images: ResMut<'w, Assets<Image>>,
-    offscreen: Query<'w, 's, (Entity, &'static Offscreen)>,
+    offscreen: Query<'w, 's, (Entity, &'static mut Offscreen)>,
     time: Res<'w, Time>,
-    gradient: Res<'w, Gradient>,
 }
 
 impl View<'_, '_> {
@@ -270,7 +270,6 @@ impl View<'_, '_> {
         commands: &mut Commands,
         waiting: &mut VecDeque<ScreenshotReply>,
         scene: &Scene,
-        status: &Status,
     ) {
         let window = self.window.single().ok();
         for occluded in self.occluded.read() {
@@ -279,10 +278,26 @@ impl View<'_, '_> {
             }
         }
         // A capture that never arrives would leave its camera rendering for good.
-        for (camera, spawned) in &self.offscreen {
-            if self.time.elapsed() - spawned.0 > TIMEOUT {
+        for (camera, mut offscreen) in &mut self.offscreen {
+            if self.time.elapsed() - offscreen.spawned > TIMEOUT {
                 commands.entity(camera).despawn();
+                continue;
             }
+            offscreen.frames += 1;
+            if offscreen.frames < VIEWS_READY {
+                continue;
+            }
+            let Some((image, reply)) = offscreen.capture.take() else {
+                continue;
+            };
+            let mut send = sender(reply);
+            commands.spawn(Screenshot::image(image)).observe(
+                move |captured: On<ScreenshotCaptured>, mut commands: Commands| {
+                    send(&captured);
+                    // The UI goes back to the window's camera.
+                    commands.entity(camera).try_despawn();
+                },
+            );
         }
         let mut borrowed = !self.offscreen.is_empty();
         while !borrowed && let Some(reply) = waiting.pop_front() {
@@ -294,13 +309,8 @@ impl View<'_, '_> {
                 _ = reply.send(Err(place::Text::mcp_minimized.get().into()));
                 continue;
             }
-            let mut reply = Some(reply);
-            let mut send = move |captured: &ScreenshotCaptured| {
-                if let Some(reply) = reply.take() {
-                    _ = reply.send(png(captured.image.clone()));
-                }
-            };
             if !*self.covered {
+                let mut send = sender(reply);
                 commands
                     .spawn(Screenshot::primary_window())
                     .observe(move |captured: On<ScreenshotCaptured>| send(&captured));
@@ -315,42 +325,50 @@ impl View<'_, '_> {
                 TextureFormat::Rgba8UnormSrgb,
                 None,
             ));
-            let camera = commands
-                .spawn((
-                    sky::camera(),
-                    ScreenSpaceTransmission::default(),
-                    // The window's own scale, so the UI is drawn at the size it has there.
-                    RenderTarget::Image(ImageRenderTarget {
-                        handle: image.clone(),
-                        scale_factor: window.scale_factor(),
-                    }),
-                    eye.compute_transform(),
-                    Offscreen(self.time.elapsed()),
-                    IsDefaultUiCamera,
-                ))
-                .id();
-            if let Some(current) = &status.current {
-                sky::show(
-                    &mut commands.entity(camera),
-                    current.manifest.sky,
-                    &self.gradient,
-                );
-            }
-            commands.spawn(Screenshot::image(image)).observe(
-                move |captured: On<ScreenshotCaptured>, mut commands: Commands| {
-                    send(&captured);
-                    // The UI goes back to the window's camera.
-                    commands.entity(camera).try_despawn();
+            commands.spawn((
+                Viewer,
+                sky::camera(default()),
+                Projection::custom(PerspectiveProjection::default()),
+                // The window's own scale, so the UI is drawn at the size it has there.
+                RenderTarget::Image(ImageRenderTarget {
+                    handle: image.clone(),
+                    scale_factor: window.scale_factor(),
+                }),
+                eye.compute_transform(),
+                scene.layers.single().cloned().unwrap_or_default(),
+                Offscreen {
+                    spawned: self.time.elapsed(),
+                    frames: 0,
+                    capture: Some((image, reply)),
                 },
-            );
+                IsDefaultUiCamera,
+            ));
             borrowed = true;
         }
     }
 }
 
-/// The camera a screenshot renders with, and when it was spawned.
+/// The camera a screenshot renders with.
 #[derive(Component)]
-struct Offscreen(Duration);
+struct Offscreen {
+    spawned: Duration,
+    frames: u32,
+    /// What to capture and who asked, until it's captured.
+    capture: Option<(Handle<Image>, ScreenshotReply)>,
+}
+
+/// Frames until a new camera's Portal views draw: they're made in the frame after the camera is.
+const VIEWS_READY: u32 = 2;
+
+/// Sends a capture to whoever asked for it.
+fn sender(reply: ScreenshotReply) -> impl FnMut(&ScreenshotCaptured) + Send + Sync + 'static {
+    let mut reply = Some(reply);
+    move |captured| {
+        if let Some(reply) = reply.take() {
+            _ = reply.send(png(captured.image.clone()));
+        }
+    }
+}
 
 #[derive(SystemParam)]
 struct Scene<'w, 's> {
@@ -359,6 +377,7 @@ struct Scene<'w, 's> {
     nodes: Query<'w, 's, (&'static Name, &'static GlobalTransform)>,
     player: Query<'w, 's, &'static GlobalTransform, With<Player>>,
     camera: Query<'w, 's, &'static GlobalTransform, With<Eye>>,
+    layers: Query<'w, 's, &'static RenderLayers, With<Eye>>,
 }
 
 impl Scene<'_, '_> {

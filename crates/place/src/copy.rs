@@ -37,6 +37,8 @@ texts! {
     not_a_place,
     unknown_manifest_version,
     duplicate_portal_name,
+    bad_portal_size,
+    bad_load_distance,
     scene_and_ui,
     no_scene_or_ui,
     no_spawn,

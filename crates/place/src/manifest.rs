@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::Text;
 
 /// The manifest version this client reads: manifests with the same `x.y` and any `z`.
-pub const VERSION: &str = "0.2.0";
+pub const VERSION: &str = "0.3.0";
 
 const CLASS: &str = include_str!("place.check");
 
@@ -27,6 +27,8 @@ pub struct Manifest {
     pub labels: Vec<Label>,
     /// Whether clicking the scene captures the mouse, for looking around and walking.
     pub capture_mouse: bool,
+    /// Whether players can walk into this Place's Portals before their destinations are ready.
+    pub cross_early: bool,
     pub sky: Sky,
 }
 
@@ -49,19 +51,46 @@ pub struct Spawn {
     pub yaw: f64,
 }
 
+/// What a Portal is from behind.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum Back {
+    /// Also a Portal, which comes out of the back of the one it links to.
+    Portal,
+    /// A panel that blocks the player.
+    Solid,
+    /// Nothing, as for a frame in the scene with its own back.
+    None,
+}
+
+/// Where a Portal's sign shows.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum Sides {
+    Both,
+    Front,
+    None,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Portal {
     pub target: String,
     pub center: Point,
-    pub size: Point,
+    /// Width and height, in metres.
+    pub size: [f64; 2],
     /// What other Portals' targets link to, as the fragment in `place#name`.
     pub name: Option<String>,
-    /// Degrees about the vertical axis, counter-clockwise from above; at 0 the front, which
-    /// players walk in through, faces +Z.
+    /// Degrees about the vertical axis, counter-clockwise from above; at 0 the front faces +Z.
+    /// Walking into a Portal's front comes out of the front of the one it links to.
     pub yaw: f64,
     /// Replaces the target Place's name on the Portal's sign.
     pub label: Option<String>,
-    pub show_label: bool,
+    pub show_label: Sides,
+    /// Whether the destination loads ahead and shows through the Portal.
+    pub see_through: bool,
+    /// Replaces the Place's own `cross_early`.
+    pub cross_early: Option<bool>,
+    pub back: Back,
+    /// How near the player comes, in metres, before the destination loads; `None` is no limit.
+    pub load_distance: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -80,6 +109,8 @@ pub enum ManifestError {
     Invalid(String),
     Version(String),
     DuplicatePortal(String),
+    PortalSize([f64; 2]),
+    LoadDistance(f64),
     SceneAndUi,
     NoSceneOrUi,
     NoSpawn,
@@ -97,6 +128,13 @@ impl fmt::Display for ManifestError {
             }
             ManifestError::DuplicatePortal(name) => {
                 f.write_str(&Text::duplicate_portal_name.fill(&[("name", name)]))
+            }
+            ManifestError::PortalSize([width, height]) => {
+                let slots: [(&str, &dyn fmt::Display); 2] = [("width", width), ("height", height)];
+                f.write_str(&Text::bad_portal_size.fill(&slots))
+            }
+            ManifestError::LoadDistance(distance) => {
+                f.write_str(&Text::bad_load_distance.fill(&[("distance", distance)]))
             }
             ManifestError::SceneAndUi => f.write_str(Text::scene_and_ui.get()),
             ManifestError::NoSceneOrUi => f.write_str(Text::no_scene_or_ui.get()),
@@ -138,6 +176,14 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
         if names.clone().take(i).any(|n| n == name) {
             return Err(ManifestError::DuplicatePortal(name.clone()));
         }
+    }
+    let mut sizes = manifest.portals.iter().map(|p| p.size);
+    if let Some(bad) = sizes.find(|size| size.iter().any(|v| *v <= 0.0)) {
+        return Err(ManifestError::PortalSize(bad));
+    }
+    let mut distances = manifest.portals.iter().filter_map(|p| p.load_distance);
+    if let Some(bad) = distances.find(|d| *d <= 0.0) {
+        return Err(ManifestError::LoadDistance(bad));
     }
     match (&manifest.scene, &manifest.ui) {
         (Some(_), Some(_)) => return Err(ManifestError::SceneAndUi),

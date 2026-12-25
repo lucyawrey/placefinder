@@ -4,8 +4,10 @@
 
 mod address_bar;
 mod bridge;
+mod cuts;
 mod folders;
 mod labels;
+mod loading;
 mod log_file;
 mod mcp;
 mod mouse_capture;
@@ -13,9 +15,11 @@ mod panels;
 mod places;
 mod player;
 mod portals;
+mod ready;
 mod settings;
 mod sky;
 mod source;
+mod views;
 mod vr;
 
 use bevy::asset::AssetMetaCheck;
@@ -89,6 +93,9 @@ fn main() {
         places::PlacesPlugin,
         player::PlayerPlugin,
         portals::PortalsPlugin,
+        ready::ReadyPlugin,
+        loading::LoadingPlugin,
+        views::ViewsPlugin,
         labels::LabelsPlugin,
         sky::SkyPlugin,
         address_bar::AddressBarPlugin,

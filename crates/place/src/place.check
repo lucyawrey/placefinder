@@ -6,14 +6,30 @@ enum Sky {
   None
 }
 
+enum Back {
+  Portal
+  Solid
+  None
+}
+
+enum Sides {
+  Both
+  Front
+  None
+}
+
 class Portal(
   target: String
   center: (Float, Float, Float)
-  size: (Float, Float, Float)
+  size: (Float, Float)
   name: String? = None
   yaw: Float = 0.0
   label: String? = None
-  show_label: Bool = true
+  show_label: Sides = Sides.Both
+  see_through: Bool = true
+  cross_early: Bool? = None
+  back: Back = Back.Portal
+  load_distance: Float? = 8.0
 )
 
 class Spawn(center: (Float, Float, Float), yaw: Float = 0.0)
@@ -29,5 +45,6 @@ class Place {
   let portals: Portal[] = []
   let labels: Label[] = []
   let capture_mouse: Bool = false
+  let cross_early: Bool = false
   let sky: Sky = Sky.Atmosphere
 }
