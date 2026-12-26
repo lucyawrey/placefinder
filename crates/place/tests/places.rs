@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use place::fetch::FetchError;
 use place::manifest::ManifestError;
-use place::{Address, Back, LoadError, Sides, load};
+use place::{Address, Back, LoadError, Movement, Sides, load};
 
 fn example(name: &str) -> Address {
     Address::folder(
@@ -144,6 +144,7 @@ fn refuses_both_or_neither_of_scene_and_ui_and_scene_fields_with_ui() {
             format!("{ui}\nlabels = [(text = \"Hi\", center = (0.0, 0.0, 0.0))]"),
             "labels",
         ),
+        (format!("{ui}\nmovement = (speed = 2.0)"), "movement"),
     ];
     for (manifest, case) in cases {
         let error = match load(&temp_place("refused", &[("place.con", &manifest)])) {
@@ -298,5 +299,42 @@ fn a_portal_needs_a_size_above_zero() {
             load(&temp_place("portal-size", &[("place.con", &manifest)])),
             Err(LoadError::Manifest(ManifestError::PortalSize(_)))
         ));
+    }
+}
+
+#[test]
+fn a_place_can_set_and_lock_how_players_move() {
+    let con = |rest: &str| {
+        let manifest = format!("{}\n{rest}", versioned("\"0.3.0\""));
+        load(&temp_place("movement", &[("place.con", &manifest)])).map(|(_, m)| m.movement)
+    };
+    let museum = Movement {
+        speed: Some(1.5),
+        gravity: None,
+        jump_height: Some(0.0),
+        locked: true,
+    };
+    assert_eq!(con("").unwrap(), Movement::default());
+    assert_eq!(
+        con("movement = (speed = 1.5, jump_height = 0.0, locked = true)").unwrap(),
+        museum
+    );
+    let json = r#"{"version": "0.3.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
+        "movement": {"speed": 1.5, "jump_height": 0, "locked": true}}"#;
+    let (_, manifest) = load(&temp_place("movement-json", &[("place.json", json)])).unwrap();
+    assert_eq!(manifest.movement, museum);
+    for (field, value) in [
+        ("speed", "0.0"),
+        ("speed", "15.5"),
+        ("gravity", "0.0"),
+        ("gravity", "101.0"),
+        ("jump_height", "-1.0"),
+        ("jump_height", "101.0"),
+    ] {
+        let error = con(&format!("movement = ({field} = {value})")).unwrap_err();
+        assert!(
+            matches!(&error, LoadError::Manifest(ManifestError::Movement { field: f, .. }) if *f == field),
+            "{field} = {value}: {error:?}"
+        );
     }
 }

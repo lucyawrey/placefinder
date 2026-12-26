@@ -35,6 +35,8 @@ pub enum Request {
     Move {
         position: Option<Vec3>,
         look_at: Option<Vec3>,
+        /// Whether to move them even where the Place locks movement.
+        ignore_lock: bool,
     },
     WalkTo(Target),
 }
@@ -145,7 +147,15 @@ fn answer(
             continue;
         };
         let (goal, portal) = match request {
-            Request::Move { position, look_at } => {
+            Request::Move {
+                position,
+                look_at,
+                ignore_lock,
+            } => {
+                if position.is_some() && current.manifest.movement.locked && !ignore_lock {
+                    _ = reply.send(Err(Text::mcp_locked.get().into()));
+                    continue;
+                }
                 if let Some(feet) = position {
                     player.hold_at(&mut transform, feet);
                     // A jump past a Portal isn't walking through it.
@@ -314,7 +324,7 @@ impl Underway {
 mod tests {
     use super::*;
     use crate::mcp::tests::{begin, call, call_each_frame, load, mcp_app, text};
-    use crate::places::tests::{AllReady, current, example};
+    use crate::places::tests::{AllReady, current, example, hold_key, ruled};
     use crate::portals::Portal;
 
     /// Walks, calling `each_frame` with the number of frames so far.
@@ -349,14 +359,6 @@ mod tests {
             json!({}),
         );
         position(&scene["structuredContent"]["player"])
-    }
-
-    fn hold_key(app: &mut App, key: KeyCode) {
-        let mut cursor = app.world_mut().query::<&mut CursorOptions>();
-        cursor.single_mut(app.world_mut()).unwrap().grab_mode = CursorGrabMode::Locked;
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(key);
     }
 
     #[test]
@@ -535,6 +537,30 @@ mod tests {
             app.update();
         }
         assert!(player(&mut app).y < 0.5);
+    }
+
+    #[test]
+    fn a_locked_place_keeps_the_player_unless_the_lock_is_ignored() {
+        let (mut app, port) = mcp_app();
+        load(&mut app, port, &ruled("mcp-locked", "locked = true"));
+        let start = player(&mut app);
+        let to =
+            |ignore| json!({ "position": [1, 0, 1], "look_at": [5, 1, 1], "ignore_lock": ignore });
+        let refused = call(&mut app, port, "move_player", to(false));
+        assert_eq!(text(&refused), Text::mcp_locked.get());
+        assert_eq!(player(&mut app), start);
+        let turned = call(
+            &mut app,
+            port,
+            "move_player",
+            json!({ "look_at": [5, 1, 0] }),
+        );
+        assert_eq!(turned["isError"], false, "{turned}");
+        let goal = json!({ "position": [1, 0, 0] });
+        let walked = walk(&mut app, port, goal, |_, _| {});
+        assert_eq!(walked["stopped"], "arrived", "{walked}");
+        call(&mut app, port, "move_player", to(true));
+        assert_eq!(player(&mut app).xz(), Vec2::new(1.0, 1.0));
     }
 
     #[test]

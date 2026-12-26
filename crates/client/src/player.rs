@@ -8,6 +8,7 @@ use bevy::window::{CursorGrabMode, CursorOptions};
 use bevy::world_serialization::WorldInstanceReady;
 use bevy_mod_xr::session::session_running;
 use motor::{Input, Settings, State};
+use place::manifest;
 
 use crate::labels::TextQuad;
 use crate::loading::{Loading, loading};
@@ -231,28 +232,43 @@ fn place_on_arrival(
     mut player: Single<(&mut Transform, &mut Player)>,
     mut collision: ResMut<Collision>,
     solids: Query<&Solids>,
-    movement: Res<Movement>,
+    mut movement: ResMut<Movement>,
 ) {
     let Some(arrived) = arrived.read().last() else {
         return;
     };
     *collision = Collision::None;
+    movement.0 = rules(&arrived.manifest.movement);
     let Some(spawn) = &arrived.manifest.spawn else {
         return;
     };
     let spawn_feet = Vec3::from_array(spawn.center.map(|v| v as f32));
     let fragment = status.current.as_ref().and_then(|c| c.address.fragment());
-    let pose = portals::arrival(
+    let mut pose = portals::arrival(
         &arrived.manifest,
         fragment,
         arrived.crossing,
         movement.0.radius,
     );
+    // A jump begun under another Place's rules rises no higher than one begun here.
+    pose.velocity.y = pose.velocity.y.min(movement.0.jump_speed());
     let (transform, player) = &mut *player;
     player.arrive(transform, &pose, spawn_feet);
     if let Ok(Solids(world)) = solids.get(arrived.root) {
         land(player, world);
         *collision = Collision::Built(world.clone());
+    }
+}
+
+/// The usual settings, with a Place's own values in place of them.
+fn rules(own: &manifest::Movement) -> Settings {
+    let usual = Settings::default();
+    let or = |own: Option<f64>, usual| own.map_or(usual, |v| v as f32);
+    Settings {
+        speed: or(own.speed, usual.speed),
+        gravity: or(own.gravity, usual.gravity),
+        jump_height: or(own.jump_height, usual.jump_height),
+        ..usual
     }
 }
 

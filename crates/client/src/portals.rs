@@ -753,6 +753,7 @@ mod tests {
             capture_mouse: false,
             cross_early: false,
             sky: place::Sky::None,
+            movement: default(),
         }
     }
 

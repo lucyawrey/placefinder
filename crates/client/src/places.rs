@@ -652,7 +652,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::loading::Loading;
-    use crate::player::Collision;
+    use crate::player::{Collision, Movement};
     use crate::ready::Ready;
 
     /// The client's Place loading with no window or GPU.
@@ -720,6 +720,10 @@ pub(crate) mod tests {
             from_portal: false,
             crossing: None,
         });
+        run_until_loaded(app, target);
+    }
+
+    fn run_until_loaded(app: &mut App, target: &str) {
         app.update();
         let start = Instant::now();
         while app.world().resource::<Status>().loading.is_some() {
@@ -1072,6 +1076,87 @@ pub(crate) mod tests {
         folder
     }
 
+    /// Such a Place with `rules` for how players move.
+    pub(crate) fn ruled(name: &str, rules: &str) -> String {
+        to_the_meadow(name, &format!("movement = ({rules})"), "")
+    }
+
+    /// Holds `key` down with the mouse captured.
+    pub(crate) fn hold_key(app: &mut App, key: KeyCode) {
+        let mut cursor = app.world_mut().query::<&mut CursorOptions>();
+        cursor.single_mut(app.world_mut()).unwrap().grab_mode = CursorGrabMode::Locked;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(key);
+    }
+
+    /// Runs `ticks` ticks of the player's movement, one a frame, once there's ground to walk on.
+    /// Returns where their feet were after each.
+    fn ticks(app: &mut App, ticks: usize) -> Vec<Vec3> {
+        let start = Instant::now();
+        while !matches!(app.world().resource::<Collision>(), Collision::Built(_)) {
+            assert!(start.elapsed() < Duration::from_secs(20), "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+        }
+        let tick = Time::<Fixed>::default().timestep();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(tick));
+        let mut player = app.world_mut().query::<&Player>();
+        let mut feet = |app: &mut App| {
+            app.update();
+            player.single(app.world()).unwrap().feet()
+        };
+        (0..ticks).map(|_| feet(app)).collect()
+    }
+
+    /// Travels to `place` and returns how far the player walks there in a second.
+    fn walks(app: &mut App, place: &str) -> f32 {
+        travel(app, place);
+        ticks(app, 10);
+        hold_key(app, KeyCode::KeyA);
+        let walked = ticks(app, 65);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::KeyA);
+        walked[0].distance(walked[64])
+    }
+
+    #[test]
+    fn players_move_by_the_rules_of_the_place_theyre_in() {
+        let museum = ruled("museum", "speed = 1.5, jump_height = 0.0, locked = true");
+        let mut app = walking_app();
+        let near = |a: f32, b: f32| (a - b).abs() < 0.05;
+        assert!(near(walks(&mut app, &museum), 1.5));
+        hold_key(&mut app, KeyCode::Space);
+        let feet = ticks(&mut app, 30);
+        assert!(feet.iter().all(|f| near(f.y, feet[0].y)), "{feet:?}");
+        assert!(near(walks(&mut app, &example("meadow")), 4.0));
+        travel(&mut app, &museum);
+        travel(&mut app, &example("ui-test"));
+        assert_eq!(app.world().resource::<Movement>().0.speed, 4.0);
+    }
+
+    #[test]
+    fn a_jump_through_a_portal_rises_no_higher_than_one_begun_there() {
+        let museum = ruled("museum-jump", "jump_height = 0.0");
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        app.world_mut().write_message(Travel {
+            target: museum.clone(),
+            from_portal: false,
+            crossing: Some(Crossing {
+                half_size: Vec2::new(0.75, 1.0),
+                offset: Vec3::ZERO,
+                yaw: 0.0,
+                velocity: Vec3::Y * 6.0,
+            }),
+        });
+        run_until_loaded(&mut app, &museum);
+        let feet = ticks(&mut app, 30);
+        assert!(feet.iter().all(|f| f.y <= 1.0), "{feet:?}");
+        assert!(feet[29].y < 0.1, "{feet:?}");
+    }
+
     /// An app at 4 frames a second whose player is at the spawn, 3 m from an open Portal to the
     /// Meadow that has no distance limit.
     fn slow_app(name: &str) -> App {
@@ -1090,11 +1175,7 @@ pub(crate) mod tests {
     #[test]
     fn walking_through_a_portal_crosses_at_a_low_frame_rate() {
         let mut app = slow_app("slow-walk");
-        let mut cursor = app.world_mut().query::<&mut CursorOptions>();
-        cursor.single_mut(app.world_mut()).unwrap().grab_mode = CursorGrabMode::Locked;
-        app.world_mut()
-            .resource_mut::<ButtonInput<KeyCode>>()
-            .press(KeyCode::KeyW);
+        hold_key(&mut app, KeyCode::KeyW);
         for _ in 0..8 {
             app.update();
         }

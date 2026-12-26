@@ -17,6 +17,7 @@ unknown_manifest_version = "[a manifest version this client doesn't read: {versi
 duplicate_portal_name = "[two Portals in a manifest with the same name: {name}]"
 bad_portal_size = "[a Portal's size whose width or height isn't more than zero: {width}, {height}]"
 bad_load_distance = "[a Portal's load_distance that isn't more than zero: {distance}]"
+bad_movement = "[a value in a Place's movement outside its range: {field}, {value}, from {least} to {most}]"
 scene_and_ui = "[a manifest with both a scene and a ui]"
 no_scene_or_ui = "[a manifest with neither a scene nor a ui]"
 no_spawn = "[a manifest with a scene but no spawn]"
@@ -46,6 +47,7 @@ mcp_move_nowhere = "[a move with neither a position nor a point to look at]"
 mcp_walk_where = "[a walk that wasn't given either a position or a Portal, or was given both]"
 mcp_bad_position = "[a position with a number too large to use]"
 mcp_no_portal = "[a walk to a Portal that isn't in the current Place]"
+mcp_locked = "[putting the player somewhere without ignore_lock, in a Place whose movement is locked]"
 mcp_no_text_input = "[typing while no text input is focused]"
 
 // Stdio bridge for the developer MCP

@@ -405,3 +405,22 @@ fn stands_on_the_floor_beside_a_dense_mesh_collapsed_to_a_point() {
     );
     assert!(state.standing && state.feet.y.abs() < 0.05, "{state:?}");
 }
+
+#[test]
+fn a_player_put_on_the_ground_can_soon_jump_in_low_gravity() {
+    let world = Shapes::default().floor(0.0, 3).world();
+    let settings = Settings {
+        gravity: 1.6,
+        ..Settings::default()
+    };
+    let mut state = State::at(Vec3::ZERO);
+    for _ in 0..4 {
+        state = step(&world, &settings, state, Input::default(), DT);
+    }
+    let jump = Input {
+        jump: true,
+        ..Input::default()
+    };
+    state = step(&world, &settings, state, jump, DT);
+    assert!(state.velocity.y > 1.0, "{state:?}");
+}

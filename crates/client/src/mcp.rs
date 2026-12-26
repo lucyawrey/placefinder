@@ -154,6 +154,10 @@ struct MovePlayer {
     position: Option<[f32; 3]>,
     /// The point to turn the player's eyes toward, which are 1.6 metres above their feet.
     look_at: Option<[f32; 3]>,
+    /// Whether to put them there even if the Place's `movement` is `locked`, which refuses
+    /// `position` otherwise. Visitors can't.
+    #[serde(default)]
+    ignore_lock: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -267,14 +271,25 @@ impl Tools {
     )]
     async fn move_player(
         &self,
-        Parameters(MovePlayer { position, look_at }): Parameters<MovePlayer>,
+        Parameters(MovePlayer {
+            position,
+            look_at,
+            ignore_lock,
+        }): Parameters<MovePlayer>,
     ) -> CallToolResult {
         if position.is_none() && look_at.is_none() {
             return failure(Text::mcp_move_nowhere.get().into());
         }
         let points = position.map(reachable).transpose();
         match points.and_then(|p| Ok((p, look_at.map(reachable).transpose()?))) {
-            Ok((position, look_at)) => self.moves(moves::Request::Move { position, look_at }).await,
+            Ok((position, look_at)) => {
+                self.moves(moves::Request::Move {
+                    position,
+                    look_at,
+                    ignore_lock,
+                })
+                .await
+            }
             Err(e) => failure(e),
         }
     }

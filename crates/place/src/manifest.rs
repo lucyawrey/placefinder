@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
+use std::ops::RangeInclusive;
 
 use check_core::modules::MemFiles;
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,7 @@ pub struct Manifest {
     /// Whether players can walk into this Place's Portals before their destinations are ready.
     pub cross_early: bool,
     pub sky: Sky,
+    pub movement: Movement,
 }
 
 /// What shows behind a Place's scene and lights it.
@@ -49,6 +51,19 @@ pub struct Spawn {
     pub center: Point,
     /// Degrees about the vertical axis, counter-clockwise from above; at 0 the player faces -Z.
     pub yaw: f64,
+}
+
+/// How players move in the scene. The client's own value applies where one is left out.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Movement {
+    /// Metres per second.
+    pub speed: Option<f64>,
+    /// Metres per second squared.
+    pub gravity: Option<f64>,
+    /// Metres.
+    pub jump_height: Option<f64>,
+    /// Whether the client keeps visitors to these rules, and from moving in other ways.
+    pub locked: bool,
 }
 
 /// What a Portal is from behind.
@@ -111,6 +126,11 @@ pub enum ManifestError {
     DuplicatePortal(String),
     PortalSize([f64; 2]),
     LoadDistance(f64),
+    Movement {
+        field: &'static str,
+        value: f64,
+        range: RangeInclusive<f64>,
+    },
     SceneAndUi,
     NoSceneOrUi,
     NoSpawn,
@@ -135,6 +155,19 @@ impl fmt::Display for ManifestError {
             }
             ManifestError::LoadDistance(distance) => {
                 f.write_str(&Text::bad_load_distance.fill(&[("distance", distance)]))
+            }
+            ManifestError::Movement {
+                field,
+                value,
+                range,
+            } => {
+                let slots: [(&str, &dyn fmt::Display); 4] = [
+                    ("field", field),
+                    ("value", value),
+                    ("least", range.start()),
+                    ("most", range.end()),
+                ];
+                f.write_str(&Text::bad_movement.fill(&slots))
             }
             ManifestError::SceneAndUi => f.write_str(Text::scene_and_ui.get()),
             ManifestError::NoSceneOrUi => f.write_str(Text::no_scene_or_ui.get()),
@@ -185,6 +218,22 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
     if let Some(bad) = distances.find(|d| *d <= 0.0) {
         return Err(ManifestError::LoadDistance(bad));
     }
+    let movement = &manifest.movement;
+    // Above 19 m/s, a tick could carry the player past a shut Portal with a solid back.
+    let ranges = [
+        ("speed", movement.speed, 0.1..=15.0),
+        ("gravity", movement.gravity, 0.1..=100.0),
+        ("jump_height", movement.jump_height, 0.0..=100.0),
+    ];
+    for (field, value, range) in ranges {
+        if let Some(value) = value.filter(|v| !range.contains(v)) {
+            return Err(ManifestError::Movement {
+                field,
+                value,
+                range,
+            });
+        }
+    }
     match (&manifest.scene, &manifest.ui) {
         (Some(_), Some(_)) => return Err(ManifestError::SceneAndUi),
         (None, None) => return Err(ManifestError::NoSceneOrUi),
@@ -195,6 +244,7 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
                 ("spawn", manifest.spawn.is_some()),
                 ("portals", !manifest.portals.is_empty()),
                 ("labels", !manifest.labels.is_empty()),
+                ("movement", manifest.movement != Movement::default()),
             ];
             if let Some((field, _)) = needs_scene.iter().find(|(_, set)| *set) {
                 return Err(ManifestError::NeedsScene(field));

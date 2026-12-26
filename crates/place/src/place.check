@@ -36,6 +36,13 @@ class Spawn(center: (Float, Float, Float), yaw: Float = 0.0)
 
 class Label(text: String, center: (Float, Float, Float), yaw: Float = 0.0, height: Float = 0.25)
 
+class Movement(
+  speed: Float? = None
+  gravity: Float? = None
+  jump_height: Float? = None
+  locked: Bool = false
+)
+
 class Place {
   let version: String
   let name: String
@@ -47,4 +54,5 @@ class Place {
   let capture_mouse: Bool = false
   let cross_early: Bool = false
   let sky: Sky = Sky.Atmosphere
+  let movement: Movement = Movement()
 }
