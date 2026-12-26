@@ -90,8 +90,9 @@ const PULSE: f32 = 2.0;
 #[derive(Resource, Default)]
 pub struct LastEye(pub Option<Vec3>);
 
-/// The farthest the eye goes in a frame by moving, in metres. Anything more is a jump, such as a
-/// respawn or a headset finding its place again, and doesn't cross Portals on its way.
+/// The farthest the eye goes in a frame beyond where the player's walking and falling can take it,
+/// in metres. Anything more is a jump, such as a respawn or a headset finding its place again, and
+/// doesn't cross Portals on its way.
 const LONGEST_STEP: f32 = 0.5;
 
 /// The player's feet, facing and velocity in the frame of the Portal they stepped into.
@@ -149,7 +150,8 @@ fn way_out(portal: &manifest::Portal) -> Transform {
 }
 
 /// Whether an eye that moved from `last` to `eye` went through the Portal at `portal`, with any of
-/// a body `height` tall standing at `feet` within the opening.
+/// a body `height` tall standing at `feet` within the opening. Walking and falling can have moved
+/// the body by `reach`.
 fn crosses(
     portal: &Transform,
     half_size: Vec2,
@@ -157,13 +159,14 @@ fn crosses(
     [last, eye]: [Vec3; 2],
     feet: Vec3,
     height: f32,
+    reach: f32,
 ) -> bool {
     let to_portal = portal.compute_affine().inverse();
     let [from, to, feet] = [last, eye, feet].map(|p| to_portal.transform_point3(p));
     let behind = from.z <= 0.0;
     if behind == (to.z <= 0.0)
         || (behind && back != Back::Portal)
-        || from.distance(to) > LONGEST_STEP
+        || from.distance(to) > LONGEST_STEP + reach
     {
         return false;
     }
@@ -588,13 +591,14 @@ fn enter(
     ready: Query<&Place, With<Ready>>,
     portals: Query<(&Portal, &GlobalTransform, &ChildOf)>,
     status: Res<Status>,
-    player: Single<(&Transform, &Player)>,
+    mut player: Single<(&Transform, &mut Player)>,
     eye: Single<&Transform, With<Eye>>,
     movement: Res<Movement>,
     mut last: ResMut<LastEye>,
     mut travel: MessageWriter<Travel>,
 ) {
-    let (transform, player) = *player;
+    let (transform, player) = &mut *player;
+    let reach = player.take_reach();
     let eye = transform.transform_point(eye.translation);
     let (Some(last), Some(current), false) = (last.0.replace(eye), &status.current, loading.0)
     else {
@@ -611,6 +615,7 @@ fn enter(
                 [last, eye],
                 feet,
                 movement.0.height,
+                reach,
             )
             && lets_through(portal, &current.address, &ready, &failed, &ui_only)
         {
@@ -788,7 +793,7 @@ mod tests {
     fn walks_through(back: Back, from: Vec3, to: Vec3) -> bool {
         let gate = frame(&linked([0.0, 1.0, 0.0], 0.0).portals[0]);
         let eyes = [from, to].map(|feet| feet + Vec3::Y * 1.6);
-        crosses(&gate, Vec2::new(0.75, 1.0), back, eyes, to, 1.8)
+        crosses(&gate, Vec2::new(0.75, 1.0), back, eyes, to, 1.8, 0.0)
     }
 
     #[test]

@@ -51,6 +51,7 @@ pub struct Player {
     /// Where the feet were before the last tick, for drawing between ticks.
     previous: Vec3,
     input: Input,
+    reach: f32,
 }
 
 impl Player {
@@ -65,6 +66,12 @@ impl Player {
 
     pub fn velocity(&self) -> Vec3 {
         self.state.velocity
+    }
+
+    /// The farthest the feet can have gone by walking and falling since this was last asked, in
+    /// meters. A respawn isn't in it.
+    pub fn take_reach(&mut self) -> f32 {
+        std::mem::take(&mut self.reach)
     }
 
     /// Turns the player at once, with no slide drawn from the last tick.
@@ -153,6 +160,7 @@ fn spawn(mut commands: Commands) {
                 state: State::at(Vec3::ZERO),
                 previous: Vec3::ZERO,
                 input: Input::default(),
+                reach: 0.0,
             },
             Transform::default(),
             Visibility::default(),
@@ -389,6 +397,7 @@ fn walk(
         time.delta_secs(),
     );
     player.input.jump = false;
+    player.reach += player.state.velocity.length() * time.delta_secs();
 }
 
 /// Draws the player between their last two ticks, so movement is smooth at any frame rate.

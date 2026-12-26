@@ -646,6 +646,8 @@ pub(crate) mod tests {
     use bevy::asset::AssetMetaCheck;
     use bevy::render::RenderPlugin;
     use bevy::render::settings::WgpuSettings;
+    use bevy::time::TimeUpdateStrategy;
+    use bevy::window::{CursorGrabMode, CursorOptions};
     use bevy::winit::WinitPlugin;
 
     use super::*;
@@ -1056,6 +1058,56 @@ pub(crate) mod tests {
         let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../places/meadow/scene.glb");
         std::fs::copy(scene, Path::new(&folder).join("scene.glb")).unwrap();
         folder
+    }
+
+    /// An app at 4 frames a second whose player is at the spawn, 3 m from an open Portal to the
+    /// Meadow that has no distance limit.
+    fn slow_app(name: &str) -> App {
+        let mut app = walking_app();
+        travel(&mut app, &to_the_meadow(name, "", ", load_distance = None"));
+        run_until(&mut app, Vec3::ZERO, |app| {
+            loaded(app, "meadow").is_some()
+                && matches!(app.world().resource::<Collision>(), Collision::Built(_))
+        });
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            250,
+        )));
+        app
+    }
+
+    #[test]
+    fn walking_through_a_portal_crosses_at_a_low_frame_rate() {
+        let mut app = slow_app("slow-walk");
+        let mut cursor = app.world_mut().query::<&mut CursorOptions>();
+        cursor.single_mut(app.world_mut()).unwrap().grab_mode = CursorGrabMode::Locked;
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyW);
+        for _ in 0..8 {
+            app.update();
+        }
+        assert_eq!(current(&app), example("meadow"));
+    }
+
+    #[test]
+    fn respawning_on_the_other_side_of_a_portal_doesnt_cross_at_a_low_frame_rate() {
+        let mut app = slow_app("slow-respawn");
+        let start = current(&app);
+        let mut query = app.world_mut().query::<(&mut Transform, &mut Player)>();
+        let (mut transform, mut player) = query.single_mut(app.world_mut()).unwrap();
+        let pose = crate::portals::Pose {
+            // So far back that the frame drawn partway to the spawn is still behind the Portal.
+            feet: Vec3::new(0.0, -90.0, -300.0),
+            yaw: 0.0,
+            velocity: Vec3::ZERO,
+        };
+        player.arrive(&mut transform, &pose, Vec3::ZERO);
+        for _ in 0..8 {
+            app.update();
+        }
+        let (_, player) = query.single(app.world()).unwrap();
+        assert!(player.feet().length() < 0.1);
+        assert_eq!(current(&app), start);
     }
 
     /// Whether walking through the Portal of `from` crosses before the Meadow is ready.
