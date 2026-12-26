@@ -1385,7 +1385,10 @@ pub(crate) mod tests {
     /// Meadow that has no distance limit.
     fn slow_app(name: &str) -> App {
         let mut app = walking_app();
-        travel(&mut app, &to_the_meadow(name, "", ", load_distance = None"));
+        travel(
+            &mut app,
+            &to_the_meadow(name, "", ", load_distance = LoadDistance.Unlimited"),
+        );
         run_until(&mut app, Vec3::ZERO, |app| {
             loaded(app, "meadow").is_some()
                 && matches!(app.world().resource::<Collision>(), Collision::Built(_))
@@ -1496,11 +1499,11 @@ pub(crate) mod tests {
     fn a_portal_loads_ahead_within_its_own_distance() {
         assert!(loads_ahead("distance-default", "", 4.0));
         assert!(!loads_ahead("distance-default", "", 7.0));
-        let two = ", load_distance = 2.0";
+        let two = ", load_distance = LoadDistance.Within(2.0)";
         assert!(loads_ahead("distance-two", two, -1.5));
         assert!(!loads_ahead("distance-two", two, 0.0));
-        let none = ", load_distance = None";
-        assert!(loads_ahead("distance-none", none, 5000.0));
+        let unlimited = ", load_distance = LoadDistance.Unlimited";
+        assert!(loads_ahead("distance-unlimited", unlimited, 5000.0));
     }
 
     /// Where a player standing at `z` is after a tick, by a Portal at -3 m with this `back`.
@@ -1570,7 +1573,7 @@ pub(crate) mod tests {
         let mut app = walking_app();
         travel(
             &mut app,
-            &to_the_meadow("retry", "", ", load_distance = None"),
+            &to_the_meadow("retry", "", ", load_distance = LoadDistance.Unlimited"),
         );
         let meadow = Address::parse(&example("meadow")).unwrap();
         run_until(&mut app, Vec3::ZERO, |app| loaded(app, "meadow").is_some());

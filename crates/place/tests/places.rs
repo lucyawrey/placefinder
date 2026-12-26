@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use place::fetch::FetchError;
 use place::manifest::ManifestError;
-use place::{Address, Back, LoadError, Movement, Sides, load};
+use place::{Address, Back, LoadDistance, LoadError, Movement, Sides, load};
 
 fn example(name: &str) -> Address {
     Address::folder(
@@ -277,17 +277,28 @@ fn a_portal_can_have_its_own_load_distance_or_no_limit_but_not_zero() {
         load(&temp_place("load-distance", &[("place.con", &manifest)]))
             .map(|(_, manifest)| manifest.portals[0].load_distance)
     };
-    assert_eq!(con("").unwrap(), Some(8.0));
-    assert_eq!(con(", load_distance = 2.5").unwrap(), Some(2.5));
-    assert_eq!(con(", load_distance = None").unwrap(), None);
+    assert_eq!(con("").unwrap(), LoadDistance::Within { metres: 8.0 });
+    assert_eq!(
+        con(", load_distance = LoadDistance.Within(2.5)").unwrap(),
+        LoadDistance::Within { metres: 2.5 }
+    );
+    assert_eq!(
+        con(", load_distance = LoadDistance.Unlimited").unwrap(),
+        LoadDistance::Unlimited
+    );
     assert!(matches!(
-        con(", load_distance = 0.0"),
+        con(", load_distance = LoadDistance.Within(0.0)"),
         Err(LoadError::Manifest(ManifestError::LoadDistance(_)))
     ));
     let json = r#"{"version": "0.3.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
-        "portals": [{"target": "../b", "center": [1, 2, 3], "size": [1, 2], "load_distance": null}]}"#;
+        "portals": [{"target": "../b", "center": [1, 2, 3], "size": [1, 2], "load_distance": "Unlimited"},
+            {"target": "../c", "center": [1, 2, 3], "size": [1, 2], "load_distance": {"type": "Within", "metres": 20}}]}"#;
     let (_, manifest) = load(&temp_place("load-distance-json", &[("place.json", json)])).unwrap();
-    assert_eq!(manifest.portals[0].load_distance, None);
+    assert_eq!(manifest.portals[0].load_distance, LoadDistance::Unlimited);
+    assert_eq!(
+        manifest.portals[1].load_distance,
+        LoadDistance::Within { metres: 20.0 }
+    );
 }
 
 #[test]

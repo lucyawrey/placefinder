@@ -88,6 +88,13 @@ pub enum Sides {
     None,
 }
 
+/// How near the player comes to a Portal before its destination loads.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum LoadDistance {
+    Within { metres: f64 },
+    Unlimited,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Portal {
     pub target: String,
@@ -108,8 +115,7 @@ pub struct Portal {
     /// Replaces the Place's own `cross_early`.
     pub cross_early: Option<bool>,
     pub back: Back,
-    /// How near the player comes, in metres, before the destination loads; `None` is no limit.
-    pub load_distance: Option<f64>,
+    pub load_distance: LoadDistance,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -237,9 +243,12 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
     if let Some(bad) = sizes.find(|size| size.iter().any(|v| *v <= 0.0)) {
         return Err(ManifestError::PortalSize(bad));
     }
-    let mut distances = manifest.portals.iter().filter_map(|p| p.load_distance);
-    if let Some(bad) = distances.find(|d| *d <= 0.0) {
-        return Err(ManifestError::LoadDistance(bad));
+    for portal in &manifest.portals {
+        if let LoadDistance::Within { metres } = portal.load_distance
+            && metres <= 0.0
+        {
+            return Err(ManifestError::LoadDistance(metres));
+        }
     }
     let movement = &manifest.movement;
     // Above 19 m/s, a tick could carry the player past a shut Portal with a solid back.

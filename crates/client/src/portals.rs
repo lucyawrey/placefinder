@@ -5,7 +5,7 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use motor::Settings;
-use place::{Address, Back, Manifest, Sides, manifest};
+use place::{Address, Back, LoadDistance, Manifest, Sides, manifest};
 
 use crate::labels::{WorldText, sign_height};
 use crate::loading::Loading;
@@ -456,7 +456,10 @@ fn spawn_portals(
                         see_through: portal.see_through,
                         cross_early: portal.cross_early.unwrap_or(spawned.manifest.cross_early),
                         back: portal.back,
-                        load_distance: portal.load_distance.map_or(f32::INFINITY, |d| d as f32),
+                        load_distance: match portal.load_distance {
+                            LoadDistance::Within { metres } => metres as f32,
+                            LoadDistance::Unlimited => f32::INFINITY,
+                        },
                     },
                     frame(portal),
                     Visibility::default(),
@@ -723,7 +726,7 @@ mod tests {
             see_through: true,
             cross_early: None,
             back: Back::Portal,
-            load_distance: Some(8.0),
+            load_distance: LoadDistance::Unlimited,
         }
     }
 

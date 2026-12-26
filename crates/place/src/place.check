@@ -18,6 +18,11 @@ enum Sides {
   None
 }
 
+enum LoadDistance {
+  Within(metres: Float)
+  Unlimited
+}
+
 class Portal(
   target: String
   center: (Float, Float, Float)
@@ -29,7 +34,7 @@ class Portal(
   see_through: Bool = true
   cross_early: Bool? = None
   back: Back = Back.Portal
-  load_distance: Float? = 8.0
+  load_distance: LoadDistance = LoadDistance.Within(8.0)
 )
 
 class Spawn(center: (Float, Float, Float)? = None, yaw: Float = 0.0, portal: String? = None)

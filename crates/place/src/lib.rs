@@ -5,7 +5,7 @@ pub mod manifest;
 
 pub use address::{Address, Base};
 pub use copy::Text;
-pub use manifest::{Back, Manifest, Movement, Sides, Sky};
+pub use manifest::{Back, LoadDistance, Manifest, Movement, Sides, Sky};
 
 use fetch::FetchError;
 
