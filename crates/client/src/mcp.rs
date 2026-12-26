@@ -154,8 +154,11 @@ struct MovePlayer {
     position: Option<[f32; 3]>,
     /// The point to turn the player's eyes toward, which are 1.6 metres above their feet.
     look_at: Option<[f32; 3]>,
-    /// Whether to put them there even if the Place's `movement` is `locked`, which refuses
-    /// `position` otherwise. Visitors can't.
+    /// Whether the player flies: true starts it, false drops them, and null changes nothing. Flying,
+    /// they stay where they are, even inside something, until they move.
+    fly: Option<bool>,
+    /// Whether to do it even if the Place's `movement` is `locked`, which otherwise refuses
+    /// `position` and starting to fly. Visitors can't.
     #[serde(default)]
     ignore_lock: bool,
 }
@@ -247,7 +250,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Describe the current Place: its address and manifest; the named nodes of its scene with their world transforms (rotation as an x, y, z, w quaternion), each one's parent (its index in the list, or null) and the world-space box around its meshes (null without any); its Portals, with the center of each, how far it is from the player, its state (open, loading, failed, too_far_to_load, never_opens or bad_target) and whether walking into it goes through now; and the player's position (at their feet) and facing direction. Lengths are in metres. `loading` says whether the loading screen is up, and `error` why the last travel failed. Address and manifest are null when no Place is loaded."
+        description = "Describe the current Place: its address and manifest; the named nodes of its scene with their world transforms (rotation as an x, y, z, w quaternion), each one's parent (its index in the list, or null) and the world-space box around its meshes (null without any); its Portals, with the center of each, how far it is from the player, its state (open, loading, failed, too_far_to_load, never_opens or bad_target) and whether walking into it goes through now; and the player's position (at their feet), facing direction and mode (walking, flying, or noclip, which is flying through everything). Lengths are in metres. `loading` says whether the loading screen is up, and `error` why the last travel failed. Address and manifest are null when no Place is loaded."
     )]
     async fn inspect_scene(&self) -> CallToolResult {
         structured(self.ask(&self.requests, Request::Inspect).await)
@@ -267,17 +270,18 @@ impl Tools {
     }
 
     #[tool(
-        description = "Put the player's feet at a point, turn their eyes toward a point, or both, at once and without checking for walls. Put somewhere, the player stays exactly there, even in the air or inside something, until they walk or go to another Place. Doesn't go through Portals. Returns where the player is."
+        description = "Put the player's feet at a point, turn their eyes toward a point, start or stop them flying, or any of these, at once and without checking for walls. Put in the air, they fall unless they fly. Doesn't go through Portals. Returns where the player is."
     )]
     async fn move_player(
         &self,
         Parameters(MovePlayer {
             position,
             look_at,
+            fly,
             ignore_lock,
         }): Parameters<MovePlayer>,
     ) -> CallToolResult {
-        if position.is_none() && look_at.is_none() {
+        if position.is_none() && look_at.is_none() && fly.is_none() {
             return failure(Text::mcp_move_nowhere.get().into());
         }
         let points = position.map(reachable).transpose();
@@ -286,6 +290,7 @@ impl Tools {
                 self.moves(moves::Request::Move {
                     position,
                     look_at,
+                    fly,
                     ignore_lock,
                 })
                 .await
@@ -295,7 +300,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Walk the player in a straight line to a point or through a Portal, as if with the keys: walls stop them, they climb steps and fall off edges. Give either `position` or `portal`. Waits in front of a Portal until it lets them through. Returns where the player is, in which Place, and why they `stopped`: arrived (within 20 cm across the ground), went_through_portal, passed_portal (walked past where the Portal is without going through), travel_failed (with the `error`), blocked (no longer getting nearer), player_took_over, moved (another travel or `move_player` moved them), replaced (by another walk) or out_of_time (after 25 seconds)."
+        description = "Walk the player in a straight line to a point or through a Portal, as if with the keys: they stop flying, walls stop them, they climb steps and fall off edges. Give either `position` or `portal`. Waits in front of a Portal until it lets them through. Returns where the player is, in which Place, and why they `stopped`: arrived (within 20 cm across the ground), went_through_portal, passed_portal (walked past where the Portal is without going through), travel_failed (with the `error`), blocked (no longer getting nearer), player_took_over, moved (another travel or `move_player` moved them), replaced (by another walk) or out_of_time (after 25 seconds)."
     )]
     async fn walk_to(
         &self,

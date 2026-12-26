@@ -174,7 +174,7 @@ impl State {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
-    /// Horizontal, in world space, at most 1 long.
+    /// In world space, at most 1 long. Walking leaves out its height.
     pub wish: Vec3,
     pub jump: bool,
 }
@@ -241,6 +241,31 @@ pub fn shift(world: &World, settings: &Settings, state: State, by: Vec3) -> Stat
         }
     };
     State { feet, ..state }
+}
+
+/// Moves the player at `velocity`, free of gravity: colliding with `world`, or through everything
+/// when it's `None`. At rest they stay put, even inside something solid.
+pub fn fly(
+    world: Option<&World>,
+    settings: &Settings,
+    state: State,
+    velocity: Vec3,
+    dt: f32,
+) -> State {
+    let motion = velocity * dt;
+    let feet = match world {
+        Some(world) if motion != Vec3::ZERO => {
+            let body = Body { world, settings };
+            body.slide(body.push_out(state.feet), motion, Climb::Any)
+        }
+        _ => state.feet + motion,
+    };
+    State {
+        feet,
+        velocity,
+        standing: false,
+        ..state
+    }
 }
 
 fn fall(settings: &Settings, state: State, dt: f32) -> State {

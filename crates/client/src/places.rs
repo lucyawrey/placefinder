@@ -644,15 +644,17 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     use bevy::asset::AssetMetaCheck;
+    use bevy::input::ButtonState;
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
     use bevy::render::RenderPlugin;
     use bevy::render::settings::WgpuSettings;
     use bevy::time::TimeUpdateStrategy;
-    use bevy::window::{CursorGrabMode, CursorOptions};
+    use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
     use bevy::winit::WinitPlugin;
 
     use super::*;
     use crate::loading::Loading;
-    use crate::player::{Collision, Movement};
+    use crate::player::{Collision, Mode, Movement};
     use crate::ready::Ready;
 
     /// The client's Place loading with no window or GPU.
@@ -1090,6 +1092,26 @@ pub(crate) mod tests {
             .press(key);
     }
 
+    /// Presses `key` and lets go within a frame, with the mouse captured.
+    pub(crate) fn tap(app: &mut App, key: KeyCode) {
+        let mut window = app
+            .world_mut()
+            .query_filtered::<(Entity, &mut CursorOptions), With<PrimaryWindow>>();
+        let (window, mut cursor) = window.single_mut(app.world_mut()).unwrap();
+        cursor.grab_mode = CursorGrabMode::Locked;
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            app.world_mut().write_message(KeyboardInput {
+                key_code: key,
+                logical_key: Key::Unidentified(NativeKey::Unidentified),
+                state,
+                text: None,
+                repeat: false,
+                window,
+            });
+        }
+        app.update();
+    }
+
     /// Runs `ticks` ticks of the player's movement, one a frame, once there's ground to walk on.
     /// Returns where their feet were after each.
     fn ticks(app: &mut App, ticks: usize) -> Vec<Vec3> {
@@ -1127,13 +1149,172 @@ pub(crate) mod tests {
         let mut app = walking_app();
         let near = |a: f32, b: f32| (a - b).abs() < 0.05;
         assert!(near(walks(&mut app, &museum), 1.5));
-        hold_key(&mut app, KeyCode::Space);
+        tap(&mut app, KeyCode::Space);
         let feet = ticks(&mut app, 30);
         assert!(feet.iter().all(|f| near(f.y, feet[0].y)), "{feet:?}");
         assert!(near(walks(&mut app, &example("meadow")), 4.0));
         travel(&mut app, &museum);
         travel(&mut app, &example("ui-test"));
         assert_eq!(app.world().resource::<Movement>().0.speed, 4.0);
+    }
+
+    fn player(app: &mut App) -> (Mode, Vec3) {
+        let mut player = app.world_mut().query::<&Player>();
+        let player = player.single(app.world()).unwrap();
+        (player.mode(), player.feet())
+    }
+
+    /// Puts the player's feet at `feet` in `mode`.
+    fn put(app: &mut App, feet: Vec3, mode: Mode) {
+        let mut players = app.world_mut().query::<(&mut Transform, &mut Player)>();
+        let (mut transform, mut moved) = players.single_mut(app.world_mut()).unwrap();
+        moved.put(&mut transform, feet);
+        moved.fly(false);
+        if mode != Mode::Walking {
+            tap(app, KeyCode::KeyF);
+        }
+        if mode == Mode::Noclip {
+            tap(app, KeyCode::KeyV);
+        }
+        assert_eq!(player(app).0, mode);
+    }
+
+    #[test]
+    fn a_player_flies_where_they_look_and_falls_when_they_stop() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        ticks(&mut app, 10);
+        tap(&mut app, KeyCode::KeyV);
+        assert_eq!(player(&mut app).0, Mode::Walking);
+        put(&mut app, Vec3::new(0.0, 0.1, 4.0), Mode::Flying);
+        let mut eyes = app
+            .world_mut()
+            .query_filtered::<&mut Transform, (With<Camera3d>, Without<Player>)>();
+        let mut eye = *eyes.iter(app.world()).next().unwrap();
+        let mut players = app.world_mut().query::<(&mut Transform, &mut Player)>();
+        let (mut transform, mut looking) = players.single_mut(app.world_mut()).unwrap();
+        // 45 degrees up.
+        let at = looking.feet() + Vec3::new(0.0, 1.6 + 10.0, -10.0);
+        looking.look_at(&mut transform, &mut eye, at);
+        hold_key(&mut app, KeyCode::KeyW);
+        let feet = ticks(&mut app, 65);
+        let flown = feet[64] - feet[0];
+        let near = |a: f32, b: f32| (a - b).abs() < 0.1;
+        assert!(
+            near(flown.length(), 8.0) && near(flown.y, -flown.z),
+            "{flown}"
+        );
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::KeyW);
+        let still = ticks(&mut app, 30);
+        assert_eq!(still[0], still[29]);
+        tap(&mut app, KeyCode::Space);
+        tap(&mut app, KeyCode::KeyF);
+        let feet = ticks(&mut app, 128);
+        assert!(feet.iter().all(|f| f.y <= still[29].y), "{feet:?}");
+        assert!(near(feet[127].y, 0.0), "{feet:?}");
+    }
+
+    #[test]
+    fn walls_stop_a_flying_player_unless_in_noclip() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        ticks(&mut app, 1);
+        // Home's crate is a metre wide, centred at (-3, 0.5, -3).
+        let beside = Vec3::new(-2.0, 0.1, -3.0);
+        hold_key(&mut app, KeyCode::KeyA);
+        put(&mut app, beside, Mode::Flying);
+        assert!(ticks(&mut app, 16)[15].x > -2.3);
+        put(&mut app, beside, Mode::Noclip);
+        assert!(ticks(&mut app, 16)[15].x < -3.5);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .release(KeyCode::KeyA);
+        put(&mut app, Vec3::new(-2.4, 0.1, -3.0), Mode::Noclip);
+        tap(&mut app, KeyCode::KeyF);
+        assert!(ticks(&mut app, 2)[1].x > -2.25);
+        put(&mut app, Vec3::new(0.0, -99.0, 4.0), Mode::Noclip);
+        assert!(ticks(&mut app, 30)[29].y < -98.0);
+        tap(&mut app, KeyCode::KeyF);
+        let feet = ticks(&mut app, 64)[63];
+        assert!(feet.distance(Vec3::new(0.0, 0.0, 4.0)) < 0.05, "{feet}");
+    }
+
+    #[test]
+    fn nobody_flies_in_a_locked_place() {
+        let mut app = walking_app();
+        travel(&mut app, &ruled("no-flying", "locked = true"));
+        ticks(&mut app, 1);
+        tap(&mut app, KeyCode::KeyF);
+        assert_eq!(player(&mut app).0, Mode::Walking);
+    }
+
+    #[test]
+    fn flying_goes_on_through_a_portal_only_where_the_keys_can_stop_it() {
+        let through = |name: &str, place: &str, mode, height: f32| {
+            let there = to_the_meadow(name, place, "");
+            let mut app = walking_app();
+            travel(&mut app, &example(""));
+            ticks(&mut app, 1);
+            put(&mut app, Vec3::new(0.0, height, 0.0), mode);
+            app.world_mut().write_message(Travel {
+                target: there.clone(),
+                from_portal: false,
+                crossing: Some(Crossing {
+                    half_size: Vec2::new(0.75, 1.0),
+                    offset: Vec3::Y * height,
+                    yaw: 0.0,
+                    velocity: Vec3::Y * 8.0,
+                }),
+            });
+            app.update();
+            run_until_loaded(&mut app, &there);
+            let (mode, _) = player(&mut app);
+            (mode, ticks(&mut app, 1)[0].y)
+        };
+        let open = through("fly-open", "capture_mouse = true", Mode::Noclip, 0.9);
+        assert_eq!(open, (Mode::Noclip, 1.9));
+        for (name, place) in [
+            (
+                "fly-locked",
+                "capture_mouse = true\nmovement = (locked = true)",
+            ),
+            ("fly-uncaptured", ""),
+        ] {
+            for height in [0.9, -2.5] {
+                let (mode, y) = through(name, place, Mode::Noclip, height);
+                assert_eq!(mode, Mode::Walking);
+                assert!(y.abs() < 0.05, "{name}: {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn opening_an_address_ends_flying() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        ticks(&mut app, 1);
+        put(&mut app, Vec3::Y, Mode::Flying);
+        travel(&mut app, &example("meadow"));
+        assert_eq!(player(&mut app).0, Mode::Walking);
+    }
+
+    #[test]
+    fn flying_through_an_open_portal_crosses_at_any_frame_rate() {
+        for (name, frame) in [("fly-fast", 16), ("fly-slow", 200)] {
+            let mut app = slow_app(name);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+                frame,
+            )));
+            put(&mut app, Vec3::Y * 0.5, Mode::Flying);
+            hold_key(&mut app, KeyCode::KeyW);
+            for _ in 0..600 / frame {
+                app.update();
+            }
+            assert_eq!(current(&app), example("meadow"));
+            assert_eq!(player(&mut app).0, Mode::Flying);
+        }
     }
 
     #[test]

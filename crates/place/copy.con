@@ -43,11 +43,11 @@ mcp_minimized = "[a screenshot asked for while the window is minimized]"
 mcp_closed = "[a request the client closed before answering]"
 mcp_headset = "[moving the player or using the UI while a headset is in use]"
 mcp_no_scene = "[moving the player with no Place loaded, or in one with only a UI]"
-mcp_move_nowhere = "[a move with neither a position nor a point to look at]"
+mcp_move_nowhere = "[a move with no position, point to look at or change to flying]"
 mcp_walk_where = "[a walk that wasn't given either a position or a Portal, or was given both]"
 mcp_bad_position = "[a position with a number too large to use]"
 mcp_no_portal = "[a walk to a Portal that isn't in the current Place]"
-mcp_locked = "[putting the player somewhere without ignore_lock, in a Place whose movement is locked]"
+mcp_locked = "[putting the player somewhere or making them fly without ignore_lock, in a Place whose movement is locked]"
 mcp_no_text_input = "[typing while no text input is focused]"
 
 // Stdio bridge for the developer MCP

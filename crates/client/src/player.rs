@@ -14,6 +14,7 @@ use crate::labels::TextQuad;
 use crate::loading::{Loading, loading};
 use crate::places::{Arrived, Place, Status, Traveling};
 use crate::portals::{self, PortalBack, PortalPanel, Pose};
+use crate::settings::FlyKeys;
 use crate::sky;
 use crate::views::Viewer;
 
@@ -24,6 +25,7 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movement>()
             .init_resource::<Collision>()
+            .init_resource::<FlyKeys>()
             .add_systems(Startup, spawn)
             .add_systems(Update, show.in_set(Placing).before(Traveling))
             .add_systems(
@@ -38,6 +40,7 @@ impl Plugin for PlayerPlugin {
                     .chain()
                     .after(Traveling),
             )
+            .add_systems(Update, stop_flying.run_if(session_running))
             .add_systems(FixedUpdate, walk.in_set(Walking))
             .add_observer(scene_ready);
     }
@@ -53,8 +56,18 @@ pub struct Player {
     previous: Vec3,
     input: Input,
     reach: f32,
-    /// Kept where an agent put them, even in the air or inside something, until they move.
-    held: bool,
+    mode: Mode,
+}
+
+/// How the player moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Mode {
+    #[default]
+    Walking,
+    /// Where they look, free of gravity.
+    Flying,
+    /// Flying through everything.
+    Noclip,
 }
 
 impl Player {
@@ -71,7 +84,7 @@ impl Player {
         self.state.velocity
     }
 
-    /// How far walking and falling can have taken the feet since this was last asked, in meters,
+    /// How far moving and falling can have taken the feet since this was last asked, in meters,
     /// leaving out respawns and the height gained or lost on slopes and steps.
     pub fn take_reach(&mut self) -> f32 {
         std::mem::take(&mut self.reach)
@@ -84,7 +97,27 @@ impl Player {
 
     /// Where the eyes look.
     pub fn facing(&self) -> Vec3 {
-        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch) * Vec3::NEG_Z
+        self.gaze() * Vec3::NEG_Z
+    }
+
+    fn gaze(&self) -> Quat {
+        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch)
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Starts flying, or stops, which drops the player from rest.
+    pub fn fly(&mut self, on: bool) {
+        match (self.mode, on) {
+            (Mode::Walking, true) => self.mode = Mode::Flying,
+            (Mode::Flying | Mode::Noclip, false) => {
+                self.mode = Mode::Walking;
+                self.state.velocity = Vec3::ZERO;
+            }
+            _ => {}
+        }
     }
 
     /// Turns the player at once, with no slide drawn from the last tick.
@@ -105,8 +138,8 @@ impl Player {
         eye.rotation = Quat::from_rotation_x(self.pitch);
     }
 
-    /// Puts the feet at `feet` and holds them there.
-    pub fn hold_at(&mut self, transform: &mut Transform, feet: Vec3) {
+    /// Puts the feet at `feet`, at rest.
+    pub fn put(&mut self, transform: &mut Transform, feet: Vec3) {
         transform.translation = feet;
         self.state = State {
             feet,
@@ -114,12 +147,6 @@ impl Player {
         };
         self.previous = feet;
         self.reach = 0.0;
-        self.held = true;
-    }
-
-    /// Ends a hold.
-    pub fn let_go(&mut self) {
-        self.held = false;
     }
 
     /// Puts the feet at `pose`; falling respawns at `spawn`.
@@ -133,19 +160,17 @@ impl Player {
             ..State::at(spawn)
         };
         self.previous = pose.feet;
-        self.held = false;
     }
 
     /// The direction for the next tick, at most 1 long.
     pub fn wish(&mut self, wish: Vec3) {
         self.input.wish = wish;
-        self.held &= wish == Vec3::ZERO;
     }
 
     /// Moves the feet across the ground by `by`, colliding as walking does, and returns how far
     /// they went.
     pub fn shift(&mut self, world: &motor::World, settings: &Settings, by: Vec3) -> Vec3 {
-        if self.held {
+        if self.mode == Mode::Noclip {
             return Vec3::ZERO;
         }
         let from = self.state.feet;
@@ -198,6 +223,11 @@ pub const EYE: f32 = 1.6;
 const SENSITIVITY: f32 = 0.002;
 /// The farthest the eyes look up or down, in radians.
 const STEEPEST: f32 = 1.5;
+/// How many times faster than walking the player flies.
+const FLIGHT: f32 = 2.0;
+/// Meters per second, as fast as a Place can have players walk: a longer tick could carry them past
+/// a shut Portal with a solid back.
+const FASTEST_FLIGHT: f32 = 15.0;
 
 fn spawn(mut commands: Commands) {
     commands
@@ -209,7 +239,7 @@ fn spawn(mut commands: Commands) {
                 previous: Vec3::ZERO,
                 input: Input::default(),
                 reach: 0.0,
-                held: false,
+                mode: Mode::default(),
             },
             Transform::default(),
             Visibility::default(),
@@ -239,20 +269,30 @@ fn place_on_arrival(
     };
     *collision = Collision::None;
     movement.0 = rules(&arrived.manifest.movement);
+    let (transform, player) = &mut *player;
+    // Without the mouse captured, the keys can't stop it.
+    let flies_on = arrived.crossing.is_some()
+        && arrived.manifest.capture_mouse
+        && !arrived.manifest.movement.locked;
+    let lands = player.mode != Mode::Walking && !flies_on;
+    if lands {
+        player.fly(false);
+    }
     let Some(spawn) = &arrived.manifest.spawn else {
         return;
     };
     let spawn_feet = Vec3::from_array(spawn.center.map(|v| v as f32));
     let fragment = status.current.as_ref().and_then(|c| c.address.fragment());
-    let mut pose = portals::arrival(
-        &arrived.manifest,
-        fragment,
-        arrived.crossing,
-        movement.0.radius,
-    );
+    let arrival =
+        |crossing| portals::arrival(&arrived.manifest, fragment, crossing, movement.0.radius);
+    let mut pose = arrival(arrived.crossing);
     // A jump begun under another Place's rules rises no higher than one begun here.
     pose.velocity.y = pose.velocity.y.min(movement.0.jump_speed());
-    let (transform, player) = &mut *player;
+    if lands {
+        // Someone who flew in high or under the floor could be past a ceiling or floor here.
+        pose.feet.y = arrival(None).feet.y;
+        pose.velocity = Vec3::ZERO;
+    }
     player.arrive(transform, &pose, spawn_feet);
     if let Ok(Solids(world)) = solids.get(arrived.root) {
         land(player, world);
@@ -272,9 +312,9 @@ fn rules(own: &manifest::Movement) -> Settings {
     }
 }
 
-/// Puts the feet on the ground beneath them.
+/// Puts the feet on the ground beneath them, unless they're flying.
 fn land(player: &mut Player, world: &motor::World) {
-    if player.held {
+    if player.mode != Mode::Walking {
         return;
     }
     player.state.feet = motor::lift(world, player.state.feet);
@@ -420,15 +460,16 @@ fn look(
     }
 }
 
-/// Reads input each frame for the next tick: the direction from the keys and facing now, and a
-/// jump press kept until a tick uses it.
+/// Reads input each frame for the next tick: the direction from the keys and facing now, a jump
+/// press kept until a tick uses it, and whether the player flies.
 fn read_input(
     loading: Res<Loading>,
     keys: Res<ButtonInput<KeyCode>>,
     cursor: Single<&CursorOptions>,
-    mut player: Single<(&Transform, &mut Player)>,
+    fly_keys: Res<FlyKeys>,
+    status: Res<Status>,
+    mut player: Single<&mut Player>,
 ) {
-    let (transform, player) = &mut *player;
     let mut wish = Vec3::ZERO;
     if cursor.grab_mode != CursorGrabMode::None && !loading.0 {
         for (key, dir) in [
@@ -441,10 +482,33 @@ fn read_input(
                 wish += dir;
             }
         }
-        player.input.jump |= keys.just_pressed(KeyCode::Space);
+        let locked = status
+            .current
+            .as_ref()
+            .is_some_and(|c| c.manifest.movement.locked);
+        if keys.just_pressed(fly_keys.fly) {
+            let on = player.mode == Mode::Walking && !locked;
+            player.fly(on);
+        }
+        if keys.just_pressed(fly_keys.noclip) {
+            player.mode = match player.mode {
+                Mode::Flying if !locked => Mode::Noclip,
+                Mode::Noclip => Mode::Flying,
+                mode => mode,
+            };
+        }
+        player.input.jump |= player.mode == Mode::Walking && keys.just_pressed(KeyCode::Space);
     }
-    player.input.wish = transform.rotation * wish.normalize_or_zero();
-    player.held &= !player.moving();
+    let facing = match player.mode {
+        Mode::Walking => Quat::from_rotation_y(player.yaw),
+        Mode::Flying | Mode::Noclip => player.gaze(),
+    };
+    player.input.wish = facing * wish.normalize_or_zero();
+}
+
+/// Keeps a player in a headset on foot, where no control would stop them flying.
+fn stop_flying(mut player: Single<&mut Player>) {
+    player.fly(false);
 }
 
 fn walk(
@@ -456,19 +520,16 @@ fn walk(
     let Collision::Built(world) = &*collision else {
         return;
     };
-    if player.held {
-        return;
-    }
+    let (settings, dt) = (&settings.0, time.delta_secs());
+    let flight = player.input.wish * (settings.speed * FLIGHT).min(FASTEST_FLIGHT);
     player.previous = player.state.feet;
-    player.state = motor::step(
-        world,
-        &settings.0,
-        player.state,
-        player.input,
-        time.delta_secs(),
-    );
+    player.state = match player.mode {
+        Mode::Walking => motor::step(world, settings, player.state, player.input, dt),
+        Mode::Flying => motor::fly(Some(world), settings, player.state, flight, dt),
+        Mode::Noclip => motor::fly(None, settings, player.state, flight, dt),
+    };
     player.input.jump = false;
-    player.reach += player.state.velocity.length() * time.delta_secs();
+    player.reach += player.state.velocity.length() * dt;
 }
 
 /// Draws the player between their last two ticks, so movement is smooth at any frame rate.

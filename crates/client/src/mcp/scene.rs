@@ -7,7 +7,7 @@ use rmcp::serde_json::{Value, json};
 
 use crate::loading::Loading;
 use crate::places::{Current, Status};
-use crate::player::{Eye, Player};
+use crate::player::{Eye, Mode, Player};
 use crate::portals::{Gate, Gates, Portal};
 
 /// What describing the current Place needs.
@@ -16,7 +16,7 @@ pub struct Scene<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
     nodes: Query<'w, 's, (&'static Name, &'static GlobalTransform)>,
     meshes: Query<'w, 's, (&'static Aabb, &'static GlobalTransform)>,
-    player: Query<'w, 's, &'static GlobalTransform, With<Player>>,
+    player: Query<'w, 's, (&'static GlobalTransform, &'static Player)>,
     pub camera: Query<'w, 's, &'static GlobalTransform, With<Eye>>,
     pub layers: Query<'w, 's, &'static RenderLayers, With<Eye>>,
     portals: Portals<'w, 's>,
@@ -50,10 +50,16 @@ impl Scene<'_, '_> {
                 })
             })
             .collect();
-        let feet = self.player.single().ok().map(|p| p.translation());
-        let player = feet.map(|feet| {
+        let player = self.player.single().ok();
+        let feet = player.map(|(at, _)| at.translation());
+        let player = player.map(|(at, player)| {
             json!({
-                "position": feet.to_array(),
+                "position": at.translation().to_array(),
+                "mode": match player.mode() {
+                    Mode::Walking => "walking",
+                    Mode::Flying => "flying",
+                    Mode::Noclip => "noclip",
+                },
                 "facing": self.camera.single().ok().map(|c| c.forward().to_array()),
             })
         });

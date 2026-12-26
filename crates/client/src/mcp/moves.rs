@@ -11,7 +11,7 @@ use super::scene::Portals;
 use super::{Inbox, Reply};
 use crate::loading::Loading;
 use crate::places::{Arrived, Status, Travel, Traveling};
-use crate::player::{Collision, Eye, Movement, Player, Showing, Walking};
+use crate::player::{Collision, Eye, Mode, Movement, Player, Showing, Walking};
 use crate::portals::LastEye;
 
 /// Lets agents move the player. The player's own movement always wins.
@@ -35,6 +35,8 @@ pub enum Request {
     Move {
         position: Option<Vec3>,
         look_at: Option<Vec3>,
+        /// Starts or stops flying.
+        fly: Option<bool>,
         /// Whether to move them even where the Place locks movement.
         ignore_lock: bool,
     },
@@ -150,19 +152,24 @@ fn answer(
             Request::Move {
                 position,
                 look_at,
+                fly,
                 ignore_lock,
             } => {
-                if position.is_some() && current.manifest.movement.locked && !ignore_lock {
+                let breaks_rules = position.is_some() || fly == Some(true);
+                if breaks_rules && current.manifest.movement.locked && !ignore_lock {
                     _ = reply.send(Err(Text::mcp_locked.get().into()));
                     continue;
                 }
                 if let Some(feet) = position {
-                    player.hold_at(&mut transform, feet);
+                    player.put(&mut transform, feet);
                     // A jump past a Portal isn't walking through it.
                     last_eye.0 = None;
-                    if let Some(walk) = walk.0.take() {
-                        walk.answer("moved", &status, &player);
-                    }
+                }
+                if let Some(on) = fly {
+                    player.fly(on);
+                }
+                if breaks_rules && let Some(walk) = walk.0.take() {
+                    walk.answer("moved", &status, &player);
                 }
                 if let Some(at) = look_at {
                     player.look_at(&mut transform, &mut eye, at);
@@ -206,6 +213,7 @@ fn answer(
             stopped: None,
             reply,
         };
+        player.fly(false);
         underway.aim(goal, &mut player, &mut transform);
         walk.0 = Some(underway);
     }
@@ -245,10 +253,6 @@ fn watch(
     let arrived = arrived.read().last();
     let entered = travel.read().any(|t| t.crossing.is_some());
     let headset = session_running(headset);
-    if headset {
-        // The body follows the head again.
-        player.1.let_go();
-    }
     let Some(underway) = &mut walk.0 else {
         return;
     };
@@ -264,7 +268,7 @@ fn watch(
             })
         } else if underway.traveling && status.loading.is_none() {
             Some(TRAVEL_FAILED)
-        } else if player.moving() || looking || headset {
+        } else if player.moving() || player.mode() != Mode::Walking || looking || headset {
             Some("player_took_over")
         } else if out_of_time {
             Some("out_of_time")
@@ -324,7 +328,7 @@ impl Underway {
 mod tests {
     use super::*;
     use crate::mcp::tests::{begin, call, call_each_frame, load, mcp_app, text};
-    use crate::places::tests::{AllReady, current, example, hold_key, ruled};
+    use crate::places::tests::{AllReady, current, example, hold_key, ruled, tap};
     use crate::portals::Portal;
 
     /// Walks, calling `each_frame` with the number of frames so far.
@@ -349,6 +353,14 @@ mod tests {
 
     fn put(app: &mut App, port: u16, position: [f32; 3]) {
         call(app, port, "move_player", json!({ "position": position }));
+    }
+
+    const INSIDE_HOMES_CRATE: Vec3 = Vec3::new(-3.0, 0.1, -3.0);
+
+    fn second(app: &mut App) {
+        for _ in 0..64 {
+            app.update();
+        }
     }
 
     fn player(app: &mut App) -> Vec3 {
@@ -518,25 +530,52 @@ mod tests {
         };
         assert!((0..500).any(|_| open(&mut app)));
         put(&mut app, port, [0.0, 0.0, -6.1]);
-        assert_eq!(player(&mut app), Vec3::new(0.0, 0.0, -6.1));
+        assert_eq!(player(&mut app).xz(), Vec2::new(0.0, -6.1));
         assert_eq!(current(&app), example(""));
     }
 
     #[test]
-    fn a_player_put_in_the_air_stays_until_they_move() {
+    fn a_player_put_in_the_air_falls_unless_they_fly() {
         let (mut app, port) = mcp_app();
         load(&mut app, port, "");
         let above = Vec3::new(0.0, 3.0, 4.0);
         put(&mut app, port, above.to_array());
-        for _ in 0..64 {
-            app.update();
+        second(&mut app);
+        assert!(player(&mut app).y < 0.1);
+        for spot in [above, INSIDE_HOMES_CRATE] {
+            let there = json!({ "position": spot.to_array(), "fly": true });
+            call(&mut app, port, "move_player", there);
+            second(&mut app);
+            assert_eq!(player(&mut app), spot);
         }
-        assert_eq!(player(&mut app), above);
-        hold_key(&mut app, KeyCode::KeyW);
-        for _ in 0..64 {
-            app.update();
-        }
-        assert!(player(&mut app).y < 0.5);
+        let scene = call(&mut app, port, "inspect_scene", json!({}));
+        assert_eq!(scene["structuredContent"]["player"]["mode"], "flying");
+        put(&mut app, port, above.to_array());
+        hold_key(&mut app, KeyCode::KeyA);
+        second(&mut app);
+        assert!((player(&mut app).y - above.y).abs() < 0.01);
+        call(&mut app, port, "move_player", json!({ "fly": false }));
+        second(&mut app);
+        assert!(player(&mut app).y < 0.1);
+    }
+
+    #[test]
+    fn a_walk_lands_a_flying_player_and_ends_when_they_fly() {
+        let (mut app, port) = mcp_app();
+        load(&mut app, port, "");
+        let above = json!({ "position": [0, 3, 4], "fly": true });
+        call(&mut app, port, "move_player", above);
+        let goal = json!({ "position": [4, 0, 4] });
+        let walked = walk(&mut app, port, goal.clone(), |_, _| {});
+        assert_eq!(walked["stopped"], "arrived", "{walked}");
+        assert!(player(&mut app).y < 0.1);
+        put(&mut app, port, [0.0, 0.0, 4.0]);
+        let walked = walk(&mut app, port, goal, |app, frame| {
+            if frame == 20 {
+                tap(app, KeyCode::KeyF);
+            }
+        });
+        assert_eq!(walked["stopped"], "player_took_over", "{walked}");
     }
 
     #[test]
@@ -559,6 +598,10 @@ mod tests {
         let goal = json!({ "position": [1, 0, 0] });
         let walked = walk(&mut app, port, goal, |_, _| {});
         assert_eq!(walked["stopped"], "arrived", "{walked}");
+        let refused = call(&mut app, port, "move_player", json!({ "fly": true }));
+        assert_eq!(text(&refused), Text::mcp_locked.get());
+        let landed = call(&mut app, port, "move_player", json!({ "fly": false }));
+        assert_eq!(landed["isError"], false, "{landed}");
         call(&mut app, port, "move_player", to(true));
         assert_eq!(player(&mut app).xz(), Vec2::new(1.0, 1.0));
     }
