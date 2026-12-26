@@ -138,6 +138,19 @@ impl Player {
         eye.rotation = Quat::from_rotation_x(self.pitch);
     }
 
+    /// Turns noclip on or off, for a player who flies.
+    pub fn noclip(&mut self, on: bool) {
+        self.mode = match (self.mode, on) {
+            (Mode::Flying, true) => Mode::Noclip,
+            (Mode::Noclip, false) => Mode::Flying,
+            (mode, _) => mode,
+        };
+    }
+
+    pub fn standing(&self) -> bool {
+        self.state.standing
+    }
+
     /// Puts the feet at `feet`, at rest.
     pub fn put(&mut self, transform: &mut Transform, feet: Vec3) {
         transform.translation = feet;
@@ -170,7 +183,8 @@ impl Player {
     /// Moves the feet across the ground by `by`, colliding as walking does, and returns how far
     /// they went.
     pub fn shift(&mut self, world: &motor::World, settings: &Settings, by: Vec3) -> Vec3 {
-        if self.mode == Mode::Noclip {
+        let hovering = self.mode == Mode::Flying && self.input.wish == Vec3::ZERO;
+        if hovering || self.mode == Mode::Noclip {
             return Vec3::ZERO;
         }
         let from = self.state.feet;
@@ -271,9 +285,8 @@ fn place_on_arrival(
     movement.0 = rules(&arrived.manifest.movement);
     let (transform, player) = &mut *player;
     // Without the mouse captured, the keys can't stop it.
-    let flies_on = arrived.crossing.is_some()
-        && arrived.manifest.capture_mouse
-        && !arrived.manifest.movement.locked;
+    let locked = arrived.manifest.movement.locked;
+    let flies_on = arrived.crossing.is_some() && arrived.manifest.capture_mouse && !locked;
     let lands = player.mode != Mode::Walking && !flies_on;
     if lands {
         player.fly(false);
@@ -288,10 +301,14 @@ fn place_on_arrival(
     let mut pose = arrival(arrived.crossing);
     // A jump begun under another Place's rules rises no higher than one begun here.
     pose.velocity.y = pose.velocity.y.min(movement.0.jump_speed());
+    // Someone who flew, or fell from flying, could otherwise come out past a ceiling or floor.
+    let foot = arrival(None).feet.y;
     if lands {
-        // Someone who flew in high or under the floor could be past a ceiling or floor here.
-        pose.feet.y = arrival(None).feet.y;
+        pose.feet.y = foot;
         pose.velocity = Vec3::ZERO;
+    } else if locked {
+        pose.feet.y = pose.feet.y.clamp(foot, foot + movement.0.jump_height);
+        pose.velocity.y = pose.velocity.y.min(0.0);
     }
     player.arrive(transform, &pose, spawn_feet);
     if let Ok(Solids(world)) = solids.get(arrived.root) {
@@ -491,11 +508,8 @@ fn read_input(
             player.fly(on);
         }
         if keys.just_pressed(fly_keys.noclip) {
-            player.mode = match player.mode {
-                Mode::Flying if !locked => Mode::Noclip,
-                Mode::Noclip => Mode::Flying,
-                mode => mode,
-            };
+            let on = player.mode == Mode::Flying && !locked;
+            player.noclip(on);
         }
         player.input.jump |= player.mode == Mode::Walking && keys.just_pressed(KeyCode::Space);
     }

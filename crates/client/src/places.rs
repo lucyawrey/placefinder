@@ -651,6 +651,7 @@ pub(crate) mod tests {
     use bevy::time::TimeUpdateStrategy;
     use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
     use bevy::winit::WinitPlugin;
+    use bevy_mod_xr::session::XrState;
 
     use super::*;
     use crate::loading::Loading;
@@ -1167,16 +1168,16 @@ pub(crate) mod tests {
     /// Puts the player's feet at `feet` in `mode`.
     fn put(app: &mut App, feet: Vec3, mode: Mode) {
         let mut players = app.world_mut().query::<(&mut Transform, &mut Player)>();
-        let (mut transform, mut moved) = players.single_mut(app.world_mut()).unwrap();
-        moved.put(&mut transform, feet);
-        moved.fly(false);
+        players.single_mut(app.world_mut()).unwrap().1.fly(false);
         if mode != Mode::Walking {
             tap(app, KeyCode::KeyF);
         }
         if mode == Mode::Noclip {
             tap(app, KeyCode::KeyV);
         }
-        assert_eq!(player(app).0, mode);
+        let (mut transform, mut player) = players.single_mut(app.world_mut()).unwrap();
+        assert_eq!(player.mode(), mode);
+        player.put(&mut transform, feet);
     }
 
     #[test]
@@ -1232,6 +1233,9 @@ pub(crate) mod tests {
             .resource_mut::<ButtonInput<KeyCode>>()
             .release(KeyCode::KeyA);
         put(&mut app, Vec3::new(-2.4, 0.1, -3.0), Mode::Noclip);
+        tap(&mut app, KeyCode::KeyV);
+        assert_eq!(player(&mut app).0, Mode::Flying);
+        assert_eq!(ticks(&mut app, 2)[1].x, -2.4);
         tap(&mut app, KeyCode::KeyF);
         assert!(ticks(&mut app, 2)[1].x > -2.25);
         put(&mut app, Vec3::new(0.0, -99.0, 4.0), Mode::Noclip);
@@ -1252,8 +1256,8 @@ pub(crate) mod tests {
 
     #[test]
     fn flying_goes_on_through_a_portal_only_where_the_keys_can_stop_it() {
-        let through = |name: &str, place: &str, mode, height: f32| {
-            let there = to_the_meadow(name, place, "");
+        let through = |name: &str, place: &str, end, mode, height: f32| {
+            let there = to_the_meadow(name, place, ", name = \"gate\"") + end;
             let mut app = walking_app();
             travel(&mut app, &example(""));
             ticks(&mut app, 1);
@@ -1273,21 +1277,36 @@ pub(crate) mod tests {
             let (mode, _) = player(&mut app);
             (mode, ticks(&mut app, 1)[0].y)
         };
-        let open = through("fly-open", "capture_mouse = true", Mode::Noclip, 0.9);
+        let captured = "capture_mouse = true";
+        let open = through("fly-open", captured, "", Mode::Noclip, 0.9);
         assert_eq!(open, (Mode::Noclip, 1.9));
-        for (name, place) in [
-            (
-                "fly-locked",
-                "capture_mouse = true\nmovement = (locked = true)",
-            ),
-            ("fly-uncaptured", ""),
+        let locked = "capture_mouse = true\nmovement = (locked = true)";
+        // Under the floor, only a named Portal could let someone in.
+        for (name, place, end) in [
+            ("fly-locked", locked, ""),
+            ("fly-to-a-name", locked, "#gate"),
+            ("fly-uncaptured", "", "#gate"),
         ] {
             for height in [0.9, -2.5] {
-                let (mode, y) = through(name, place, Mode::Noclip, height);
+                let (mode, y) = through(name, place, end, Mode::Noclip, height);
                 assert_eq!(mode, Mode::Walking);
                 assert!(y.abs() < 0.05, "{name}: {y}");
             }
         }
+        // Someone who stopped flying just before the Portal falls from no higher than a jump.
+        let (_, y) = through("fall-locked", locked, "#gate", Mode::Walking, 0.9);
+        assert!((y - 1.0).abs() < 0.05, "{y}");
+    }
+
+    #[test]
+    fn a_headset_session_ends_flying() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        ticks(&mut app, 1);
+        put(&mut app, Vec3::Y, Mode::Flying);
+        app.insert_resource(XrState::Running);
+        app.update();
+        assert_eq!(player(&mut app).0, Mode::Walking);
     }
 
     #[test]

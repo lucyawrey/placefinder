@@ -306,6 +306,10 @@ impl Underway {
             }
             return None;
         }
+        // Someone who was flying may still be falling.
+        if self.stage == Stage::Walk && !player.standing() {
+            return None;
+        }
         let portal = self.portal.and_then(|p| portals.get(p));
         let Some(((portal, at), current)) = portal.zip(status.current.as_ref()) else {
             return Some("arrived");
@@ -569,6 +573,11 @@ mod tests {
         let walked = walk(&mut app, port, goal.clone(), |_, _| {});
         assert_eq!(walked["stopped"], "arrived", "{walked}");
         assert!(player(&mut app).y < 0.1);
+        let above = json!({ "position": [0, 10, -4.8], "fly": true });
+        call(&mut app, port, "move_player", above);
+        let walked = walk(&mut app, port, json!({ "portal": "meadow" }), |_, _| {});
+        assert_eq!(walked["stopped"], "went_through_portal", "{walked}");
+        load(&mut app, port, "");
         put(&mut app, port, [0.0, 0.0, 4.0]);
         let walked = walk(&mut app, port, goal, |app, frame| {
             if frame == 20 {
