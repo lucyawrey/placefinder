@@ -34,7 +34,7 @@ class Portal(
   see_through: Bool = true
   cross_early: Bool? = None
   back: Back = Back.Portal
-  load_distance: LoadDistance = LoadDistance.Within(8.0)
+  load_distance: LoadDistance = LoadDistance.Within(10.0)
 )
 
 class Spawn(center: (Float, Float, Float)? = None, yaw: Float = 0.0, portal: String? = None)
@@ -48,16 +48,16 @@ class Movement(
   locked: Bool = false
 )
 
-class Place {
-  let version: String
-  let name: String
-  let scene: String? = None
-  let spawn: Spawn? = None
-  let ui: String? = None
-  let portals: Portal[] = []
-  let labels: Label[] = []
-  let capture_mouse: Bool = false
-  let cross_early: Bool = false
-  let sky: Sky = Sky.Atmosphere
-  let movement: Movement = Movement()
-}
+class Place(
+  version: String
+  name: String
+  scene: String? = None
+  spawn: Spawn? = None
+  ui: String? = None
+  portals: Portal[] = []
+  labels: Label[] = []
+  capture_mouse: Bool = false
+  cross_early: Bool = false
+  sky: Sky = Sky.Atmosphere
+  movement: Movement = Movement()
+)
