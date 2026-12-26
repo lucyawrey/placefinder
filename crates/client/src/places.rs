@@ -1243,7 +1243,10 @@ pub(crate) mod tests {
         assert!(ticks(&mut app, 30)[29].y < -98.0);
         tap(&mut app, KeyCode::KeyF);
         let feet = ticks(&mut app, 64)[63];
-        assert!(feet.distance(Vec3::new(0.0, 0.0, 4.0)) < 0.05, "{feet}");
+        let status = app.world().resource::<Status>();
+        let spawn = status.current.as_ref().unwrap().manifest.spawn.as_ref();
+        let spawn = Vec3::from_array(spawn.unwrap().center.unwrap().map(|v| v as f32));
+        assert!(feet.distance(spawn) < 0.05, "{feet}");
     }
 
     #[test]
