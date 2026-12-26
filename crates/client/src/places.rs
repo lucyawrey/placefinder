@@ -1337,6 +1337,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn falling_returns_to_the_front_of_the_portal_a_place_spawns_at() {
+        let place = to_the_meadow("spawn-gate", "", ", name = \"gate\"");
+        let file = Path::new(&place).join("place.con");
+        let position = "spawn = (center = (0.0, 0.0, 0.0))";
+        let manifest = std::fs::read_to_string(&file).unwrap();
+        assert!(manifest.contains(position));
+        std::fs::write(
+            &file,
+            manifest.replace(position, "spawn = (portal = \"gate\")"),
+        )
+        .unwrap();
+        let mut app = walking_app();
+        travel(&mut app, &place);
+        // The gate is at (0, 1, -3) and faces +Z.
+        let gate = Vec3::new(0.0, 0.0, -2.7);
+        let arrived = ticks(&mut app, 10)[9];
+        assert!(arrived.distance(gate) < 0.05, "{arrived}");
+        put(&mut app, Vec3::new(40.0, -99.0, -40.0), Mode::Walking);
+        let fallen = ticks(&mut app, 64)[63];
+        assert!(fallen.distance(gate) < 0.05, "{fallen}");
+        assert_eq!(current(&app), place);
+    }
+
+    #[test]
     fn a_jump_through_a_portal_rises_no_higher_than_one_begun_there() {
         let museum = ruled("museum-jump", "jump_height = 0.0");
         let mut app = walking_app();

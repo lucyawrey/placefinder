@@ -291,18 +291,17 @@ fn place_on_arrival(
     if lands {
         player.fly(false);
     }
-    let Some(spawn) = &arrived.manifest.spawn else {
+    if arrived.manifest.spawn.is_none() {
         return;
-    };
-    let spawn_feet = Vec3::from_array(spawn.center.map(|v| v as f32));
+    }
     let fragment = status.current.as_ref().and_then(|c| c.address.fragment());
     let arrival =
-        |crossing| portals::arrival(&arrived.manifest, fragment, crossing, movement.0.radius);
-    let mut pose = arrival(arrived.crossing);
+        |name, crossing| portals::arrival(&arrived.manifest, name, crossing, movement.0.radius);
+    let mut pose = arrival(fragment, arrived.crossing);
     // A jump begun under another Place's rules rises no higher than one begun here.
     pose.velocity.y = pose.velocity.y.min(movement.0.jump_speed());
     // Someone who flew, or fell from flying, could otherwise come out past a ceiling or floor.
-    let foot = arrival(None).feet.y;
+    let foot = arrival(fragment, None).feet.y;
     if lands {
         pose.feet.y = foot;
         pose.velocity = Vec3::ZERO;
@@ -310,7 +309,7 @@ fn place_on_arrival(
         pose.feet.y = pose.feet.y.clamp(foot, foot + movement.0.jump_height);
         pose.velocity.y = pose.velocity.y.min(0.0);
     }
-    player.arrive(transform, &pose, spawn_feet);
+    player.arrive(transform, &pose, arrival(None, None).feet);
     if let Ok(Solids(world)) = solids.get(arrived.root) {
         land(player, world);
         *collision = Collision::Built(world.clone());

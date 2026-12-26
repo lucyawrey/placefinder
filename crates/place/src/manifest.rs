@@ -48,9 +48,12 @@ pub enum Sky {
 /// Where arrivals that don't come through a linked Portal start, and where falling respawns.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Spawn {
-    pub center: Point,
+    /// Set exactly when `portal` isn't.
+    pub center: Option<Point>,
     /// Degrees about the vertical axis, counter-clockwise from above; at 0 the player faces -Z.
     pub yaw: f64,
+    /// The name of one of the Place's Portals, to come out of its front.
+    pub portal: Option<String>,
 }
 
 /// How players move in the scene. The client's own value applies where one is left out.
@@ -91,7 +94,8 @@ pub struct Portal {
     pub center: Point,
     /// Width and height, in metres.
     pub size: [f64; 2],
-    /// What other Portals' targets link to, as the fragment in `place#name`.
+    /// What other Portals' targets link to, as the fragment in `place#name`, and what the Place's
+    /// own spawn can name.
     pub name: Option<String>,
     /// Degrees about the vertical axis, counter-clockwise from above; at 0 the front faces +Z.
     /// Walking into a Portal's front comes out of the front of the one it links to.
@@ -134,6 +138,10 @@ pub enum ManifestError {
     SceneAndUi,
     NoSceneOrUi,
     NoSpawn,
+    /// Not exactly one of `center` and `portal`, or a `yaw` with a `portal`.
+    BadSpawn,
+    /// No Portal has the name the spawn gives.
+    SpawnPortal(String),
     /// A field only a Place with a scene can have.
     NeedsScene(&'static str),
 }
@@ -172,6 +180,10 @@ impl fmt::Display for ManifestError {
             ManifestError::SceneAndUi => f.write_str(Text::scene_and_ui.get()),
             ManifestError::NoSceneOrUi => f.write_str(Text::no_scene_or_ui.get()),
             ManifestError::NoSpawn => f.write_str(Text::no_spawn.get()),
+            ManifestError::BadSpawn => f.write_str(Text::bad_spawn.get()),
+            ManifestError::SpawnPortal(name) => {
+                f.write_str(&Text::unknown_spawn_portal.fill(&[("name", name)]))
+            }
             ManifestError::NeedsScene(field) => {
                 f.write_str(&Text::field_needs_scene.fill(&[("field", field)]))
             }
@@ -208,6 +220,17 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
     for (i, name) in names.clone().enumerate() {
         if names.clone().take(i).any(|n| n == name) {
             return Err(ManifestError::DuplicatePortal(name.clone()));
+        }
+    }
+    if let Some(spawn) = &manifest.spawn {
+        match (&spawn.center, &spawn.portal) {
+            (Some(_), None) => {}
+            (None, Some(name)) if spawn.yaw == 0.0 => {
+                if !names.clone().any(|n| n == name) {
+                    return Err(ManifestError::SpawnPortal(name.clone()));
+                }
+            }
+            _ => return Err(ManifestError::BadSpawn),
         }
     }
     let mut sizes = manifest.portals.iter().map(|p| p.size);

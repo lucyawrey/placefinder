@@ -180,7 +180,7 @@ fn a_folder_without_place_con_loads_place_json_with_defaults() {
     let (_, manifest) = load(&temp_place("json", &[("place.json", JSON)])).unwrap();
     assert_eq!(
         (manifest.name.as_str(), manifest.spawn.unwrap().center),
-        ("J", [0.0, 1.0, 0.0])
+        ("J", Some([0.0, 1.0, 0.0]))
     );
     assert_eq!(manifest.portals, []);
 }
@@ -337,4 +337,38 @@ fn a_place_can_set_and_lock_how_players_move() {
             "{field} = {value}: {error:?}"
         );
     }
+}
+
+#[test]
+fn a_spawn_is_a_position_or_a_portal_of_the_place() {
+    let con = |spawn: &str| {
+        let manifest = format!(
+            r#"version = "0.3.0"
+name = "A"
+scene = "s.gltf"
+spawn = ({spawn})
+portals = [(target = "b", name = "gate", center = (0.0, 1.0, 0.0), size = (1.0, 2.0))]"#
+        );
+        load(&temp_place("spawn", &[("place.con", &manifest)])).map(|(_, m)| m.spawn.unwrap())
+    };
+    let gate = con(r#"portal = "gate""#).unwrap();
+    assert_eq!((gate.center, gate.portal.as_deref()), (None, Some("gate")));
+    let json = r#"{"version": "0.3.0", "name": "J", "scene": "s.gltf", "spawn": {"portal": "gate"},
+        "portals": [{"target": "b", "name": "gate", "center": [0, 1, 0], "size": [1, 2]}]}"#;
+    let (_, manifest) = load(&temp_place("spawn-json", &[("place.json", json)])).unwrap();
+    assert_eq!(manifest.spawn, Some(gate));
+    for bad in [
+        "",
+        r#"center = (0.0, 0.0, 0.0), portal = "gate""#,
+        r#"portal = "gate", yaw = 90.0"#,
+    ] {
+        assert!(
+            matches!(con(bad), Err(LoadError::Manifest(ManifestError::BadSpawn))),
+            "{bad}"
+        );
+    }
+    assert!(matches!(
+        con(r#"portal = "door""#),
+        Err(LoadError::Manifest(ManifestError::SpawnPortal(name))) if name == "door"
+    ));
 }

@@ -43,6 +43,8 @@ texts! {
     scene_and_ui,
     no_scene_or_ui,
     no_spawn,
+    bad_spawn,
+    unknown_spawn_portal,
     field_needs_scene,
     page_not_text,
     element_misplaced,

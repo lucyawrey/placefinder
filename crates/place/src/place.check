@@ -32,7 +32,7 @@ class Portal(
   load_distance: Float? = 8.0
 )
 
-class Spawn(center: (Float, Float, Float), yaw: Float = 0.0)
+class Spawn(center: (Float, Float, Float)? = None, yaw: Float = 0.0, portal: String? = None)
 
 class Label(text: String, center: (Float, Float, Float), yaw: Float = 0.0, height: Float = 0.25)
 
