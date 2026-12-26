@@ -199,7 +199,7 @@ fn update_views(
             .current
             .as_ref()
             .filter(|c| c.root == parent.parent() && portal.see_through && !loading.0)
-            .filter(|_| portal.distance(entrance, player.translation) <= portal.load_distance)
+            .filter(|_| portal.near(entrance, player.translation))
             .and_then(|c| c.address.resolve(&portal.target).ok())
             .and_then(|address| {
                 let key = address.without_fragment();

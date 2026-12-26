@@ -1,4 +1,4 @@
-use motor::{Input, Settings, State, Vec3, World, shift, spawn, step};
+use motor::{Input, Settings, State, Vec3, World, fly, shift, spawn, step};
 use parry3d::glamx::Quat;
 
 const DT: f32 = 1.0 / 64.0;
@@ -404,4 +404,63 @@ fn stands_on_the_floor_beside_a_dense_mesh_collapsed_to_a_point() {
         State::at(Vec3::new(0.0, 1.0, 0.0)),
     );
     assert!(state.standing && state.feet.y.abs() < 0.05, "{state:?}");
+}
+
+#[test]
+fn a_player_put_on_the_ground_can_soon_jump_in_low_gravity() {
+    let world = Shapes::default().floor(0.0, 3).world();
+    let settings = Settings {
+        gravity: 1.6,
+        ..Settings::default()
+    };
+    let mut state = State::at(Vec3::ZERO);
+    for _ in 0..4 {
+        state = step(&world, &settings, state, Input::default(), DT);
+    }
+    let jump = Input {
+        jump: true,
+        ..Input::default()
+    };
+    state = step(&world, &settings, state, jump, DT);
+    assert!(state.velocity.y > 1.0, "{state:?}");
+}
+
+/// Where a second of flying at `velocity` from `feet` ends.
+fn flown(world: Option<&World>, feet: Vec3, velocity: Vec3) -> Vec3 {
+    let mut state = State::at(feet);
+    for _ in 0..64 {
+        state = fly(world, &Settings::default(), state, velocity, DT);
+    }
+    state.feet
+}
+
+#[test]
+fn flying_slides_along_walls_floors_and_ceilings() {
+    let room = Shapes::default()
+        .floor(0.0, 4)
+        .block(Vec3::new(1.0, 0.0, -4.0), Vec3::new(1.2, 4.0, 4.0))
+        .block(Vec3::new(-4.0, 3.0, -4.0), Vec3::new(4.0, 3.2, 4.0))
+        .world();
+    let from = Vec3::new(0.0, 0.5, 0.0);
+    let along_wall = flown(Some(&room), from, Vec3::new(2.0, 0.0, 2.0));
+    assert!(
+        along_wall.distance(Vec3::new(0.7, 0.5, 2.0)) < 0.05,
+        "{along_wall}"
+    );
+    let along_floor = flown(Some(&room), from, Vec3::new(0.0, -2.0, 2.0));
+    assert!(
+        along_floor.distance(Vec3::new(0.0, 0.0, 2.0)) < 0.05,
+        "{along_floor}"
+    );
+    let along_ceiling = flown(Some(&room), from, Vec3::new(0.0, 2.0, 2.0));
+    assert!(
+        along_ceiling.distance(Vec3::new(0.0, 1.2, 2.0)) < 0.05,
+        "{along_ceiling}"
+    );
+    assert_eq!(flown(Some(&room), from, Vec3::ZERO), from);
+    let through = flown(None, from, Vec3::new(3.0, 3.0, 0.0));
+    assert!(
+        through.distance(Vec3::new(3.0, 3.5, 0.0)) < 0.01,
+        "{through}"
+    );
 }

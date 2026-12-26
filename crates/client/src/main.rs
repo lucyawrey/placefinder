@@ -111,6 +111,7 @@ fn main() {
     // After `LogPlugin`, so a broken settings file is logged.
     let settings = settings::read();
     app.insert_resource(settings.panels);
+    app.insert_resource(settings.fly_keys);
     let target = address.unwrap_or(settings.home);
     app.world_mut().write_message(places::Travel {
         target,

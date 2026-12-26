@@ -48,6 +48,13 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// Meters per second upward, as a jump starts.
+    pub fn jump_speed(&self) -> f32 {
+        (2.0 * self.gravity * self.jump_height).sqrt()
+    }
+}
+
 /// What the player collides with, in world space: triangles, and convex hulls standing in for
 /// small, dense meshes.
 pub struct World {
@@ -167,7 +174,7 @@ impl State {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Input {
-    /// Horizontal, in world space, at most 1 long.
+    /// In world space, at most 1 long. Walking leaves out its height.
     pub wish: Vec3,
     pub jump: bool,
 }
@@ -236,6 +243,31 @@ pub fn shift(world: &World, settings: &Settings, state: State, by: Vec3) -> Stat
     State { feet, ..state }
 }
 
+/// Moves the player at `velocity`, free of gravity: colliding with `world`, or through everything
+/// when it's `None`. At rest they stay put, even inside something solid.
+pub fn fly(
+    world: Option<&World>,
+    settings: &Settings,
+    state: State,
+    velocity: Vec3,
+    dt: f32,
+) -> State {
+    let motion = velocity * dt;
+    let feet = match world {
+        Some(world) if motion != Vec3::ZERO => {
+            let body = Body { world, settings };
+            body.slide(body.push_out(state.feet), motion, Climb::Any)
+        }
+        _ => state.feet + motion,
+    };
+    State {
+        feet,
+        velocity,
+        standing: false,
+        ..state
+    }
+}
+
 fn fall(settings: &Settings, state: State, dt: f32) -> State {
     let velocity = Vec3::Y * (state.velocity.y - settings.gravity * dt);
     State {
@@ -265,7 +297,7 @@ impl Body<'_> {
         let mut velocity = Vec3::new(input.wish.x, 0.0, input.wish.z) * self.settings.speed;
         let mut standing = state.standing;
         if standing && input.jump {
-            velocity.y = (2.0 * self.settings.gravity * self.settings.jump_height).sqrt();
+            velocity.y = self.settings.jump_speed();
             standing = false;
         } else if !standing {
             velocity.y = state.velocity.y - self.settings.gravity * dt;
@@ -289,7 +321,7 @@ impl Body<'_> {
             let moved = self.slide(feet, Vec3::Y * velocity.y * dt, Climb::Any);
             let blocked = (moved.y - feet.y).abs() < (velocity.y * dt).abs() - SKIN;
             feet = moved;
-            if blocked && velocity.y < 0.0 && self.ground(feet, SKIN).is_some() {
+            if velocity.y < 0.0 && self.ground(feet, SKIN).is_some() {
                 standing = true;
             }
             if blocked {

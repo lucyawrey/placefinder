@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use place::fetch::FetchError;
-use place::manifest::ManifestError;
-use place::{Address, Back, LoadError, Sides, load};
+use place::manifest::{DEFAULT_LOAD_DISTANCE, ManifestError};
+use place::{Address, Back, LoadDistance, LoadError, Movement, Sides, load};
 
 fn example(name: &str) -> Address {
     Address::folder(
@@ -144,6 +144,7 @@ fn refuses_both_or_neither_of_scene_and_ui_and_scene_fields_with_ui() {
             format!("{ui}\nlabels = [(text = \"Hi\", center = (0.0, 0.0, 0.0))]"),
             "labels",
         ),
+        (format!("{ui}\nmovement = (speed = 2.0)"), "movement"),
     ];
     for (manifest, case) in cases {
         let error = match load(&temp_place("refused", &[("place.con", &manifest)])) {
@@ -179,7 +180,7 @@ fn a_folder_without_place_con_loads_place_json_with_defaults() {
     let (_, manifest) = load(&temp_place("json", &[("place.json", JSON)])).unwrap();
     assert_eq!(
         (manifest.name.as_str(), manifest.spawn.unwrap().center),
-        ("J", [0.0, 1.0, 0.0])
+        ("J", Some([0.0, 1.0, 0.0]))
     );
     assert_eq!(manifest.portals, []);
 }
@@ -276,17 +277,28 @@ fn a_portal_can_have_its_own_load_distance_or_no_limit_but_not_zero() {
         load(&temp_place("load-distance", &[("place.con", &manifest)]))
             .map(|(_, manifest)| manifest.portals[0].load_distance)
     };
-    assert_eq!(con("").unwrap(), Some(8.0));
-    assert_eq!(con(", load_distance = 2.5").unwrap(), Some(2.5));
-    assert_eq!(con(", load_distance = None").unwrap(), None);
+    assert_eq!(con("").unwrap(), *DEFAULT_LOAD_DISTANCE);
+    assert_eq!(
+        con(", load_distance = Within(2.5)").unwrap(),
+        LoadDistance::Within { metres: 2.5 }
+    );
+    assert_eq!(
+        con(", load_distance = Unlimited").unwrap(),
+        LoadDistance::Unlimited
+    );
     assert!(matches!(
-        con(", load_distance = 0.0"),
+        con(", load_distance = Within(0.0)"),
         Err(LoadError::Manifest(ManifestError::LoadDistance(_)))
     ));
     let json = r#"{"version": "0.3.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
-        "portals": [{"target": "../b", "center": [1, 2, 3], "size": [1, 2], "load_distance": null}]}"#;
+        "portals": [{"target": "../b", "center": [1, 2, 3], "size": [1, 2], "load_distance": "Unlimited"},
+            {"target": "../c", "center": [1, 2, 3], "size": [1, 2], "load_distance": {"type": "Within", "metres": 20}}]}"#;
     let (_, manifest) = load(&temp_place("load-distance-json", &[("place.json", json)])).unwrap();
-    assert_eq!(manifest.portals[0].load_distance, None);
+    assert_eq!(manifest.portals[0].load_distance, LoadDistance::Unlimited);
+    assert_eq!(
+        manifest.portals[1].load_distance,
+        LoadDistance::Within { metres: 20.0 }
+    );
 }
 
 #[test]
@@ -299,4 +311,75 @@ fn a_portal_needs_a_size_above_zero() {
             Err(LoadError::Manifest(ManifestError::PortalSize(_)))
         ));
     }
+}
+
+#[test]
+fn a_place_can_set_and_lock_how_players_move() {
+    let con = |rest: &str| {
+        let manifest = format!("{}\n{rest}", versioned("\"0.3.0\""));
+        load(&temp_place("movement", &[("place.con", &manifest)])).map(|(_, m)| m.movement)
+    };
+    let museum = Movement {
+        speed: Some(1.5),
+        gravity: None,
+        jump_height: Some(0.0),
+        locked: true,
+    };
+    assert_eq!(con("").unwrap(), Movement::default());
+    assert_eq!(
+        con("movement = (speed = 1.5, jump_height = 0.0, locked = true)").unwrap(),
+        museum
+    );
+    let json = r#"{"version": "0.3.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
+        "movement": {"speed": 1.5, "jump_height": 0, "locked": true}}"#;
+    let (_, manifest) = load(&temp_place("movement-json", &[("place.json", json)])).unwrap();
+    assert_eq!(manifest.movement, museum);
+    for (field, value) in [
+        ("speed", "0.0"),
+        ("speed", "15.5"),
+        ("gravity", "0.0"),
+        ("gravity", "101.0"),
+        ("jump_height", "-1.0"),
+        ("jump_height", "101.0"),
+    ] {
+        let error = con(&format!("movement = ({field} = {value})")).unwrap_err();
+        assert!(
+            matches!(&error, LoadError::Manifest(ManifestError::Movement { field: f, .. }) if *f == field),
+            "{field} = {value}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn a_spawn_is_a_position_or_a_portal_of_the_place() {
+    let con = |spawn: &str| {
+        let manifest = format!(
+            r#"version = "0.3.0"
+name = "A"
+scene = "s.gltf"
+spawn = ({spawn})
+portals = [(target = "b", name = "gate", center = (0.0, 1.0, 0.0), size = (1.0, 2.0))]"#
+        );
+        load(&temp_place("spawn", &[("place.con", &manifest)])).map(|(_, m)| m.spawn.unwrap())
+    };
+    let gate = con(r#"portal = "gate""#).unwrap();
+    assert_eq!((gate.center, gate.portal.as_deref()), (None, Some("gate")));
+    let json = r#"{"version": "0.3.0", "name": "J", "scene": "s.gltf", "spawn": {"portal": "gate"},
+        "portals": [{"target": "b", "name": "gate", "center": [0, 1, 0], "size": [1, 2]}]}"#;
+    let (_, manifest) = load(&temp_place("spawn-json", &[("place.json", json)])).unwrap();
+    assert_eq!(manifest.spawn, Some(gate));
+    for bad in [
+        "",
+        r#"center = (0.0, 0.0, 0.0), portal = "gate""#,
+        r#"portal = "gate", yaw = 90.0"#,
+    ] {
+        assert!(
+            matches!(con(bad), Err(LoadError::Manifest(ManifestError::BadSpawn))),
+            "{bad}"
+        );
+    }
+    assert!(matches!(
+        con(r#"portal = "door""#),
+        Err(LoadError::Manifest(ManifestError::SpawnPortal(name))) if name == "door"
+    ));
 }

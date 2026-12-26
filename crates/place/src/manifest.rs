@@ -1,8 +1,11 @@
 use std::collections::HashMap;
 use std::fmt;
+use std::ops::RangeInclusive;
+use std::sync::LazyLock;
 
 use check_core::modules::MemFiles;
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::Text;
 
@@ -10,6 +13,25 @@ use crate::Text;
 pub const VERSION: &str = "0.3.0";
 
 const CLASS: &str = include_str!("place.check");
+
+/// What `place.check` gives a Portal that sets no `load_distance`.
+pub static DEFAULT_LOAD_DISTANCE: LazyLock<LoadDistance> = LazyLock::new(|| {
+    let bare = "target = \"\"\ncenter = (0.0, 0.0, 0.0)\nsize = (1.0, 1.0)";
+    let (portal, _): (Portal, _) = check_serde::from_str_with_class(
+        &class_files(),
+        "place/",
+        "place",
+        "portal.con",
+        bare,
+        "place.Portal",
+    )
+    .expect("place.check reads a bare Portal");
+    portal.load_distance
+});
+
+fn class_files() -> MemFiles {
+    MemFiles(HashMap::from([("place/place.check".into(), CLASS.into())]))
+}
 
 pub type Point = [f64; 3];
 
@@ -30,6 +52,7 @@ pub struct Manifest {
     /// Whether players can walk into this Place's Portals before their destinations are ready.
     pub cross_early: bool,
     pub sky: Sky,
+    pub movement: Movement,
 }
 
 /// What shows behind a Place's scene and lights it.
@@ -46,9 +69,25 @@ pub enum Sky {
 /// Where arrivals that don't come through a linked Portal start, and where falling respawns.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Spawn {
-    pub center: Point,
+    /// Set exactly when `portal` isn't.
+    pub center: Option<Point>,
     /// Degrees about the vertical axis, counter-clockwise from above; at 0 the player faces -Z.
     pub yaw: f64,
+    /// The name of one of the Place's Portals, to come out of its front.
+    pub portal: Option<String>,
+}
+
+/// How players move in the scene. The client's own value applies where one is left out.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Movement {
+    /// Metres per second.
+    pub speed: Option<f64>,
+    /// Metres per second squared.
+    pub gravity: Option<f64>,
+    /// Metres.
+    pub jump_height: Option<f64>,
+    /// Whether the client keeps visitors to these rules, and from moving in other ways.
+    pub locked: bool,
 }
 
 /// What a Portal is from behind.
@@ -70,13 +109,47 @@ pub enum Sides {
     None,
 }
 
+/// How near the player comes to a Portal before its destination loads.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub enum LoadDistance {
+    Within { metres: f64 },
+    Unlimited,
+}
+
+impl LoadDistance {
+    /// Infinite for no limit.
+    pub fn metres(self) -> f32 {
+        match self {
+            LoadDistance::Within { metres } => metres as f32,
+            LoadDistance::Unlimited => f32::INFINITY,
+        }
+    }
+}
+
+/// As `place.json` spells it. Serde's `tag` attribute would do this, but Check can't read into an
+/// enum that has one.
+impl Serialize for LoadDistance {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            LoadDistance::Within { metres } => {
+                let mut within = serializer.serialize_struct("Within", 2)?;
+                within.serialize_field("type", "Within")?;
+                within.serialize_field("metres", metres)?;
+                within.end()
+            }
+            LoadDistance::Unlimited => serializer.serialize_str("Unlimited"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Portal {
     pub target: String,
     pub center: Point,
     /// Width and height, in metres.
     pub size: [f64; 2],
-    /// What other Portals' targets link to, as the fragment in `place#name`.
+    /// What other Portals' targets link to, as the fragment in `place#name`, and what the Place's
+    /// own spawn can name.
     pub name: Option<String>,
     /// Degrees about the vertical axis, counter-clockwise from above; at 0 the front faces +Z.
     /// Walking into a Portal's front comes out of the front of the one it links to.
@@ -89,8 +162,7 @@ pub struct Portal {
     /// Replaces the Place's own `cross_early`.
     pub cross_early: Option<bool>,
     pub back: Back,
-    /// How near the player comes, in metres, before the destination loads; `None` is no limit.
-    pub load_distance: Option<f64>,
+    pub load_distance: LoadDistance,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -111,9 +183,18 @@ pub enum ManifestError {
     DuplicatePortal(String),
     PortalSize([f64; 2]),
     LoadDistance(f64),
+    Movement {
+        field: &'static str,
+        value: f64,
+        range: RangeInclusive<f64>,
+    },
     SceneAndUi,
     NoSceneOrUi,
     NoSpawn,
+    /// Not exactly one of `center` and `portal`, or a `yaw` with a `portal`.
+    BadSpawn,
+    /// No Portal has the name the spawn gives.
+    SpawnPortal(String),
     /// A field only a Place with a scene can have.
     NeedsScene(&'static str),
 }
@@ -136,9 +217,26 @@ impl fmt::Display for ManifestError {
             ManifestError::LoadDistance(distance) => {
                 f.write_str(&Text::bad_load_distance.fill(&[("distance", distance)]))
             }
+            ManifestError::Movement {
+                field,
+                value,
+                range,
+            } => {
+                let slots: [(&str, &dyn fmt::Display); 4] = [
+                    ("field", field),
+                    ("value", value),
+                    ("least", range.start()),
+                    ("most", range.end()),
+                ];
+                f.write_str(&Text::bad_movement.fill(&slots))
+            }
             ManifestError::SceneAndUi => f.write_str(Text::scene_and_ui.get()),
             ManifestError::NoSceneOrUi => f.write_str(Text::no_scene_or_ui.get()),
             ManifestError::NoSpawn => f.write_str(Text::no_spawn.get()),
+            ManifestError::BadSpawn => f.write_str(Text::bad_spawn.get()),
+            ManifestError::SpawnPortal(name) => {
+                f.write_str(&Text::unknown_spawn_portal.fill(&[("name", name)]))
+            }
             ManifestError::NeedsScene(field) => {
                 f.write_str(&Text::field_needs_scene.fill(&[("field", field)]))
             }
@@ -167,23 +265,58 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
         Version::Text(v) => return Err(ManifestError::Version(v)),
         Version::Number(n) => return Err(ManifestError::Version(n.to_string())),
     }
-    let files = MemFiles(HashMap::from([("place/place.check".into(), CLASS.into())]));
-    let (mut manifest, class): (Manifest, _) =
-        check_serde::from_str_with_class(&files, "place/", "place", path, text, "place.Place")
-            .map_err(|e| ManifestError::Invalid(e.to_string()))?;
+    let (mut manifest, class): (Manifest, _) = check_serde::from_str_with_class(
+        &class_files(),
+        "place/",
+        "place",
+        path,
+        text,
+        "place.Place",
+    )
+    .map_err(|e| ManifestError::Invalid(e.to_string()))?;
     let names = manifest.portals.iter().filter_map(|p| p.name.as_ref());
     for (i, name) in names.clone().enumerate() {
         if names.clone().take(i).any(|n| n == name) {
             return Err(ManifestError::DuplicatePortal(name.clone()));
         }
     }
+    if let Some(spawn) = &manifest.spawn {
+        match (&spawn.center, &spawn.portal) {
+            (Some(_), None) => {}
+            (None, Some(name)) if spawn.yaw == 0.0 => {
+                if !names.clone().any(|n| n == name) {
+                    return Err(ManifestError::SpawnPortal(name.clone()));
+                }
+            }
+            _ => return Err(ManifestError::BadSpawn),
+        }
+    }
     let mut sizes = manifest.portals.iter().map(|p| p.size);
     if let Some(bad) = sizes.find(|size| size.iter().any(|v| *v <= 0.0)) {
         return Err(ManifestError::PortalSize(bad));
     }
-    let mut distances = manifest.portals.iter().filter_map(|p| p.load_distance);
-    if let Some(bad) = distances.find(|d| *d <= 0.0) {
-        return Err(ManifestError::LoadDistance(bad));
+    for portal in &manifest.portals {
+        if let LoadDistance::Within { metres } = portal.load_distance
+            && metres <= 0.0
+        {
+            return Err(ManifestError::LoadDistance(metres));
+        }
+    }
+    let movement = &manifest.movement;
+    // Above 19 m/s, a tick could carry the player past a shut Portal with a solid back.
+    let ranges = [
+        ("speed", movement.speed, 0.1..=15.0),
+        ("gravity", movement.gravity, 0.1..=100.0),
+        ("jump_height", movement.jump_height, 0.0..=100.0),
+    ];
+    for (field, value, range) in ranges {
+        if let Some(value) = value.filter(|v| !range.contains(v)) {
+            return Err(ManifestError::Movement {
+                field,
+                value,
+                range,
+            });
+        }
     }
     match (&manifest.scene, &manifest.ui) {
         (Some(_), Some(_)) => return Err(ManifestError::SceneAndUi),
@@ -195,6 +328,7 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
                 ("spawn", manifest.spawn.is_some()),
                 ("portals", !manifest.portals.is_empty()),
                 ("labels", !manifest.labels.is_empty()),
+                ("movement", manifest.movement != Movement::default()),
             ];
             if let Some((field, _)) = needs_scene.iter().find(|(_, set)| *set) {
                 return Err(ManifestError::NeedsScene(field));
