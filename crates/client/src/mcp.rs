@@ -699,6 +699,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_manifest_shown_to_an_agent_reads_as_place_json() {
+        let portal = "target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0)";
+        let con = format!(
+            "version = \"0.3.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))\n\
+             portals = [({portal}), ({portal}, load_distance = Unlimited)]"
+        );
+        let (manifest, _) = place::manifest::read("place.con", &con).unwrap();
+        let shown = json!(manifest).to_string();
+        let (read, _) = place::manifest::read("place.json", &shown).unwrap();
+        assert_eq!(read, manifest);
+    }
+
+    #[test]
     fn read_logs_returns_the_lines_after_since() {
         let (mut app, port) = mcp_app();
         let before = call(&mut app, port, "read_logs", json!({}));

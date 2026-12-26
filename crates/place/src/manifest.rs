@@ -4,7 +4,8 @@ use std::ops::RangeInclusive;
 use std::sync::LazyLock;
 
 use check_core::modules::MemFiles;
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::Text;
 
@@ -109,7 +110,7 @@ pub enum Sides {
 }
 
 /// How near the player comes to a Portal before its destination loads.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum LoadDistance {
     Within { metres: f64 },
     Unlimited,
@@ -121,6 +122,22 @@ impl LoadDistance {
         match self {
             LoadDistance::Within { metres } => metres as f32,
             LoadDistance::Unlimited => f32::INFINITY,
+        }
+    }
+}
+
+/// As `place.json` spells it. Serde's `tag` attribute would do this, but Check can't read into an
+/// enum that has one.
+impl Serialize for LoadDistance {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            LoadDistance::Within { metres } => {
+                let mut within = serializer.serialize_struct("Within", 2)?;
+                within.serialize_field("type", "Within")?;
+                within.serialize_field("metres", metres)?;
+                within.end()
+            }
+            LoadDistance::Unlimited => serializer.serialize_str("Unlimited"),
         }
     }
 }
