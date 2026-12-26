@@ -68,8 +68,8 @@ impl Player {
         self.state.velocity
     }
 
-    /// The farthest the feet can have gone by walking and falling since this was last asked, in
-    /// meters. A respawn isn't in it.
+    /// How far walking and falling can have taken the feet since this was last asked, in meters,
+    /// leaving out respawns and the height gained or lost on slopes and steps.
     pub fn take_reach(&mut self) -> f32 {
         std::mem::take(&mut self.reach)
     }

@@ -150,8 +150,8 @@ fn way_out(portal: &manifest::Portal) -> Transform {
 }
 
 /// Whether an eye that moved from `last` to `eye` went through the Portal at `portal`, with any of
-/// a body `height` tall standing at `feet` within the opening. Walking and falling can have moved
-/// the body by `reach`.
+/// a body `height` tall, now standing at `feet`, within the opening as it did. Walking and falling
+/// can have moved the body by `reach`.
 fn crosses(
     portal: &Transform,
     half_size: Vec2,
@@ -171,7 +171,8 @@ fn crosses(
         return false;
     }
     let at = from.lerp(to, from.z / (from.z - to.z));
-    at.x.abs() <= half_size.x && feet.y <= half_size.y && feet.y + height >= -half_size.y
+    let feet = feet.y + at.y - to.y;
+    at.x.abs() <= half_size.x && feet <= half_size.y && feet + height >= -half_size.y
 }
 
 /// How far a body `height` tall standing at `feet` has to move to be `radius` from the Portal at
@@ -820,6 +821,8 @@ mod tests {
         assert!(!step(0.8, 0.0));
         assert!(!step(0.0, 2.1));
         assert!(step(0.0, 1.0));
+        let (over, below_the_top) = (Vec3::new(0.0, 2.25, 0.2), Vec3::new(0.0, 1.95, -0.15));
+        assert!(!walks_through(Back::Portal, over, below_the_top));
     }
 
     #[test]
