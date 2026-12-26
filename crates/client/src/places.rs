@@ -7,6 +7,7 @@ use bevy::gltf::{Gltf, GltfLoaderSettings};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::world_serialization::WorldAssetRoot;
+use place::manifest::DEFAULT_LOAD_DISTANCE;
 use place::{Address, Base, Manifest};
 use ui::{FollowLink, Tree, UiRoot};
 
@@ -54,8 +55,6 @@ const PAGE_LAYER: i32 = -2;
 const FIRST_PLACE_LAYER: usize = 1;
 /// A destination is dropped at this many times its Portal's load distance. A placeholder.
 const UNLOAD: f32 = 1.5;
-/// In metres. A Portal within it doesn't wait for the load of one beyond it. A placeholder.
-pub const NEAR: f32 = 8.0;
 /// How long a failed destination waits before it's tried again. A placeholder.
 const RETRY: Duration = Duration::from_secs(30);
 
@@ -554,9 +553,11 @@ fn prefetch(
     failed
         .0
         .retain_mut(|(a, wait)| !wait.tick(time.delta()).is_finished() && within(a, 1.0));
+    // A Portal within the default distance doesn't wait for the load of one beyond it.
+    let near = DEFAULT_LOAD_DISTANCE.metres();
     let far_only = !ways
         .iter()
-        .any(|w| w.distance <= NEAR && underway.contains(&w.address));
+        .any(|w| w.distance <= near && underway.contains(&w.address));
     let free = status.loading.is_none()
         && match underway.len() {
             0 => true,
@@ -570,7 +571,7 @@ fn prefetch(
     let next = ways.iter().find(|w| {
         w.see_through
             && w.distance <= w.load_distance
-            && (underway.is_empty() || w.distance <= NEAR)
+            && (underway.is_empty() || w.distance <= near)
             && !underway.contains(&w.address)
             && !loaded(&w.address)
             && !failed.contains(&w.address)
@@ -1387,7 +1388,7 @@ pub(crate) mod tests {
         let mut app = walking_app();
         travel(
             &mut app,
-            &to_the_meadow(name, "", ", load_distance = LoadDistance.Unlimited"),
+            &to_the_meadow(name, "", ", load_distance = Unlimited"),
         );
         run_until(&mut app, Vec3::ZERO, |app| {
             loaded(app, "meadow").is_some()
@@ -1497,12 +1498,13 @@ pub(crate) mod tests {
 
     #[test]
     fn a_portal_loads_ahead_within_its_own_distance() {
-        assert!(loads_ahead("distance-default", "", 6.0));
-        assert!(!loads_ahead("distance-default", "", 9.0));
-        let two = ", load_distance = LoadDistance.Within(2.0)";
+        let edge = DEFAULT_LOAD_DISTANCE.metres() - 3.0;
+        assert!(loads_ahead("distance-default", "", edge - 0.5));
+        assert!(!loads_ahead("distance-default", "", edge + 0.5));
+        let two = ", load_distance = Within(2.0)";
         assert!(loads_ahead("distance-two", two, -1.5));
         assert!(!loads_ahead("distance-two", two, 0.0));
-        let unlimited = ", load_distance = LoadDistance.Unlimited";
+        let unlimited = ", load_distance = Unlimited";
         assert!(loads_ahead("distance-unlimited", unlimited, 5000.0));
     }
 
@@ -1573,7 +1575,7 @@ pub(crate) mod tests {
         let mut app = walking_app();
         travel(
             &mut app,
-            &to_the_meadow("retry", "", ", load_distance = LoadDistance.Unlimited"),
+            &to_the_meadow("retry", "", ", load_distance = Unlimited"),
         );
         let meadow = Address::parse(&example("meadow")).unwrap();
         run_until(&mut app, Vec3::ZERO, |app| loaded(app, "meadow").is_some());

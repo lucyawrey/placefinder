@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::RangeInclusive;
+use std::sync::LazyLock;
 
 use check_core::modules::MemFiles;
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,25 @@ use crate::Text;
 pub const VERSION: &str = "0.3.0";
 
 const CLASS: &str = include_str!("place.check");
+
+/// What `place.check` gives a Portal that sets no `load_distance`.
+pub static DEFAULT_LOAD_DISTANCE: LazyLock<LoadDistance> = LazyLock::new(|| {
+    let bare = "target = \"\"\ncenter = (0.0, 0.0, 0.0)\nsize = (1.0, 1.0)";
+    let (portal, _): (Portal, _) = check_serde::from_str_with_class(
+        &class_files(),
+        "place/",
+        "place",
+        "portal.con",
+        bare,
+        "place.Portal",
+    )
+    .expect("place.check reads a bare Portal");
+    portal.load_distance
+});
+
+fn class_files() -> MemFiles {
+    MemFiles(HashMap::from([("place/place.check".into(), CLASS.into())]))
+}
 
 pub type Point = [f64; 3];
 
@@ -93,6 +113,16 @@ pub enum Sides {
 pub enum LoadDistance {
     Within { metres: f64 },
     Unlimited,
+}
+
+impl LoadDistance {
+    /// Infinite for no limit.
+    pub fn metres(self) -> f32 {
+        match self {
+            LoadDistance::Within { metres } => metres as f32,
+            LoadDistance::Unlimited => f32::INFINITY,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -218,10 +248,15 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
         Version::Text(v) => return Err(ManifestError::Version(v)),
         Version::Number(n) => return Err(ManifestError::Version(n.to_string())),
     }
-    let files = MemFiles(HashMap::from([("place/place.check".into(), CLASS.into())]));
-    let (mut manifest, class): (Manifest, _) =
-        check_serde::from_str_with_class(&files, "place/", "place", path, text, "place.Place")
-            .map_err(|e| ManifestError::Invalid(e.to_string()))?;
+    let (mut manifest, class): (Manifest, _) = check_serde::from_str_with_class(
+        &class_files(),
+        "place/",
+        "place",
+        path,
+        text,
+        "place.Place",
+    )
+    .map_err(|e| ManifestError::Invalid(e.to_string()))?;
     let names = manifest.portals.iter().filter_map(|p| p.name.as_ref());
     for (i, name) in names.clone().enumerate() {
         if names.clone().take(i).any(|n| n == name) {

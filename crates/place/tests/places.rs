@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use place::fetch::FetchError;
-use place::manifest::ManifestError;
+use place::manifest::{DEFAULT_LOAD_DISTANCE, ManifestError};
 use place::{Address, Back, LoadDistance, LoadError, Movement, Sides, load};
 
 fn example(name: &str) -> Address {
@@ -277,17 +277,17 @@ fn a_portal_can_have_its_own_load_distance_or_no_limit_but_not_zero() {
         load(&temp_place("load-distance", &[("place.con", &manifest)]))
             .map(|(_, manifest)| manifest.portals[0].load_distance)
     };
-    assert_eq!(con("").unwrap(), LoadDistance::Within { metres: 10.0 });
+    assert_eq!(con("").unwrap(), *DEFAULT_LOAD_DISTANCE);
     assert_eq!(
-        con(", load_distance = LoadDistance.Within(2.5)").unwrap(),
+        con(", load_distance = Within(2.5)").unwrap(),
         LoadDistance::Within { metres: 2.5 }
     );
     assert_eq!(
-        con(", load_distance = LoadDistance.Unlimited").unwrap(),
+        con(", load_distance = Unlimited").unwrap(),
         LoadDistance::Unlimited
     );
     assert!(matches!(
-        con(", load_distance = LoadDistance.Within(0.0)"),
+        con(", load_distance = Within(0.0)"),
         Err(LoadError::Manifest(ManifestError::LoadDistance(_)))
     ));
     let json = r#"{"version": "0.3.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},

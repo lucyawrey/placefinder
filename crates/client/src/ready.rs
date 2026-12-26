@@ -9,8 +9,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{PipelineCache, TextureFormat};
 use bevy::render::{Render, RenderApp, RenderSystems};
 use place::Sky;
+use place::manifest::DEFAULT_LOAD_DISTANCE;
 
-use crate::places::{NEAR, Place, Prefetching, Status, Traveling, ways};
+use crate::places::{Place, Prefetching, Status, Traveling, ways};
 use crate::player::Player;
 use crate::portals::Portal;
 use crate::sky::{self, Gradient};
@@ -101,7 +102,8 @@ fn rehearse(
         let busy_at = places
             .get(busy)
             .map_or(f32::INFINITY, |(root, place)| distance(root, place));
-        let takes_over = root == current.root || (nearest <= NEAR && busy_at > NEAR);
+        let near = DEFAULT_LOAD_DISTANCE.metres();
+        let takes_over = root == current.root || (nearest <= near && busy_at > near);
         if busy == root || !takes_over {
             return;
         }
