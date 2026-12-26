@@ -236,9 +236,9 @@ const SELECT_LAYER: i32 = 100;
 const THUMB: f32 = 16.0;
 
 #[derive(Component)]
-struct Draws {
-    root: Entity,
-    id: Id,
+pub(crate) struct Draws {
+    pub(crate) root: Entity,
+    pub(crate) id: Id,
 }
 
 fn start(new: Query<(Entity, &UiRoot), Added<UiRoot>>, mut commands: Commands) {
@@ -624,12 +624,12 @@ fn draw_parts(
     }
 }
 
-fn slider_value(element: &Element) -> f32 {
+pub(crate) fn slider_value(element: &Element) -> f32 {
     element.value.number().clamp(element.min, element.max)
 }
 
 /// The text of a select's chosen item.
-fn chosen_text(tree: &Tree, id: Id) -> &str {
+pub(crate) fn chosen_text(tree: &Tree, id: Id) -> &str {
     let value = &tree.element(id).value;
     tree.children(id)
         .iter()
@@ -670,7 +670,7 @@ fn access(tree: &Tree, id: Id) -> Option<Access> {
     Some(access)
 }
 
-fn role(element: &Element) -> Option<Role> {
+pub(crate) fn role(element: &Element) -> Option<Role> {
     match element.kind {
         Kind::Box if element.pressable() => Some(Role::Button),
         Kind::Box => Some(Role::GenericContainer),
@@ -689,7 +689,7 @@ fn role(element: &Element) -> Option<Role> {
 }
 
 /// An element's words, with a `Text`'s spans and links joined.
-fn label(tree: &Tree, id: Id) -> String {
+pub(crate) fn label(tree: &Tree, id: Id) -> String {
     let own = tree.element(id).text.clone();
     match tree.element(id).kind {
         Kind::Select => own,

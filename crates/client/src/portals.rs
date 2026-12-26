@@ -1,5 +1,6 @@
 use std::f32::consts::{PI, TAU};
 
+use bevy::ecs::system::SystemParam;
 use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
@@ -42,6 +43,7 @@ impl Plugin for PortalsPlugin {
 
 #[derive(Component)]
 pub struct Portal {
+    pub name: Option<String>,
     /// Relative to the Place the Portal is in.
     pub target: String,
     pub half_size: Vec2,
@@ -58,6 +60,11 @@ impl Portal {
         let point = at.compute_affine().inverse().transform_point3(point);
         let half_size = self.half_size.extend(0.0);
         point.distance(point.clamp(-half_size, half_size))
+    }
+
+    /// Whether `point` is within its load distance.
+    pub fn near(&self, at: &Transform, point: Vec3) -> bool {
+        self.distance(at, point) <= self.load_distance
     }
 }
 
@@ -361,8 +368,7 @@ fn make_looks(mut materials: ResMut<Assets<StandardMaterial>>, mut commands: Com
 /// Shows on each closed Portal whether its destination is loading, and whether it ever opens.
 fn look(
     status: Res<Status>,
-    failed: Res<Failed>,
-    ui_only: Res<UiOnly>,
+    gates: Gates,
     looks: Res<Looks>,
     player: Single<&Transform, With<Player>>,
     portals: Query<(&Portal, &Transform, &ChildOf)>,
@@ -372,19 +378,17 @@ fn look(
         let Ok((portal, at, place)) = portals.get(panel.parent()) else {
             continue;
         };
-        let address = status
-            .current
-            .as_ref()
+        let current = status.current.as_ref();
+        let gate = current
             .filter(|c| c.root == place.parent())
-            .and_then(|c| c.address.resolve(&portal.target).ok())
-            .map(|a| a.without_fragment());
-        let near = portal.distance(at, player.translation) <= portal.load_distance;
-        let look = match address {
+            .map(|c| gates.gate(portal, at, player.translation, &c.address));
+        let look = match gate {
             _ if !portal.see_through => &looks.solid,
-            Some(a) if ui_only.0.contains(&a) => &looks.solid,
-            Some(a) if failed.contains(&a) => &looks.failed,
-            Some(_) if near => &looks.loading,
-            _ => &looks.closed,
+            Some(Gate::NeverOpens) => &looks.solid,
+            Some(Gate::Failed) => &looks.failed,
+            // An open one's panel is hidden.
+            Some(Gate::Open | Gate::Loading) => &looks.loading,
+            Some(Gate::TooFar | Gate::BadTarget) | None => &looks.closed,
         };
         if material.0 != *look {
             material.0 = look.clone();
@@ -424,6 +428,7 @@ fn spawn_portals(
             let entity = commands
                 .spawn((
                     Portal {
+                        name: portal.name.clone(),
                         target: portal.target.clone(),
                         half_size: size / 2.0,
                         see_through: portal.see_through,
@@ -533,32 +538,76 @@ fn fetch_names(
     }
 }
 
-/// Whether walking into `portal` crosses: once its destination is ready, or if waiting wouldn't
-/// open it.
-fn lets_through(
-    portal: &Portal,
-    current: &Address,
-    ready: &Query<&Place, With<Ready>>,
-    failed: &Failed,
-    ui_only: &UiOnly,
-) -> bool {
-    let Ok(address) = current.resolve(&portal.target) else {
-        return true;
-    };
-    let address = address.without_fragment();
-    portal.cross_early
-        || !portal.see_through
-        || failed.contains(&address)
-        || ui_only.0.contains(&address)
-        || ready.iter().any(|p| p.address == address)
+/// How a Portal of the current Place stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gate {
+    /// Its destination shows through it.
+    Open,
+    Loading,
+    Failed,
+    /// Farther from the player than its load distance.
+    TooFar,
+    /// It leads to a UI-only Place, or isn't see-through.
+    NeverOpens,
+    /// Its target isn't an address.
+    BadTarget,
+}
+
+/// What decides how the current Place's Portals stand.
+#[derive(SystemParam)]
+pub struct Gates<'w, 's> {
+    ready: Query<'w, 's, &'static Place, With<Ready>>,
+    failed: Res<'w, Failed>,
+    ui_only: Res<'w, UiOnly>,
+}
+
+impl Gates<'_, '_> {
+    fn is_ready(&self, address: &Address) -> bool {
+        self.ready.iter().any(|p| p.address == *address)
+    }
+
+    /// Whether walking into `portal` crosses: once its destination is ready, or if waiting
+    /// wouldn't open it.
+    pub fn lets_through(&self, portal: &Portal, current: &Address) -> bool {
+        let Ok(address) = current.resolve(&portal.target) else {
+            return true;
+        };
+        let address = address.without_fragment();
+        portal.cross_early
+            || !portal.see_through
+            || self.failed.contains(&address)
+            || self.ui_only.0.contains(&address)
+            || self.is_ready(&address)
+    }
+
+    /// How `portal`, at `at`, stands for a player at `player`.
+    pub fn gate(&self, portal: &Portal, at: &Transform, player: Vec3, current: &Address) -> Gate {
+        if !portal.see_through {
+            return Gate::NeverOpens;
+        }
+        let Ok(address) = current.resolve(&portal.target) else {
+            return Gate::BadTarget;
+        };
+        let address = address.without_fragment();
+        let near = portal.near(at, player);
+        if near && self.is_ready(&address) {
+            Gate::Open
+        } else if self.ui_only.0.contains(&address) {
+            Gate::NeverOpens
+        } else if self.failed.contains(&address) {
+            Gate::Failed
+        } else if near {
+            Gate::Loading
+        } else {
+            Gate::TooFar
+        }
+    }
 }
 
 /// Keeps the body off each solid back: from behind, and from the front while the Portal is shut.
 fn hold_off(
     loading: Res<Loading>,
-    failed: Res<Failed>,
-    ui_only: Res<UiOnly>,
-    ready: Query<&Place, With<Ready>>,
+    gates: Gates,
     portals: Query<(&Portal, &Transform, &ChildOf), Without<Player>>,
     status: Res<Status>,
     mut player: Single<(&Transform, &mut Player)>,
@@ -577,7 +626,7 @@ fn hold_off(
         // Where the body was last drawn, since `enter` compares that: a tick may already be past
         // the Portal of a player who is about to cross it.
         let behind = (at.rotation.inverse() * (drawn.translation - at.translation)).z <= 0.0;
-        if behind || !lets_through(portal, &current.address, &ready, &failed, &ui_only) {
+        if behind || !gates.lets_through(portal, &current.address) {
             let Settings { height, radius, .. } = movement.0;
             let by = push(at, portal.half_size, player.feet(), height, radius);
             player.shift(world, &movement.0, by);
@@ -587,9 +636,7 @@ fn hold_off(
 
 fn enter(
     loading: Res<Loading>,
-    failed: Res<Failed>,
-    ui_only: Res<UiOnly>,
-    ready: Query<&Place, With<Ready>>,
+    gates: Gates,
     portals: Query<(&Portal, &GlobalTransform, &ChildOf)>,
     status: Res<Status>,
     mut player: Single<(&Transform, &mut Player)>,
@@ -618,7 +665,7 @@ fn enter(
                 movement.0.height,
                 reach,
             )
-            && lets_through(portal, &current.address, &ready, &failed, &ui_only)
+            && gates.lets_through(portal, &current.address)
         {
             travel.write(Travel {
                 target: portal.target.clone(),

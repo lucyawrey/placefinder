@@ -54,7 +54,7 @@ In the client, click the scene to look around, move with WASD, and press Esc to 
 
 ### Developer MCP
 
-`--mcp` serves an MCP server on `127.0.0.1` (port 7414, or the one given after `--mcp`) with tools to load a Place, read the client's logs, inspect the current Place and take a screenshot:
+`--mcp` serves an MCP server on `127.0.0.1` (port 7414, or the one given after `--mcp`) with tools to load a Place, read the client's logs, inspect the current Place and take a screenshot. An agent can also move the player to a point or walk them there or through a Portal, and list, press, scroll and type in the UI:
 
 ```
 cargo run -p client -- --mcp open places

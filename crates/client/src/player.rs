@@ -52,6 +52,8 @@ pub struct Player {
     previous: Vec3,
     input: Input,
     reach: f32,
+    /// Kept where an agent put them, even in the air or inside something, until they move.
+    held: bool,
 }
 
 impl Player {
@@ -74,11 +76,49 @@ impl Player {
         std::mem::take(&mut self.reach)
     }
 
+    /// Whether the player's own keys are moving them.
+    pub fn moving(&self) -> bool {
+        self.input.wish != Vec3::ZERO || self.input.jump
+    }
+
+    /// Where the eyes look.
+    pub fn facing(&self) -> Vec3 {
+        Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(self.pitch) * Vec3::NEG_Z
+    }
+
     /// Turns the player at once, with no slide drawn from the last tick.
     pub fn face(&mut self, transform: &mut Transform, yaw: f32) {
         self.previous = self.state.feet;
         self.yaw = yaw;
         transform.rotation = Quat::from_rotation_y(yaw);
+    }
+
+    /// Turns the player and their eyes toward `at`.
+    pub fn look_at(&mut self, transform: &mut Transform, eye: &mut Transform, at: Vec3) {
+        let to = at - self.state.feet - Vec3::Y * EYE;
+        let across = to.xz().length();
+        if across > 0.0 {
+            self.face(transform, (-to.x).atan2(-to.z));
+        }
+        self.pitch = to.y.atan2(across).clamp(-STEEPEST, STEEPEST);
+        eye.rotation = Quat::from_rotation_x(self.pitch);
+    }
+
+    /// Puts the feet at `feet` and holds them there.
+    pub fn hold_at(&mut self, transform: &mut Transform, feet: Vec3) {
+        transform.translation = feet;
+        self.state = State {
+            feet,
+            ..State::at(self.state.spawn)
+        };
+        self.previous = feet;
+        self.reach = 0.0;
+        self.held = true;
+    }
+
+    /// Ends a hold.
+    pub fn let_go(&mut self) {
+        self.held = false;
     }
 
     /// Puts the feet at `pose`; falling respawns at `spawn`.
@@ -92,16 +132,21 @@ impl Player {
             ..State::at(spawn)
         };
         self.previous = pose.feet;
+        self.held = false;
     }
 
     /// The direction for the next tick, at most 1 long.
     pub fn wish(&mut self, wish: Vec3) {
         self.input.wish = wish;
+        self.held &= wish == Vec3::ZERO;
     }
 
     /// Moves the feet across the ground by `by`, colliding as walking does, and returns how far
     /// they went.
     pub fn shift(&mut self, world: &motor::World, settings: &Settings, by: Vec3) -> Vec3 {
+        if self.held {
+            return Vec3::ZERO;
+        }
         let from = self.state.feet;
         self.state = motor::shift(world, settings, self.state, by);
         self.state.feet - from
@@ -150,6 +195,8 @@ pub struct Eye;
 /// The camera's height above the feet.
 pub const EYE: f32 = 1.6;
 const SENSITIVITY: f32 = 0.002;
+/// The farthest the eyes look up or down, in radians.
+const STEEPEST: f32 = 1.5;
 
 fn spawn(mut commands: Commands) {
     commands
@@ -161,6 +208,7 @@ fn spawn(mut commands: Commands) {
                 previous: Vec3::ZERO,
                 input: Input::default(),
                 reach: 0.0,
+                held: false,
             },
             Transform::default(),
             Visibility::default(),
@@ -210,6 +258,9 @@ fn place_on_arrival(
 
 /// Puts the feet on the ground beneath them.
 fn land(player: &mut Player, world: &motor::World) {
+    if player.held {
+        return;
+    }
     player.state.feet = motor::lift(world, player.state.feet);
     player.previous = player.state.feet;
 }
@@ -344,7 +395,7 @@ fn look(
     }
     let (transform, state, children) = &mut *player;
     state.yaw -= motion.delta.x * SENSITIVITY;
-    state.pitch = (state.pitch - motion.delta.y * SENSITIVITY).clamp(-1.5, 1.5);
+    state.pitch = (state.pitch - motion.delta.y * SENSITIVITY).clamp(-STEEPEST, STEEPEST);
     transform.rotation = Quat::from_rotation_y(state.yaw);
     for child in children.iter() {
         if let Ok(mut camera) = cameras.get_mut(child) {
@@ -377,6 +428,7 @@ fn read_input(
         player.input.jump |= keys.just_pressed(KeyCode::Space);
     }
     player.input.wish = transform.rotation * wish.normalize_or_zero();
+    player.held &= !player.moving();
 }
 
 fn walk(
@@ -388,6 +440,9 @@ fn walk(
     let Collision::Built(world) = &*collision else {
         return;
     };
+    if player.held {
+        return;
+    }
     player.previous = player.state.feet;
     player.state = motor::step(
         world,

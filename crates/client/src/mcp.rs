@@ -1,24 +1,22 @@
+mod hands;
+mod moves;
+mod scene;
+mod screenshot;
+
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use base64::Engine;
-use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{ImageRenderTarget, RenderTarget};
-use bevy::ecs::system::SystemParam;
 use bevy::log::BoxedLayer;
 use bevy::log::tracing::field::{Field, Visit};
 use bevy::log::tracing::{Event, Subscriber};
 use bevy::log::tracing_subscriber::Layer;
 use bevy::log::tracing_subscriber::layer::Context;
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
-use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
-use bevy::ui::IsDefaultUiCamera;
-use bevy::window::{PrimaryWindow, WindowOccluded};
 use bevy::winit::WinitSettings;
-use place::Address;
+use place::{Address, Text};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::schemars::JsonSchema;
@@ -29,10 +27,12 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{tool, tool_router};
 use tokio::sync::oneshot;
 
+use crate::loading::Loading;
 use crate::places::{Status, Travel, Traveling};
-use crate::player::{Eye, Player};
-use crate::sky;
-use crate::views::Viewer;
+use hands::{Hands, HandsPlugin};
+use moves::{MovesPlugin, Target};
+use scene::Scene;
+use screenshot::View;
 
 pub const PORT: u16 = 7414;
 const KEPT_LINES: usize = 1000;
@@ -46,7 +46,7 @@ pub struct McpPlugin {
 /// The port the MCP server listens on, for tests that ask for a free one.
 #[cfg(test)]
 #[derive(Resource)]
-struct McpPort(u16);
+pub(crate) struct McpPort(pub u16);
 
 impl Plugin for McpPlugin {
     fn build(&self, app: &mut App) {
@@ -57,24 +57,32 @@ impl Plugin for McpPlugin {
             .unwrap_or_else(|e| {
                 let slots: [(&str, &dyn std::fmt::Display); 2] =
                     [("port", &self.port), ("error", &e)];
-                eprintln!("{}", place::Text::mcp_listen_failed.fill(&slots));
+                eprintln!("{}", Text::mcp_listen_failed.fill(&slots));
                 std::process::exit(1);
             });
         let port = listener.local_addr().unwrap().port();
-        let (requests, inbox) = mpsc::channel();
         let tools = Tools {
-            requests,
+            requests: channel(app),
+            moves: channel(app),
+            hands: channel(app),
             logs: app.world_mut().get_resource_or_init::<Logs>().clone(),
         };
         std::thread::spawn(move || serve_http(listener, port, tools));
         info!("serving the developer MCP at http://127.0.0.1:{port}/mcp");
         #[cfg(test)]
         app.insert_resource(McpPort(port));
-        app.insert_resource(Inbox(Mutex::new(inbox)))
+        app.add_plugins((MovesPlugin, HandsPlugin))
             // Agents drive the client from another window, so it keeps running unfocused.
             .insert_resource(WinitSettings::continuous())
             .add_systems(Update, answer.before(Traveling));
     }
+}
+
+/// Puts an `Inbox` in the app and returns what sends to it.
+fn channel<T: Send + 'static>(app: &mut App) -> mpsc::Sender<T> {
+    let (sender, inbox) = mpsc::channel();
+    app.insert_resource(Inbox(Mutex::new(inbox)));
+    sender
 }
 
 fn serve_http(listener: std::net::TcpListener, port: u16, tools: Tools) {
@@ -102,18 +110,23 @@ fn serve_http(listener: std::net::TcpListener, port: u16, tools: Tools) {
     });
 }
 
+/// Where a tool's answer goes, or why it couldn't do what was asked.
+type Reply<T> = oneshot::Sender<Result<T, String>>;
+
 enum Request {
-    Load(String, oneshot::Sender<Result<String, String>>),
-    Inspect(oneshot::Sender<Value>),
-    Screenshot(oneshot::Sender<Result<Vec<u8>, String>>),
+    Load(String, Reply<String>),
+    Inspect(Reply<Value>),
+    Screenshot(Reply<Vec<u8>>),
 }
 
 #[derive(Resource)]
-struct Inbox(Mutex<mpsc::Receiver<Request>>);
+struct Inbox<T: Send + 'static>(Mutex<mpsc::Receiver<T>>);
 
 #[derive(Clone)]
 struct Tools {
     requests: mpsc::Sender<Request>,
+    moves: mpsc::Sender<(moves::Request, Reply<Value>)>,
+    hands: mpsc::Sender<(hands::Request, Reply<Value>)>,
     logs: Logs,
 }
 
@@ -133,18 +146,82 @@ struct ReadLogs {
     since: Option<u64>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(crate = "rmcp::serde")]
+#[schemars(crate = "rmcp::schemars")]
+struct MovePlayer {
+    /// Where to put the player's feet: x, y, z in metres in world space, y up.
+    position: Option<[f32; 3]>,
+    /// The point to turn the player's eyes toward, which are 1.6 metres above their feet.
+    look_at: Option<[f32; 3]>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(crate = "rmcp::serde")]
+#[schemars(crate = "rmcp::schemars")]
+struct WalkTo {
+    /// The point to walk to: x, y, z in metres in world space. Its height doesn't matter.
+    position: Option<[f32; 3]>,
+    /// The Portal to walk through: its name, or its index in `inspect_scene`'s `portals`.
+    portal: Option<WhichPortal>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(crate = "rmcp::serde", untagged)]
+#[schemars(crate = "rmcp::schemars")]
+enum WhichPortal {
+    Number(usize),
+    Name(String),
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(crate = "rmcp::serde")]
+#[schemars(crate = "rmcp::schemars")]
+struct Press {
+    /// In a screenshot's pixels, from its left edge.
+    x: f32,
+    /// In a screenshot's pixels, from its top edge.
+    y: f32,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(crate = "rmcp::serde")]
+#[schemars(crate = "rmcp::schemars")]
+struct Scroll {
+    /// In a screenshot's pixels, from its left edge.
+    x: f32,
+    /// In a screenshot's pixels, from its top edge.
+    y: f32,
+    /// How many pixels further down to scroll, or up if it's negative.
+    by: f32,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(crate = "rmcp::serde")]
+#[schemars(crate = "rmcp::schemars")]
+struct TypeText {
+    /// Replaces what the text input holds.
+    text: String,
+    /// Whether to press Enter afterward.
+    #[serde(default)]
+    submit: bool,
+}
+
 #[tool_router(server_handler)]
 impl Tools {
     #[tool(
-        description = "Travel to a Place and wait until it has loaded. Returns the Place's address, or why it failed to load; on failure the current Place stays."
+        description = "Travel to a Place and wait until it has loaded and can be seen. Returns the Place's address, or why it failed to load; on failure the current Place stays."
     )]
     async fn load_place(
         &self,
         Parameters(LoadPlace { address }): Parameters<LoadPlace>,
     ) -> CallToolResult {
-        match self.ask(|reply| Request::Load(address, reply)).await {
-            Ok(Ok(address)) => CallToolResult::success(vec![ContentBlock::text(address)]),
-            Ok(Err(e)) | Err(e) => failure(e),
+        match self
+            .ask(&self.requests, |reply| Request::Load(address, reply))
+            .await
+        {
+            Ok(address) => CallToolResult::success(vec![ContentBlock::text(address)]),
+            Err(e) => failure(e),
         }
     }
 
@@ -166,66 +243,154 @@ impl Tools {
     }
 
     #[tool(
-        description = "Describe the current Place: its address and manifest, the named nodes of its scene with their world transforms (rotation as an x, y, z, w quaternion) and each one's parent (its index in the list, or null), and the player's position (at their feet) and facing direction. Address and manifest are null when no Place is loaded."
+        description = "Describe the current Place: its address and manifest; the named nodes of its scene with their world transforms (rotation as an x, y, z, w quaternion), each one's parent (its index in the list, or null) and the world-space box around its meshes (null without any); its Portals, with the center of each, how far it is from the player, its state (open, loading, failed, too_far_to_load, never_opens or bad_target) and whether walking into it goes through now; and the player's position (at their feet) and facing direction. Lengths are in metres. `loading` says whether the loading screen is up, and `error` why the last travel failed. Address and manifest are null when no Place is loaded."
     )]
     async fn inspect_scene(&self) -> CallToolResult {
-        match self.ask(Request::Inspect).await {
-            Ok(scene) => CallToolResult::structured(scene),
-            Err(e) => failure(e),
-        }
+        structured(self.ask(&self.requests, Request::Inspect).await)
     }
 
     #[tool(
         description = "Take a screenshot of the client's window (the player's view, with the address bar and any UI) as a PNG image."
     )]
     async fn screenshot(&self) -> CallToolResult {
-        match self.ask(Request::Screenshot).await {
-            Ok(Ok(png)) => CallToolResult::success(vec![ContentBlock::image(
+        match self.ask(&self.requests, Request::Screenshot).await {
+            Ok(png) => CallToolResult::success(vec![ContentBlock::image(
                 base64::engine::general_purpose::STANDARD.encode(png),
                 "image/png",
             )]),
-            Ok(Err(e)) | Err(e) => failure(e),
+            Err(e) => failure(e),
         }
+    }
+
+    #[tool(
+        description = "Put the player's feet at a point, turn their eyes toward a point, or both, at once and without checking for walls. Put somewhere, the player stays exactly there, even in the air or inside something, until they walk or go to another Place. Doesn't go through Portals. Returns where the player is."
+    )]
+    async fn move_player(
+        &self,
+        Parameters(MovePlayer { position, look_at }): Parameters<MovePlayer>,
+    ) -> CallToolResult {
+        if position.is_none() && look_at.is_none() {
+            return failure(Text::mcp_move_nowhere.get().into());
+        }
+        let points = position.map(reachable).transpose();
+        match points.and_then(|p| Ok((p, look_at.map(reachable).transpose()?))) {
+            Ok((position, look_at)) => self.moves(moves::Request::Move { position, look_at }).await,
+            Err(e) => failure(e),
+        }
+    }
+
+    #[tool(
+        description = "Walk the player in a straight line to a point or through a Portal, as if with the keys: walls stop them, they climb steps and fall off edges. Give either `position` or `portal`. Waits in front of a Portal until it lets them through. Returns where the player is, in which Place, and why they `stopped`: arrived (within 20 cm across the ground), went_through_portal, passed_portal (walked past where the Portal is without going through), travel_failed (with the `error`), blocked (no longer getting nearer), player_took_over, moved (another travel or `move_player` moved them), replaced (by another walk) or out_of_time (after 25 seconds)."
+    )]
+    async fn walk_to(
+        &self,
+        Parameters(WalkTo { position, portal }): Parameters<WalkTo>,
+    ) -> CallToolResult {
+        let target = match (position, portal) {
+            (Some(position), None) => match reachable(position) {
+                Ok(point) => Target::Point(point),
+                Err(e) => return failure(e),
+            },
+            (None, Some(WhichPortal::Name(name))) => Target::Portal(name),
+            (None, Some(WhichPortal::Number(number))) => Target::PortalNumber(number),
+            _ => return failure(Text::mcp_walk_where.get().into()),
+        };
+        self.moves(moves::Request::WalkTo(target)).await
+    }
+
+    #[tool(
+        description = "List what the UI shows: the address bar's elements, then the Place's own if it has a page. Each has its id (or null), role, words, value (what a control is set to), whether it's disabled or focused, the areas it covers in a screenshot's pixels, and `press_at`, the middle of it, or null if a press there wouldn't reach it now: it's off the screen, covered, disabled or not a control. Links inside a sentence come after it."
+    )]
+    async fn list_ui(&self) -> CallToolResult {
+        self.hands(hands::Request::List).await
+    }
+
+    #[tool(
+        description = "Press the UI at a point on a screenshot, as a click does. Returns the element it `hit`, as it was before the press, or null. If the press travels to another Place, `inspect_scene` tells how that goes."
+    )]
+    async fn press(&self, Parameters(Press { x, y }): Parameters<Press>) -> CallToolResult {
+        self.hands(hands::Request::Press(Vec2::new(x, y))).await
+    }
+
+    #[tool(
+        description = "Scroll the UI at a point on a screenshot, as a mouse wheel does. Returns the element that was at the point, or null."
+    )]
+    async fn scroll(&self, Parameters(Scroll { x, y, by }): Parameters<Scroll>) -> CallToolResult {
+        let at = Vec2::new(x, y);
+        self.hands(hands::Request::Scroll { at, by }).await
+    }
+
+    #[tool(
+        description = "Replace the text in the focused text input, and press Enter if `submit` is true. `press` a text input to focus it. If that travels to another Place, `inspect_scene` tells how it goes."
+    )]
+    async fn type_text(
+        &self,
+        Parameters(TypeText { text, submit }): Parameters<TypeText>,
+    ) -> CallToolResult {
+        self.hands(hands::Request::Type { text, submit }).await
     }
 }
 
 impl Tools {
+    async fn moves(&self, request: moves::Request) -> CallToolResult {
+        structured(self.ask(&self.moves, |reply| (request, reply)).await)
+    }
+
+    async fn hands(&self, request: hands::Request) -> CallToolResult {
+        structured(self.ask(&self.hands, |reply| (request, reply)).await)
+    }
+
     /// Sends a request to the Bevy app and waits for its answer.
-    async fn ask<T>(
+    async fn ask<R, T>(
         &self,
-        request: impl FnOnce(oneshot::Sender<T>) -> Request,
+        to: &mpsc::Sender<R>,
+        request: impl FnOnce(Reply<T>) -> R,
     ) -> Result<T, String> {
         let (reply, answer) = oneshot::channel();
-        self.requests
-            .send(request(reply))
-            .map_err(|_| place::Text::mcp_closed.get().to_string())?;
+        to.send(request(reply))
+            .map_err(|_| Text::mcp_closed.get().to_string())?;
         match tokio::time::timeout(TIMEOUT, answer).await {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(_)) => Err(place::Text::mcp_closed.get().into()),
-            Err(_) => Err(place::Text::mcp_timed_out.get().into()),
+            Ok(Ok(answer)) => answer,
+            Ok(Err(_)) => Err(Text::mcp_closed.get().into()),
+            Err(_) => Err(Text::mcp_timed_out.get().into()),
         }
     }
+}
+
+fn structured(answer: Result<Value, String>) -> CallToolResult {
+    answer.map_or_else(failure, CallToolResult::structured)
+}
+
+/// The farthest a point can be along each axis, in metres.
+const FARTHEST: f32 = 1e6;
+
+/// A point an agent gave, unless it's too far away to move to.
+fn reachable(point: [f32; 3]) -> Result<Vec3, String> {
+    let point = Vec3::from(point);
+    let too_large = || Text::mcp_bad_position.get().into();
+    (point.abs().max_element() <= FARTHEST)
+        .then_some(point)
+        .ok_or_else(too_large)
 }
 
 fn failure(e: String) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(e)])
 }
 
-type LoadReply = oneshot::Sender<Result<String, String>>;
-type ScreenshotReply = oneshot::Sender<Result<Vec<u8>, String>>;
-
 fn answer(
     mut commands: Commands,
-    inbox: Res<Inbox>,
-    mut loads: Local<Vec<(String, LoadReply)>>,
-    mut screenshots: Local<VecDeque<ScreenshotReply>>,
+    inbox: Res<Inbox<Request>>,
+    mut loads: Local<Vec<(String, Reply<String>)>>,
+    mut screenshots: Local<VecDeque<Reply<Vec<u8>>>>,
     status: Res<Status>,
+    loading: Res<Loading>,
     mut travel: MessageWriter<Travel>,
     scene: Scene,
+    hands: Res<Hands>,
     mut view: View,
 ) {
     for (address, reply) in std::mem::take(&mut *loads) {
-        match outcome(&status, &address) {
+        match outcome(&status, loading.0, &address) {
             Some(result) => _ = reply.send(result),
             None => loads.push((address, reply)),
         }
@@ -243,209 +408,24 @@ fn answer(
                 }
                 Err(e) => _ = reply.send(Err(e.to_string())),
             },
-            Request::Inspect(reply) => _ = reply.send(scene.inspect(&status)),
+            Request::Inspect(reply) => _ = reply.send(Ok(scene.inspect(&status))),
             Request::Screenshot(reply) => screenshots.push_back(reply),
         }
     }
-    view.screenshot(&mut commands, &mut screenshots, &scene);
-}
-
-/// What taking a screenshot needs.
-#[derive(SystemParam)]
-struct View<'w, 's> {
-    window: Query<'w, 's, (Entity, &'static Window), With<PrimaryWindow>>,
-    occluded: MessageReader<'w, 's, WindowOccluded>,
-    /// Whether the window is fully covered, as winit last said. It says so on macOS and X11.
-    covered: Local<'s, bool>,
-    images: ResMut<'w, Assets<Image>>,
-    offscreen: Query<'w, 's, (Entity, &'static mut Offscreen)>,
-    time: Res<'w, Time>,
-}
-
-impl View<'_, '_> {
-    /// Takes the waiting screenshots, each capturing the window as it shows. While another
-    /// camera borrows the UI they wait, so the window and the screenshots get it back first.
-    fn screenshot(
-        &mut self,
-        commands: &mut Commands,
-        waiting: &mut VecDeque<ScreenshotReply>,
-        scene: &Scene,
-    ) {
-        let window = self.window.single().ok();
-        for occluded in self.occluded.read() {
-            if window.is_some_and(|(entity, _)| entity == occluded.window) {
-                *self.covered = occluded.occluded;
-            }
-        }
-        // A capture that never arrives would leave its camera rendering for good.
-        for (camera, mut offscreen) in &mut self.offscreen {
-            if self.time.elapsed() - offscreen.spawned > TIMEOUT {
-                commands.entity(camera).despawn();
-                continue;
-            }
-            offscreen.frames += 1;
-            if offscreen.frames < VIEWS_READY {
-                continue;
-            }
-            let Some((image, reply)) = offscreen.capture.take() else {
-                continue;
-            };
-            let mut send = sender(reply);
-            commands.spawn(Screenshot::image(image)).observe(
-                move |captured: On<ScreenshotCaptured>, mut commands: Commands| {
-                    send(&captured);
-                    // The UI goes back to the window's camera.
-                    commands.entity(camera).try_despawn();
-                },
-            );
-        }
-        let mut borrowed = !self.offscreen.is_empty();
-        while !borrowed && let Some(reply) = waiting.pop_front() {
-            let (Some((_, window)), Ok(eye)) = (window, scene.camera.single()) else {
-                _ = reply.send(Err(place::Text::mcp_no_view.get().into()));
-                continue;
-            };
-            if window.physical_width() == 0 || window.physical_height() == 0 {
-                _ = reply.send(Err(place::Text::mcp_minimized.get().into()));
-                continue;
-            }
-            if !*self.covered {
-                let mut send = sender(reply);
-                commands
-                    .spawn(Screenshot::primary_window())
-                    .observe(move |captured: On<ScreenshotCaptured>| send(&captured));
-                continue;
-            }
-            // macOS doesn't draw a covered window, so a window capture would come back empty.
-            // A camera following the player's renders into an image instead, borrowing the UI
-            // while nobody can see the window.
-            let image = self.images.add(Image::new_target_texture(
-                window.physical_width(),
-                window.physical_height(),
-                TextureFormat::Rgba8UnormSrgb,
-                None,
-            ));
-            commands.spawn((
-                Viewer,
-                sky::camera(default()),
-                Projection::custom(PerspectiveProjection::default()),
-                // The window's own scale, so the UI is drawn at the size it has there.
-                RenderTarget::Image(ImageRenderTarget {
-                    handle: image.clone(),
-                    scale_factor: window.scale_factor(),
-                }),
-                eye.compute_transform(),
-                scene.layers.single().cloned().unwrap_or_default(),
-                Offscreen {
-                    spawned: self.time.elapsed(),
-                    frames: 0,
-                    capture: Some((image, reply)),
-                },
-                IsDefaultUiCamera,
-            ));
-            borrowed = true;
-        }
-    }
-}
-
-/// The camera a screenshot renders with.
-#[derive(Component)]
-struct Offscreen {
-    spawned: Duration,
-    frames: u32,
-    /// What to capture and who asked, until it's captured.
-    capture: Option<(Handle<Image>, ScreenshotReply)>,
-}
-
-/// Frames until a new camera's Portal views draw: they're made in the frame after the camera is.
-const VIEWS_READY: u32 = 2;
-
-/// Sends a capture to whoever asked for it.
-fn sender(reply: ScreenshotReply) -> impl FnMut(&ScreenshotCaptured) + Send + Sync + 'static {
-    let mut reply = Some(reply);
-    move |captured| {
-        if let Some(reply) = reply.take() {
-            _ = reply.send(png(captured.image.clone()));
-        }
-    }
-}
-
-#[derive(SystemParam)]
-struct Scene<'w, 's> {
-    children: Query<'w, 's, &'static Children>,
-    parents: Query<'w, 's, &'static ChildOf>,
-    nodes: Query<'w, 's, (&'static Name, &'static GlobalTransform)>,
-    player: Query<'w, 's, &'static GlobalTransform, With<Player>>,
-    camera: Query<'w, 's, &'static GlobalTransform, With<Eye>>,
-    layers: Query<'w, 's, &'static RenderLayers, With<Eye>>,
-}
-
-impl Scene<'_, '_> {
-    fn inspect(&self, status: &Status) -> Value {
-        let current = status.current.as_ref();
-        let named: Vec<Entity> = current
-            .into_iter()
-            .flat_map(|c| self.children.iter_descendants(c.root))
-            .filter(|&entity| self.nodes.contains(entity))
-            .collect();
-        let nodes: Vec<Value> = named
-            .iter()
-            .map(|&entity| {
-                let (name, transform) = self.nodes.get(entity).unwrap();
-                let parent = self
-                    .parents
-                    .iter_ancestors(entity)
-                    .find_map(|a| named.iter().position(|&e| e == a));
-                let (scale, rotation, translation) = transform.to_scale_rotation_translation();
-                json!({
-                    "name": name.as_str(),
-                    "parent": parent,
-                    "translation": translation.to_array(),
-                    "rotation": rotation.to_array(),
-                    "scale": scale.to_array(),
-                })
-            })
-            .collect();
-        let player = self.player.single().ok().map(|p| {
-            json!({
-                "position": p.translation().to_array(),
-                "facing": self.camera.single().ok().map(|c| c.forward().to_array()),
-            })
-        });
-        json!({
-            "address": current.map(|c| c.address.to_string()),
-            "manifest": current.map(|c| &c.manifest),
-            "nodes": nodes,
-            "player": player,
-        })
-    }
+    view.screenshot(&mut commands, &mut screenshots, &scene, hands.busy());
 }
 
 /// How a load the MCP asked for ended, checked after the travel systems have seen its
-/// `Travel`. `None` while it's still loading.
-fn outcome(status: &Status, address: &str) -> Option<Result<String, String>> {
+/// `Travel`. `None` until the Place shows.
+fn outcome(status: &Status, hidden: bool, address: &str) -> Option<Result<String, String>> {
     match (&status.loading, &status.error, &status.current) {
         (Some(loading), _, _) if loading == address => None,
         (None, Some(error), _) => Some(Err(error.clone())),
         (None, None, Some(current)) if current.address.to_string() == address => {
-            Some(Ok(address.into()))
+            (!hidden).then(|| Ok(address.into()))
         }
-        _ => Some(Err(place::Text::mcp_replaced.get().into())),
+        _ => Some(Err(Text::mcp_replaced.get().into())),
     }
-}
-
-fn png(image: Image) -> Result<Vec<u8>, String> {
-    let rgba = image
-        .try_into_dynamic()
-        .map_err(|e| e.to_string())?
-        .to_rgba8();
-    let mut bytes = Vec::new();
-    rgba.write_to(
-        &mut std::io::Cursor::new(&mut bytes),
-        image::ImageFormat::Png,
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(bytes)
 }
 
 /// The client's recent log lines, kept for `read_logs`.
@@ -504,14 +484,19 @@ pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::OnceLock;
+    use std::thread::JoinHandle;
     use std::time::Instant;
 
     use bevy::log::tracing;
     use bevy::log::tracing_subscriber::Registry;
     use bevy::log::tracing_subscriber::layer::SubscriberExt;
 
+    use bevy::time::TimeUpdateStrategy;
+    use bevy_mod_xr::session::XrState;
+
     use super::*;
-    use crate::places::tests::{app_with, current, example};
+    use crate::address_bar::AddressBarPlugin;
+    use crate::places::tests::{NoneReady, add_walking, app_with, current, example};
 
     /// The test app with the MCP on a free port, keeping logs in the one global subscriber a
     /// test binary can have.
@@ -524,23 +509,19 @@ pub(crate) mod tests {
             logs
         });
         let app = app_with(|app| {
+            add_walking(app);
+            // A tick a frame, however long frames take.
+            let tick = Time::<Fixed>::default().timestep();
             app.insert_resource(logs.clone())
-                .add_plugins(McpPlugin { port: 0 });
+                .insert_resource(TimeUpdateStrategy::ManualDuration(tick))
+                .add_plugins((AddressBarPlugin, McpPlugin { port: 0 }));
         });
         let port = app.world().resource::<McpPort>().0;
         (app, port)
     }
 
-    /// Posts a JSON-RPC message to the MCP endpoint and runs the app until the response comes,
-    /// calling `each_frame` before every update.
-    fn post(
-        app: &mut App,
-        host: &str,
-        origin: Option<&str>,
-        body: Value,
-        mut each_frame: impl FnMut(&mut App),
-    ) -> String {
-        let port = app.world().resource::<McpPort>().0;
+    /// Posts a JSON-RPC message to the MCP endpoint, for `wait` to answer.
+    fn post(port: u16, host: &str, origin: Option<&str>, body: Value) -> JoinHandle<String> {
         let body = body.to_string();
         let origin = origin.map_or(String::new(), |o| format!("Origin: {o}\r\n"));
         let request = format!(
@@ -549,13 +530,21 @@ pub(crate) mod tests {
              Connection: close\r\n\r\n{body}",
             body.len()
         );
-        let response = std::thread::spawn(move || {
+        std::thread::spawn(move || {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
             stream.write_all(request.as_bytes()).unwrap();
             let mut response = String::new();
             stream.read_to_string(&mut response).unwrap();
             response
-        });
+        })
+    }
+
+    /// Runs the app until the response comes, calling `each_frame` before every update.
+    fn wait(
+        app: &mut App,
+        response: JoinHandle<String>,
+        mut each_frame: impl FnMut(&mut App),
+    ) -> String {
         let start = Instant::now();
         while !response.is_finished() {
             assert!(start.elapsed() < Duration::from_secs(40), "no response");
@@ -567,31 +556,41 @@ pub(crate) mod tests {
     }
 
     /// Calls a tool and returns its result.
-    fn call(app: &mut App, port: u16, tool: &str, arguments: Value) -> Value {
+    pub(crate) fn call(app: &mut App, port: u16, tool: &str, arguments: Value) -> Value {
         call_each_frame(app, port, tool, arguments, |_| {})
     }
 
-    fn call_each_frame(
-        app: &mut App,
-        port: u16,
-        tool: &str,
-        arguments: Value,
-        each_frame: impl FnMut(&mut App),
-    ) -> Value {
+    /// Calls a tool without running the app for its answer.
+    pub(crate) fn begin(port: u16, tool: &str, arguments: Value) -> JoinHandle<String> {
         let message = json!({
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
             "params": { "name": tool, "arguments": arguments },
         });
-        let response = post(app, &format!("127.0.0.1:{port}"), None, message, each_frame);
+        post(port, &format!("127.0.0.1:{port}"), None, message)
+    }
+
+    pub(crate) fn call_each_frame(
+        app: &mut App,
+        port: u16,
+        tool: &str,
+        arguments: Value,
+        each_frame: impl FnMut(&mut App),
+    ) -> Value {
+        let response = wait(app, begin(port, tool, arguments), each_frame);
         let body = &response[response.find("\r\n\r\n").unwrap() + 4..];
         let message: Value = rmcp::serde_json::from_str(body)
             .unwrap_or_else(|e| panic!("{e} in the response: {response}"));
         message["result"].clone()
     }
 
-    fn text(result: &Value) -> &str {
+    pub(crate) fn load(app: &mut App, port: u16, name: &str) {
+        let loaded = call(app, port, "load_place", json!({ "address": example(name) }));
+        assert_eq!(loaded["isError"], false, "{loaded}");
+    }
+
+    pub(crate) fn text(result: &Value) -> &str {
         result["content"][0]["text"].as_str().unwrap()
     }
 
@@ -668,17 +667,15 @@ pub(crate) mod tests {
         assert_eq!(scene["address"], current(&app));
         assert_eq!(scene["manifest"]["name"], "Home");
         assert_eq!(scene["manifest"]["portals"][0]["target"], "meadow#home");
-        let names: Vec<&str> = scene["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|n| n["name"].as_str().unwrap())
-            .collect();
-        assert!(names.contains(&"crate"), "{scene}");
-        let meshes = scene["nodes"].as_array().unwrap().iter();
-        let mut meshes = meshes.filter(|n| n["name"] == "Mesh").peekable();
+        let nodes = scene["nodes"].as_array().unwrap();
+        let bounds = &nodes.iter().find(|n| n["name"] == "crate").unwrap()["bounds"];
+        assert_eq!(bounds["min"], json!([-3.5, 0.0, -3.5]));
+        assert_eq!(bounds["max"], json!([-2.5, 1.0, -2.5]));
+        let mut meshes = nodes.iter().filter(|n| n["name"] == "Mesh").peekable();
         assert!(meshes.peek().is_some(), "{scene}");
         assert!(meshes.all(|n| n["parent"].is_u64()), "{scene}");
+        assert_eq!(scene["portals"][0]["state"], "too_far_to_load");
+        assert_eq!(scene["portals"][0]["lets_through"], false);
     }
 
     #[test]
@@ -712,12 +709,46 @@ pub(crate) mod tests {
         let local = format!("http://localhost:{port}");
         let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
         let mut status = |host: &str, origin: Option<&str>| {
-            let response = post(&mut app, host, origin, list.clone(), |_| {});
+            let response = post(port, host, origin, list.clone());
+            let response = wait(&mut app, response, |_| {});
             response.split(' ').nth(1).unwrap().to_string()
         };
         assert_eq!(status(&host, None), "200");
         assert_eq!(status(&host, Some(&local)), "200");
         assert_ne!(status(&host, Some("http://example.com")), "200");
         assert_ne!(status("example.com", None), "200");
+    }
+
+    #[test]
+    fn load_place_waits_for_the_loading_screen() {
+        let (mut app, port) = mcp_app();
+        let mut frames = 0;
+        app.insert_resource(NoneReady);
+        let meadow = json!({ "address": example("meadow") });
+        call_each_frame(&mut app, port, "load_place", meadow, |app| {
+            frames += u32::from(app.world().resource::<Status>().current.is_some());
+            if frames == 50 {
+                app.world_mut().remove_resource::<NoneReady>();
+            }
+        });
+        assert!(frames >= 50);
+    }
+
+    #[test]
+    fn a_headset_session_refuses_moving_and_the_ui() {
+        let (mut app, port) = mcp_app();
+        load(&mut app, port, "");
+        app.insert_resource(XrState::Running);
+        for (tool, arguments) in [
+            ("move_player", json!({ "position": [0, 0, 0] })),
+            ("walk_to", json!({ "portal": 0 })),
+            ("list_ui", json!({})),
+            ("press", json!({ "x": 10, "y": 10 })),
+            ("scroll", json!({ "x": 10, "y": 10, "by": 10 })),
+            ("type_text", json!({ "text": "a" })),
+        ] {
+            let refused = call(&mut app, port, tool, arguments);
+            assert_eq!(text(&refused), Text::mcp_headset.get(), "{tool}");
+        }
     }
 }

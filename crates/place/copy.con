@@ -40,6 +40,13 @@ mcp_timed_out = "[a request the client didn't answer within 30 seconds]"
 mcp_no_view = "[a screenshot asked for before the client has a window and a camera]"
 mcp_minimized = "[a screenshot asked for while the window is minimized]"
 mcp_closed = "[a request the client closed before answering]"
+mcp_headset = "[moving the player or using the UI while a headset is in use]"
+mcp_no_scene = "[moving the player with no Place loaded, or in one with only a UI]"
+mcp_move_nowhere = "[a move with neither a position nor a point to look at]"
+mcp_walk_where = "[a walk that wasn't given either a position or a Portal, or was given both]"
+mcp_bad_position = "[a position with a number too large to use]"
+mcp_no_portal = "[a walk to a Portal that isn't in the current Place]"
+mcp_no_text_input = "[typing while no text input is focused]"
 
 // Stdio bridge for the developer MCP
 bridge_start_failed = "[a client the stdio bridge couldn't start: {error}]"

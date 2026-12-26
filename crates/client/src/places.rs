@@ -831,9 +831,13 @@ pub(crate) mod tests {
         }
     }
 
+    /// Keeps `make_ready` from saying even the current one is.
+    #[derive(Resource)]
+    pub(crate) struct NoneReady;
+
     /// Whether every loaded Place counts as ready to draw, or only the current one.
     #[derive(Resource)]
-    struct AllReady(bool);
+    pub(crate) struct AllReady(pub bool);
 
     fn make_ready(
         all: Res<AllReady>,
@@ -851,11 +855,19 @@ pub(crate) mod tests {
     /// An app that walks the player among Portals. Nothing draws, so `make_ready` says what's
     /// ready.
     fn walking_app() -> App {
-        app_with(|app| {
-            app.add_plugins((crate::player::PlayerPlugin, crate::portals::PortalsPlugin))
-                .insert_resource(AllReady(true))
-                .add_systems(Update, make_ready.after(Traveling).before(Prefetching));
-        })
+        app_with(add_walking)
+    }
+
+    pub(crate) fn add_walking(app: &mut App) {
+        app.add_plugins((crate::player::PlayerPlugin, crate::portals::PortalsPlugin))
+            .insert_resource(AllReady(true))
+            .add_systems(
+                Update,
+                make_ready
+                    .run_if(not(resource_exists::<NoneReady>))
+                    .after(Traveling)
+                    .before(Prefetching),
+            );
     }
 
     /// Puts the player's feet at `feet`, at rest.
