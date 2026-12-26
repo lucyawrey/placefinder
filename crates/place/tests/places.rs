@@ -277,7 +277,7 @@ fn a_portal_can_have_its_own_load_distance_or_no_limit_but_not_zero() {
         load(&temp_place("load-distance", &[("place.con", &manifest)]))
             .map(|(_, manifest)| manifest.portals[0].load_distance)
     };
-    assert_eq!(con("").unwrap(), LoadDistance::Within { metres: 8.0 });
+    assert_eq!(con("").unwrap(), LoadDistance::Within { metres: 10.0 });
     assert_eq!(
         con(", load_distance = LoadDistance.Within(2.5)").unwrap(),
         LoadDistance::Within { metres: 2.5 }

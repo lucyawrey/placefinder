@@ -694,8 +694,8 @@ pub(crate) mod tests {
         let mut meshes = nodes.iter().filter(|n| n["name"] == "Mesh").peekable();
         assert!(meshes.peek().is_some(), "{scene}");
         assert!(meshes.all(|n| n["parent"].is_u64()), "{scene}");
-        assert_eq!(scene["portals"][0]["state"], "too_far_to_load");
-        assert_eq!(scene["portals"][0]["lets_through"], false);
+        assert_eq!(scene["portals"][1]["state"], "too_far_to_load");
+        assert_eq!(scene["portals"][1]["lets_through"], false);
     }
 
     #[test]

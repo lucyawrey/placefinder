@@ -1497,8 +1497,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_portal_loads_ahead_within_its_own_distance() {
-        assert!(loads_ahead("distance-default", "", 4.0));
-        assert!(!loads_ahead("distance-default", "", 7.0));
+        assert!(loads_ahead("distance-default", "", 6.0));
+        assert!(!loads_ahead("distance-default", "", 9.0));
         let two = ", load_distance = LoadDistance.Within(2.0)";
         assert!(loads_ahead("distance-two", two, -1.5));
         assert!(!loads_ahead("distance-two", two, 0.0));
