@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorIcon, CursorOptions, PrimaryWindow, SystemCursorIcon};
 use bevy::winit::WINIT_WINDOWS;
 
-use crate::top_bar::{HEIGHT, Over};
+use crate::top_bar::{BOTTOM, Over};
 
 /// The window without the system's title bar: moving, resizing and maximizing it by its own bar
 /// and edges. macOS keeps its window buttons, moved into the bar, and its own resizing.
@@ -47,8 +47,8 @@ const DOUBLE: f32 = 0.4;
 /// How far from the window's edge a press resizes it, in logical pixels.
 const EDGE: f32 = 6.0;
 
-/// The bar's strip between its pieces moves the window when dragged, and maximizes it when double
-/// clicked.
+/// The bar moves the window when dragged by anything but a control, and maximizes it when double
+/// clicked there.
 fn drag(
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time>,
@@ -62,7 +62,9 @@ fn drag(
     let at = window.cursor_position();
     if mouse.just_pressed(MouseButton::Left) {
         let free = cursor.grab_mode == CursorGrabMode::None;
-        *from = at.filter(|&p| free && in_strip(&window, &over, p));
+        *from = at.filter(|&p| {
+            free && p.y < BOTTOM && edge(&window, p).is_none() && !over.control(&window, p)
+        });
         let now = time.elapsed_secs();
         let twice = pressed.is_some_and(|last| now - last < DOUBLE);
         *pressed = from.is_some().then_some(now);
@@ -79,11 +81,6 @@ fn drag(
         (*from, *pressed) = (None, None);
         window.start_drag_move();
     }
-}
-
-/// Whether a point is in the bar's strip, between its pieces.
-pub fn in_strip(window: &Window, over: &Over, point: Vec2) -> bool {
-    point.y < HEIGHT && !over.piece(window, point) && edge(window, point).is_none()
 }
 
 /// The edge or corner a press at `point` resizes the window by. Windows with a system frame have

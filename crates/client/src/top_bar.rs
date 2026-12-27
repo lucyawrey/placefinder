@@ -24,12 +24,18 @@ impl Plugin for TopBarPlugin {
         app.init_resource::<ThemeFonts>()
             .init_resource::<Home>()
             .add_systems(Startup, spawn)
-            .add_systems(Update, (act, show, move_line, make_room).chain());
+            .add_systems(
+                Update,
+                (act, show, lower_words, move_line, make_room).chain(),
+            );
     }
 }
 
 /// How much of the window's top the bar takes, in logical pixels.
 pub const HEIGHT: f32 = 68.0;
+/// Where its pieces end, from the window's top, in logical pixels. Above this it acts as one solid
+/// bar, though the Place shows between its pieces.
+pub const BOTTOM: f32 = 56.0;
 
 /// The pieces of a root that float over the Place, which clicks on don't reach.
 #[derive(Component)]
@@ -381,7 +387,10 @@ fn show(
         ("forward", "forward_icon", history.forward()),
     ] {
         set(button, &|e| e.disabled = entry.is_none());
-        set(icon, &|e| e.disabled = entry.is_none());
+        set(icon, &|e| {
+            e.disabled = entry.is_none();
+            e.color = entry.is_none().then_some(Token::Muted);
+        });
     }
 
     let current = status.current.as_ref();
@@ -478,6 +487,39 @@ fn show(
     }
 }
 
+/// Moves text and icons down by the screen pixels that rounding leaves them too high by, which shows
+/// in the bar's short pieces. Bevy rounds a line's baseline up to a whole pixel, and layout rounds
+/// again when the bar's edge falls between pixels.
+fn lower_words(
+    mut bar: Single<&mut UiRoot, With<TopBar>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut lowered_for: Local<f32>,
+) {
+    let scale = window.scale_factor();
+    if *lowered_for == scale {
+        return;
+    }
+    *lowered_for = scale;
+    let tree = &mut bar.tree;
+    let mut ids = vec![tree.root()];
+    while let Some(id) = ids.pop() {
+        ids.extend(tree.children(id));
+        let baseline = match tree.element(id).kind {
+            Kind::Text | Kind::TextInput => 1.0,
+            // An icon's line is as tall as its size.
+            Kind::Icon => 0.0,
+            _ => continue,
+        };
+        let layout = if (BOTTOM * scale).fract() == 0.0 {
+            0.0
+        } else {
+            1.0
+        };
+        let top = Some(ui::Length::Px((baseline + layout) / scale));
+        change(tree, id, |e| e.top = top);
+    }
+}
+
 /// Runs the line along the address's bottom edge while a Place loads. Loading has no known total,
 /// so it shows no progress.
 fn move_line(
@@ -510,7 +552,7 @@ fn make_room(mut pages: Query<&mut Node, (With<UiRoot>, Without<TopBar>)>) {
 /// Tells whether a point is on one of the UI's floating pieces.
 #[derive(SystemParam)]
 pub struct Over<'w, 's> {
-    roots: Query<'w, 's, (&'static Drawn, &'static Pieces)>,
+    roots: Query<'w, 's, (&'static UiRoot, &'static Drawn, &'static Pieces)>,
     nodes: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform)>,
 }
 
@@ -518,14 +560,33 @@ impl Over<'_, '_> {
     /// `point` is in the window's logical pixels.
     pub fn piece(&self, window: &Window, point: Vec2) -> bool {
         let point = point * window.scale_factor();
-        self.roots.iter().any(|(drawn, pieces)| {
-            pieces.0.iter().any(|&id| {
-                drawn
-                    .entity(id)
-                    .and_then(|e| self.nodes.get(e).ok())
-                    .is_some_and(|(node, transform)| node.contains_point(*transform, point))
-            })
+        self.roots
+            .iter()
+            .any(|(_, drawn, pieces)| pieces.0.iter().any(|&id| self.on(drawn, id, point)))
+    }
+
+    /// Whether the point is on something in the pieces that takes presses, disabled or not.
+    pub fn control(&self, window: &Window, point: Vec2) -> bool {
+        let point = point * window.scale_factor();
+        self.roots.iter().any(|(ui, drawn, pieces)| {
+            let mut ids = pieces.0.clone();
+            while let Some(id) = ids.pop() {
+                let element = ui.tree.element(id);
+                if (element.pressable() || element.focusable()) && self.on(drawn, id, point) {
+                    return true;
+                }
+                ids.extend(ui.tree.children(id));
+            }
+            false
         })
+    }
+
+    /// `point` is in the window's physical pixels.
+    fn on(&self, drawn: &Drawn, id: Id, point: Vec2) -> bool {
+        drawn
+            .entity(id)
+            .and_then(|e| self.nodes.get(e).ok())
+            .is_some_and(|(node, transform)| node.contains_point(*transform, point))
     }
 }
 

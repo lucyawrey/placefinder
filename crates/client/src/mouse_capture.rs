@@ -2,9 +2,9 @@ use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
-use crate::frame::{edge, in_strip};
+use crate::frame::edge;
 use crate::places::Status;
-use crate::top_bar::Over;
+use crate::top_bar::{BOTTOM, Over};
 
 /// In a Place whose manifest asks for it, clicking the scene captures the mouse for looking
 /// around; pressing Escape releases it, so typing doesn't move the player.
@@ -23,21 +23,12 @@ fn grab_cursor(
     mut focus: ResMut<InputFocus>,
     window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     over: Over,
-    mut in_bar: Local<bool>,
 ) {
     let (window, mut cursor) = window.into_inner();
     let at = window.cursor_position();
-    let pressed = mouse.just_pressed(MouseButton::Left);
-    if pressed {
-        *in_bar = at.is_some_and(|p| in_strip(window, &over, p));
-    }
-    // A press between the bar's pieces may be the start of moving the window, which the system
-    // then takes over, so only its release is a click on the scene.
-    let clicked = match *in_bar {
-        true => mouse.just_released(MouseButton::Left),
-        false => pressed,
-    };
-    let on_scene = at.is_some_and(|p| !over.piece(window, p) && edge(window, p).is_none());
+    let clicked = mouse.just_pressed(MouseButton::Left);
+    let on_scene =
+        at.is_some_and(|p| p.y >= BOTTOM && !over.piece(window, p) && edge(window, p).is_none());
     let allowed = status
         .current
         .as_ref()
@@ -50,5 +41,73 @@ fn grab_cursor(
         focus.clear();
         cursor.grab_mode = CursorGrabMode::Locked;
         cursor.visible = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::input::ButtonState;
+    use bevy::input::mouse::MouseButtonInput;
+
+    use super::*;
+    use crate::frame::FramePlugin;
+    use crate::history::HistoryPlugin;
+    use crate::places::tests::{add_walking, app_with, example, travel};
+    use crate::top_bar::TopBarPlugin;
+
+    fn app() -> App {
+        let mut app = app_with(|app| {
+            add_walking(app);
+            app.add_plugins((HistoryPlugin, TopBarPlugin, FramePlugin, MouseCapturePlugin));
+        });
+        travel(&mut app, &example(""));
+        // The bar shows the Place's name a frame later, and is laid out with it after that.
+        (0..3).for_each(|_| app.update());
+        app
+    }
+
+    /// Between the bar's pieces, and on the Place's name in the middle one.
+    const BARE: [Vec2; 2] = [Vec2::new(250.0, 34.0), Vec2::new(395.0, 34.0)];
+
+    #[test]
+    fn a_click_captures_the_mouse_only_below_the_bar() {
+        let mut app = app();
+        let [between, name] = BARE;
+        for (at, captures) in [
+            (between, false),
+            (name, false),
+            (Vec2::new(250.0, 60.0), true),
+        ] {
+            let world = app.world_mut();
+            let mut windows = world.query_filtered::<(Entity, &mut Window), With<PrimaryWindow>>();
+            let (window, mut shown) = windows.single_mut(world).unwrap();
+            shown.set_cursor_position(Some(at));
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                app.world_mut().write_message(MouseButtonInput {
+                    button: MouseButton::Left,
+                    state,
+                    window,
+                });
+                app.update();
+            }
+            let cursor = app.world().get::<CursorOptions>(window).unwrap();
+            assert_eq!(cursor.grab_mode != CursorGrabMode::None, captures, "{at}");
+        }
+    }
+
+    #[test]
+    fn only_the_bars_controls_dont_move_the_window() {
+        let mut app = app();
+        let home = Vec2::new(106.0, 34.0);
+        let address = Vec2::new(700.0, 34.0);
+        let [between, name] = BARE;
+        let on_control = move |window: Single<&Window, With<PrimaryWindow>>, over: Over| {
+            [between, name, home, address].map(|at| over.control(&window, at))
+        };
+        assert_eq!(
+            app.world_mut().run_system_once(on_control).unwrap(),
+            [false, false, true, true]
+        );
     }
 }

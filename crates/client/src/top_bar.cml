@@ -14,12 +14,12 @@
     <Text id="name" bold=true/>
     <Box width=Px(4.0)/>
     <TextInput id="address" select_all_on_focus=true grow=true background=Clear font=Mono font_size=S/>
-    <Box id="reload" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="reload_icon" icon=RotateCw font_size=Px(18.0)/></Box>
+    <Box id="reload" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="reload_icon" icon=RotateCw font_size=Px(16.0)/></Box>
     <Box id="line" position=Absolute left=Px(20.0) right=Px(20.0) bottom=Px(0.0)>
       <Box id="line_moving" width=Percent(30.0) height=Px(3.0) radius=Px(2.0) background=Accent/>
     </Box>
-    <Box id="suggestions" position=Absolute top=Px(55.0) left=Px(-1.0) right=Px(-1.0) padding=S background=Surface border=Px(1.0) border_color=Line radius=Px(20.0) shadow=true/>
-    <Box id="failed" position=Absolute top=Px(55.0) left=Px(-1.0) width=Px(420.0) direction=Horizontal gap=M padding=L background=Surface border=Px(1.0) border_color=Danger radius=Px(20.0) shadow=true>
+    <Box id="suggestions" position=Absolute top=Px(51.0) left=Px(-1.0) right=Px(-1.0) padding=S background=Surface border=Px(1.0) border_color=Line radius=Px(20.0) shadow=true/>
+    <Box id="failed" position=Absolute top=Px(51.0) left=Px(-1.0) width=Px(420.0) direction=Horizontal gap=M padding=L background=Surface border=Px(1.0) border_color=Danger radius=Px(20.0) shadow=true>
       <Box width=Px(40.0) height=Px(40.0) radius=Px(20.0) align=Center justify=Center background=Rgb(70, 46, 39) color=Danger><Icon icon=TriangleAlert font_size=L/></Box>
       <Box grow=true gap=Xs align=Start>
         <Text id="failed_title" bold=true color=Danger/>
@@ -36,7 +36,7 @@
         <Box width=Px(3.0)/>
         <Box direction=Horizontal gap=M>
           <Box id="minimize" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=Minus font_size=Px(14.0)/></Box>
-          <Box id="maximize" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=Square font_size=Px(14.0)/></Box>
+          <Box id="maximize" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=Square font_size=Px(12.0)/></Box>
           <Box id="close" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=X font_size=Px(14.0)/></Box>
         </Box>
         <Box width=Px(3.0)/>
