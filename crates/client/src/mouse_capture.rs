@@ -70,6 +70,37 @@ mod tests {
     /// Between the bar's pieces, and on the Place's name in the middle one.
     const BARE: [Vec2; 2] = [Vec2::new(250.0, 34.0), Vec2::new(395.0, 34.0)];
 
+    fn point(app: &mut App, at: Vec2) -> Entity {
+        let world = app.world_mut();
+        let mut windows = world.query_filtered::<(Entity, &mut Window), With<PrimaryWindow>>();
+        let (entity, mut window) = windows.single_mut(world).unwrap();
+        window.set_cursor_position(Some(at));
+        entity
+    }
+
+    fn click(app: &mut App, window: Entity, state: ButtonState) {
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state,
+            window,
+        });
+        app.update();
+    }
+
+    #[test]
+    fn every_drag_moves_the_window_though_the_system_keeps_the_releases() {
+        let mut app = app();
+        for drag in 1..=3 {
+            let window = point(&mut app, BARE[0]);
+            click(&mut app, window, ButtonState::Pressed);
+            point(&mut app, BARE[0] + Vec2::X * 10.0);
+            app.update();
+            let mut shown = app.world_mut().get_mut::<Window>(window).unwrap();
+            assert!(shown.internal.take_move_request(), "drag {drag}");
+            app.update();
+        }
+    }
+
     #[test]
     fn a_click_captures_the_mouse_only_below_the_bar() {
         let mut app = app();
@@ -79,17 +110,9 @@ mod tests {
             (name, false),
             (Vec2::new(250.0, 60.0), true),
         ] {
-            let world = app.world_mut();
-            let mut windows = world.query_filtered::<(Entity, &mut Window), With<PrimaryWindow>>();
-            let (window, mut shown) = windows.single_mut(world).unwrap();
-            shown.set_cursor_position(Some(at));
+            let window = point(&mut app, at);
             for state in [ButtonState::Pressed, ButtonState::Released] {
-                app.world_mut().write_message(MouseButtonInput {
-                    button: MouseButton::Left,
-                    state,
-                    window,
-                });
-                app.update();
+                click(&mut app, window, state);
             }
             let cursor = app.world().get::<CursorOptions>(window).unwrap();
             assert_eq!(cursor.grab_mode != CursorGrabMode::None, captures, "{at}");

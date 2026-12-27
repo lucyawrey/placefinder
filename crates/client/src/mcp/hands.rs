@@ -348,6 +348,23 @@ mod tests {
     }
 
     #[test]
+    fn a_long_address_scrolls_on_one_line_and_shows_its_start_again_when_left() {
+        let (mut app, port) = mcp_app();
+        resize(&mut app, 700, 600, 1.0);
+        load(&mut app, port, "materials/emissive-strength");
+        let offset = |app: &mut App| {
+            (0..3).for_each(|_| app.update());
+            let mut inputs = app.world_mut().query::<&EditableText>();
+            inputs.single(app.world()).unwrap().viewport.offset
+        };
+        press(&mut app, port, "TextInput", "");
+        let left = offset(&mut app);
+        assert!(left.x > 0.0 && left.y == 0.0, "{left}");
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        assert_eq!(offset(&mut app), Vec2::ZERO);
+    }
+
+    #[test]
     fn typing_an_address_travels_there_or_says_why_not() {
         let (mut app, port) = mcp_app();
         load(&mut app, port, "ui-test");

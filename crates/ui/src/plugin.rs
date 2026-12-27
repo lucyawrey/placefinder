@@ -5,11 +5,13 @@ use bevy::a11y::AccessibilityNode;
 use bevy::input::keyboard::KeyboardInput;
 use bevy::input_focus::tab_navigation::{NavAction, TabGroup, TabIndex, TabNavigationPlugin};
 use bevy::input_focus::{
-    FocusCause, FocusedInput, InputFocus, InputFocusPlugin, InputFocusVisible,
+    FocusCause, FocusLost, FocusedInput, InputFocus, InputFocusPlugin, InputFocusVisible,
 };
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
-use bevy::text::{EditableText, FontSize, FontSource, FontWeight, LineHeight, TextCursorStyle};
+use bevy::text::{
+    EditableText, FontSize, FontSource, FontWeight, LineHeight, TextCursorStyle, TextEdit,
+};
 use bevy::ui::{Checked, InteractionDisabled, OverrideClip, Pressed, UiSystems};
 use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
 use bevy::ui_widgets::{
@@ -56,10 +58,19 @@ impl Plugin for UiPlugin {
                     .before(UiSystems::Prepare),
             )
             .add_observer(activate)
+            .add_observer(show_start)
             .add_observer(submit)
             .add_observer(toggle)
             .add_observer(slide)
             .add_observer(open_select);
+    }
+}
+
+/// A text input that loses focus goes back to showing the start of its text. Setting its scroll
+/// offset wouldn't last, since Bevy queues edits then too, and each one scrolls to the caret.
+fn show_start(lost: On<FocusLost>, mut inputs: Query<&mut EditableText>) {
+    if let Ok(mut input) = inputs.get_mut(lost.event_target()) {
+        input.queue_edit(TextEdit::TextStart(false));
     }
 }
 
@@ -556,7 +567,7 @@ fn draw_element(
             let value = element.value.text().to_string();
             match current.text {
                 None => {
-                    entity.insert(EditableText::new(value));
+                    entity.insert((EditableText::new(value), TextLayout::no_wrap()));
                 }
                 Some(shown) if !current.focused && shown != value => {
                     entity

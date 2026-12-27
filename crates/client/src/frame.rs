@@ -1,7 +1,11 @@
-use bevy::ecs::system::NonSendMarker;
+use bevy::ecs::system::{NonSendMarker, SystemParam};
+use bevy::input::ButtonState;
+use bevy::input::mouse::MouseButtonInput;
 use bevy::math::CompassOctant;
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorIcon, CursorOptions, PrimaryWindow, SystemCursorIcon};
+use bevy::window::{
+    CursorGrabMode, CursorIcon, CursorOptions, PrimaryWindow, SystemCursorIcon, WindowEvent,
+};
 use bevy::winit::WINIT_WINDOWS;
 
 use crate::top_bar::{BOTTOM, Over};
@@ -47,18 +51,40 @@ const DOUBLE: f32 = 0.4;
 /// How far from the window's edge a press resizes it, in logical pixels.
 const EDGE: f32 = 6.0;
 
+/// Lets go of the mouse button when the system takes over a drag, since the system keeps the real
+/// release to itself and the next press would look like the same one.
+#[derive(SystemParam)]
+struct LetGo<'w> {
+    buttons: MessageWriter<'w, MouseButtonInput>,
+    // Picking reads these instead.
+    events: MessageWriter<'w, WindowEvent>,
+}
+
+impl LetGo<'_> {
+    fn left(&mut self, window: Entity) {
+        let released = MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Released,
+            window,
+        };
+        self.buttons.write(released);
+        self.events.write(released.into());
+    }
+}
+
 /// The bar moves the window when dragged by anything but a control, and maximizes it when double
 /// clicked there.
 fn drag(
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time>,
-    window: Single<(&mut Window, &CursorOptions), With<PrimaryWindow>>,
+    window: Single<(Entity, &mut Window, &CursorOptions), With<PrimaryWindow>>,
     over: Over,
     mut from: Local<Option<Vec2>>,
     mut pressed: Local<Option<f32>>,
     mut maximize: MessageWriter<Maximize>,
+    mut let_go: LetGo,
 ) {
-    let (mut window, cursor) = window.into_inner();
+    let (entity, mut window, cursor) = window.into_inner();
     let at = window.cursor_position();
     if mouse.just_pressed(MouseButton::Left) {
         let free = cursor.grab_mode == CursorGrabMode::None;
@@ -80,6 +106,7 @@ fn drag(
     {
         (*from, *pressed) = (None, None);
         window.start_drag_move();
+        let_go.left(entity);
     }
 }
 
@@ -111,6 +138,7 @@ fn resize(
     window: Single<(Entity, &mut Window, &CursorOptions), With<PrimaryWindow>>,
     mut shown: Local<Option<CompassOctant>>,
     mut commands: Commands,
+    mut let_go: LetGo,
 ) {
     use CompassOctant::*;
     let (entity, mut window, cursor) = window.into_inner();
@@ -130,6 +158,7 @@ fn resize(
     }
     if let Some(edge) = edge.filter(|_| mouse.just_pressed(MouseButton::Left)) {
         window.start_drag_resize(edge);
+        let_go.left(entity);
     }
 }
 
