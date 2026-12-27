@@ -1,6 +1,8 @@
 use bevy::ecs::system::SystemParam;
+use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
+use bevy::text::{EditableText, TextEdit};
 use bevy::ui::UiGlobalTransform;
 use bevy::window::PrimaryWindow;
 use place::{Address, Text};
@@ -26,7 +28,7 @@ impl Plugin for TopBarPlugin {
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
-                (act, show, lower_words, move_line, make_room).chain(),
+                (act, pick, show, lower_words, move_line, make_room).chain(),
             );
     }
 }
@@ -48,6 +50,8 @@ pub struct TopBar {
     /// What was typed since the address took focus.
     typed: Option<String>,
     suggested: Vec<Suggestion>,
+    /// The suggestion Enter goes to, instead of what's typed.
+    picked: Option<usize>,
     rows: Vec<Row>,
 }
 
@@ -123,6 +127,7 @@ fn read() -> (Tree, TopBar, Pieces) {
         card: false,
         typed: None,
         suggested: Vec::new(),
+        picked: None,
         rows,
     };
     (tree, bar, Pieces(pieces.into()))
@@ -225,12 +230,13 @@ fn act(
     for event in events.read().filter(|e| e.root == root) {
         let id = ui.tree.element(event.element).id.as_str();
         match &event.kind {
-            EventKind::Change(value) if id == "address" => bar.typed = Some(value.text().into()),
+            EventKind::Change(value) if id == "address" => {
+                bar.picked = picks_first(value.text()).then_some(0);
+                bar.typed = Some(value.text().into());
+            }
             EventKind::Submit(text) if id == "address" => {
-                go = Some(Travel::to(match bar.suggested.first() {
-                    Some(first) if picks_first(text) => &first.address,
-                    _ => text,
-                }));
+                let picked = bar.picked.and_then(|at| bar.suggested.get(at));
+                go = Some(Travel::to(picked.map_or(text, |s| &s.address)));
             }
             EventKind::Activate => match id {
                 "back" => go = step(history.back()),
@@ -273,6 +279,41 @@ fn act(
     } else if keys.just_pressed(KeyCode::Escape) && bar.focused(ui, drawn, &focus) {
         focus.clear();
         (status.error, status.failed) = (None, None);
+    }
+}
+
+/// The up and down arrows move through the suggestions, and past their ends to what's typed if
+/// that's clearly an address.
+fn pick(
+    mut keys: MessageReader<KeyboardInput>,
+    bar: Single<(&UiRoot, &Drawn, &mut TopBar)>,
+    focus: Res<InputFocus>,
+    mut inputs: Query<&mut EditableText>,
+) {
+    let (ui, drawn, mut bar) = bar.into_inner();
+    let address = drawn.entity(find(&ui.tree, "address"));
+    for key in keys.read().filter(|key| key.state.is_pressed()) {
+        let down = match key.logical_key {
+            Key::ArrowDown => true,
+            Key::ArrowUp => false,
+            _ => continue,
+        };
+        if bar.suggested.is_empty() || address.is_none() || focus.get() != address {
+            continue;
+        }
+        let last = bar.suggested.len() - 1;
+        let around = if down { 0 } else { last };
+        let next = match bar.picked {
+            None => Some(around),
+            Some(at) if down => (at < last).then_some(at + 1),
+            Some(at) => at.checked_sub(1),
+        };
+        let loops = bar.typed.as_deref().is_some_and(picks_first);
+        bar.picked = next.or(loops.then_some(around));
+        // The text input moves its caret to the start for the up arrow.
+        if let Some(mut input) = address.and_then(|address| inputs.get_mut(address).ok()) {
+            input.queue_edit(TextEdit::TextEnd(false));
+        }
     }
 }
 
@@ -461,17 +502,17 @@ fn show(
     set("right", &|e| e.hidden = mac && mode == Mode::Walking);
 
     set("suggestions", &|e| e.hidden = suggested.is_empty());
-    let first = bar.typed.as_deref().is_some_and(picks_first);
     for (at, row) in bar.rows.iter().enumerate() {
         let suggestion = suggested.get(at);
+        let picked = bar.picked == Some(at);
         change(tree, row.row, |e| {
             e.hidden = suggestion.is_none();
-            e.background = (first && at == 0).then_some(Token::Raised);
+            e.background = picked.then_some(Token::Raised);
         });
         if let Some(suggestion) = suggestion {
             change(tree, row.icon, |e| {
                 e.icon = Some(suggestion.icon);
-                e.color = Some(match first && at == 0 {
+                e.color = Some(match picked {
                     true => Token::Accent,
                     false => Token::Muted,
                 });
@@ -590,7 +631,53 @@ impl Over<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    use bevy::input::ButtonState;
+    use bevy::input_focus::FocusCause;
+
     use super::*;
+    use crate::mcp::tests::{call, load, mcp_app};
+
+    #[test]
+    fn the_arrow_keys_pick_the_suggestion_enter_goes_to() {
+        let (mut app, port) = mcp_app();
+        load(&mut app, port, "meadow");
+        load(&mut app, port, "ui-test");
+        let mut bars = app.world_mut().query::<(&UiRoot, &Drawn, &TopBar)>();
+        let (ui, drawn, _) = bars.single(app.world()).unwrap();
+        let address = drawn.entity(find(&ui.tree, "address")).unwrap();
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(address, FocusCause::Navigated);
+        let mut after = |typed: &str, keys: &[Key]| {
+            let typed = rmcp::serde_json::json!({ "text": typed });
+            call(&mut app, port, "type_text", typed);
+            app.update();
+            for key in keys {
+                app.world_mut().write_message(KeyboardInput {
+                    key_code: KeyCode::Unidentified(
+                        bevy::input::keyboard::NativeKeyCode::Unidentified,
+                    ),
+                    logical_key: key.clone(),
+                    state: ButtonState::Pressed,
+                    text: None,
+                    repeat: false,
+                    window: Entity::PLACEHOLDER,
+                });
+                app.update();
+            }
+            let bar = bars.single(app.world()).unwrap().2;
+            assert_eq!(bar.suggested.len(), 2);
+            bar.picked
+        };
+        let (up, down) = (Key::ArrowUp, Key::ArrowDown);
+        assert_eq!(after("e", &[]), Some(0));
+        assert_eq!(after("me", &[down.clone()]), Some(1));
+        assert_eq!(after("e", &[down.clone(), down.clone()]), Some(0));
+        assert_eq!(after("me", &[up.clone()]), Some(1));
+        assert_eq!(after("/", &[]), None);
+        assert_eq!(after("places/", &[up.clone()]), Some(1));
+        assert_eq!(after("/", &[down, up]), None);
+    }
 
     #[test]
     fn the_bars_file_reads_with_each_element_it_needs() {
