@@ -224,10 +224,11 @@ mod tests {
         pressed["structuredContent"]["hit"].clone()
     }
 
-    /// Runs the app until the travel it's on ends.
+    /// Runs the app until the travel it's on ends and the top bar shows that, a frame later.
     fn finish(app: &mut App) {
         for _ in 0..4000 {
             if app.world().resource::<Status>().loading.is_none() {
+                app.update();
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));

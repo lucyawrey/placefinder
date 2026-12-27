@@ -68,6 +68,8 @@ struct Row {
     address: Id,
 }
 
+/// Lighter than `Muted`, which is hard to read in the addresses' small, thin letters.
+const ADDRESS: Token = Token::Rgb(203, 208, 196);
 const MOST_SUGGESTED: usize = 5;
 /// A longer name of a Place is cut short, in characters.
 const LONGEST_NAME: usize = 28;
@@ -161,7 +163,7 @@ fn add_row(tree: &mut Tree, list: Id) -> Row {
     let address = tree.append(
         row,
         Element {
-            color: Some(Token::Muted),
+            color: Some(ADDRESS),
             font: Some(Font::Mono),
             font_size: Some(TextSize::S),
             ..Element::new(Kind::Text)
@@ -407,11 +409,7 @@ fn show(
             e.value = Value::Text(address.clone().unwrap_or_default());
         }
         let quiet = named.is_some();
-        e.color = Some(if quiet {
-            Token::Muted
-        } else {
-            Token::Foreground
-        });
+        e.color = Some(if quiet { ADDRESS } else { Token::Foreground });
     });
     set("ring", &|e| {
         e.border_color = match (focused, failed) {
