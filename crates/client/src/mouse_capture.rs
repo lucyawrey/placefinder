@@ -2,12 +2,12 @@ use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
-use crate::address_bar::AddressBar;
+use crate::frame::{edge, in_strip};
 use crate::places::Status;
+use crate::top_bar::Over;
 
 /// In a Place whose manifest asks for it, clicking the scene captures the mouse for looking
-/// around; clicking the address bar or pressing Escape releases it, so typing doesn't move the
-/// player.
+/// around; pressing Escape releases it, so typing doesn't move the player.
 pub struct MouseCapturePlugin;
 
 impl Plugin for MouseCapturePlugin {
@@ -22,25 +22,31 @@ fn grab_cursor(
     keys: Res<ButtonInput<KeyCode>>,
     mut focus: ResMut<InputFocus>,
     window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
-    bar: Single<&ComputedNode, With<AddressBar>>,
+    over: Over,
+    mut in_bar: Local<bool>,
 ) {
     let (window, mut cursor) = window.into_inner();
-    let in_bar = window
-        .cursor_position()
-        .is_some_and(|p| p.y < AddressBar::height(&bar));
-    let clicked_bar = mouse.just_pressed(MouseButton::Left) && in_bar;
+    let at = window.cursor_position();
+    let pressed = mouse.just_pressed(MouseButton::Left);
+    if pressed {
+        *in_bar = at.is_some_and(|p| in_strip(window, &over, p));
+    }
+    // A press between the bar's pieces may be the start of moving the window, which the system
+    // then takes over, so only its release is a click on the scene.
+    let clicked = match *in_bar {
+        true => mouse.just_released(MouseButton::Left),
+        false => pressed,
+    };
+    let on_scene = at.is_some_and(|p| !over.piece(window, p) && edge(window, p).is_none());
     let allowed = status
         .current
         .as_ref()
         .is_some_and(|c| c.manifest.capture_mouse);
-    let disallowed = !allowed && cursor.grab_mode != CursorGrabMode::None;
-    if keys.just_pressed(KeyCode::Escape) || clicked_bar || disallowed {
+    let captured = cursor.grab_mode != CursorGrabMode::None;
+    if captured && (keys.just_pressed(KeyCode::Escape) || !allowed) {
         cursor.grab_mode = CursorGrabMode::None;
         cursor.visible = true;
-    } else if allowed
-        && mouse.just_pressed(MouseButton::Left)
-        && cursor.grab_mode == CursorGrabMode::None
-    {
+    } else if allowed && !captured && clicked && on_scene {
         focus.clear();
         cursor.grab_mode = CursorGrabMode::Locked;
         cursor.visible = false;

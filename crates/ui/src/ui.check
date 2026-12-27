@@ -115,6 +115,8 @@ interface Element {}
 
 class Box: Element {
   let id: String = ""
+  let hidden: Bool = false
+  let grow: Bool = false
   let pressable: Bool = false
   let focusable: Bool = false
   let quiet: Bool = false
@@ -148,6 +150,7 @@ class Box: Element {
 
 class Button: Element {
   let id: String = ""
+  let hidden: Bool = false
   let text: String = ""
   let quiet: Bool = false
   let disabled: Bool = false
@@ -178,6 +181,7 @@ class Button: Element {
 
 class Text: Element {
   let id: String = ""
+  let hidden: Bool = false
   let text: String = ""
   let heading: Heading? = None
   let children: Element[] = []
@@ -246,6 +250,7 @@ class Link: Element {
 
 class TextInput: Element {
   let id: String = ""
+  let grow: Bool = false
   let value: String = ""
   let select_all_on_focus: Bool = false
   let padding: Space? = None

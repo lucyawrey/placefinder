@@ -25,6 +25,7 @@ pub struct History {
 
 pub struct Entry {
     pub address: Address,
+    pub name: String,
     /// Where the player was when they last left, if they've left.
     pub left: Option<Pose>,
 }
@@ -42,8 +43,19 @@ impl History {
         (self.at + 1 < self.entries.len()).then_some(self.at + 1)
     }
 
+    /// The Places been to, latest first, each once.
+    pub fn recent(&self) -> Vec<&Entry> {
+        let mut recent: Vec<&Entry> = Vec::new();
+        for entry in self.entries.iter().rev() {
+            if recent.iter().all(|r| r.address != entry.address) {
+                recent.push(entry);
+            }
+        }
+        recent
+    }
+
     /// Notes an arrival, at an entry the player went back or forward to, or else a new one.
-    fn arrive(&mut self, address: &Address, entry: Option<usize>, left: Pose) {
+    fn arrive(&mut self, address: &Address, name: &str, entry: Option<usize>, left: Pose) {
         let current = self.entries.get_mut(self.at);
         if entry.is_none() && current.as_ref().is_some_and(|c| c.address == *address) {
             return;
@@ -58,6 +70,7 @@ impl History {
         self.entries.truncate(self.at + 1);
         self.entries.push(Entry {
             address: address.clone(),
+            name: name.into(),
             left: None,
         });
         self.at = self.entries.len() - 1;
@@ -78,7 +91,8 @@ fn record(
     };
     let (transform, player) = *player;
     let left = left(transform.translation, player.yaw(), arrived.crossing);
-    history.arrive(&current.address, arrived.entry, left);
+    let name = &arrived.manifest.name;
+    history.arrive(&current.address, name, arrived.entry, left);
 }
 
 /// Where the player left from: where they stood, or in front of the Portal they stepped into, on

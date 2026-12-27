@@ -32,6 +32,11 @@ rmcp = { version = "3.11.0", features = ["transport-streamable-http-server"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# The versions winit uses, for moving the window buttons it makes.
+objc2-app-kit = { version = "0.2.2", features = ["NSApplication", "NSButton", "NSControl", "NSResponder", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.2.2", features = ["NSArray", "NSGeometry", "NSThread"] }
+
 [build-dependencies]
 winresource = "0.1.34"
 

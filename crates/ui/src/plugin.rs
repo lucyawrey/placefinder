@@ -72,6 +72,8 @@ pub struct UiRoot {
     pub assets: String,
     /// Where its elements come in Tab order: groups with lower numbers come first.
     pub tab_group: i32,
+    /// Whether what's behind shows between its elements, instead of the theme's background.
+    pub see_through: bool,
 }
 
 /// A link was followed. The client decides what its target means.
@@ -266,7 +268,10 @@ fn start(new: Query<(Entity, &UiRoot), Added<UiRoot>>, mut commands: Commands) {
         commands.entity(root).insert((
             Drawn::default(),
             TabGroup::new(ui.tab_group),
-            BackgroundColor(ui.theme.color(element::Color::Background)),
+            BackgroundColor(match ui.see_through {
+                true => Color::NONE,
+                false => ui.theme.color(element::Color::Background),
+            }),
         ));
     }
 }
@@ -965,6 +970,16 @@ fn node(element: &Element, theme: &Theme) -> Node {
             Some(Justify::End) => JustifyContent::FlexEnd,
             Some(Justify::Between) => JustifyContent::SpaceBetween,
         },
+        display: match element.hidden {
+            true => Display::None,
+            false => Display::Flex,
+        },
+        flex_grow: if element.grow { 1.0 } else { 0.0 },
+        flex_basis: if element.grow { px(0) } else { Val::Auto },
+        min_width: match element.kind {
+            Kind::TextInput if element.grow => px(0),
+            _ => Val::Auto,
+        },
         border: UiRect::all(space(element.border)),
         border_radius: BorderRadius::all(space(element.radius.or(default_radius))),
         ..default()
@@ -1014,7 +1029,10 @@ fn scroll_nodes(node: Node, scroll: Scroll) -> (Node, Node, Node) {
         ..default()
     };
     let outer = Node {
-        display: Display::Grid,
+        display: match node.display {
+            Display::None => Display::None,
+            _ => Display::Grid,
+        },
         grid_template_columns: vec![fill(), GridTrack::auto()],
         grid_template_rows: vec![fill(), GridTrack::auto()],
         padding: UiRect::ZERO,

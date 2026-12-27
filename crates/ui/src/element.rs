@@ -52,6 +52,10 @@ pub struct Element {
     /// Shown when it's hovered for a moment, and its accessible name if it has no words.
     pub tooltip: String,
     pub shadow: bool,
+    /// Takes no space and isn't drawn, nor are its children.
+    pub hidden: bool,
+    /// Shares the space its siblings leave along their parent's direction.
+    pub grow: bool,
     /// Shows a `Select`'s items side by side instead of in a list that opens.
     pub row: bool,
     /// An `Icon`'s, or one before an `Item`'s text in a `row`.

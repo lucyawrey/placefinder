@@ -23,6 +23,16 @@ struct File {
     noclip_key: Option<String>,
 }
 
+/// The address the Home button goes to.
+#[derive(Resource)]
+pub struct Home(pub String);
+
+impl Default for Home {
+    fn default() -> Self {
+        Home(OFFICIAL_HOME.into())
+    }
+}
+
 pub struct Settings {
     pub home: String,
     pub panels: PanelSizes,

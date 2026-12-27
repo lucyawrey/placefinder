@@ -129,12 +129,15 @@ pub struct Arrived {
     pub entry: Option<usize>,
 }
 
-/// The current Place and what's happening to it, for the address bar to show.
+/// The current Place and what's happening to it, for the top bar to show.
 #[derive(Resource, Default)]
 pub struct Status {
     pub current: Option<Current>,
     pub loading: Option<String>,
+    /// Why the last travel failed.
     pub error: Option<String>,
+    /// Where the last travel was to, if it failed.
+    pub failed: Option<String>,
 }
 
 pub struct Current {
@@ -254,10 +257,12 @@ fn start_travel(
         Ok(a) => a,
         Err(e) => {
             status.error = Some(e.to_string());
+            status.failed = Some(target.clone());
             return;
         }
     };
     status.error = None;
+    status.failed = None;
     let key = address.without_fragment();
     let purpose = Purpose::Travel {
         crossing: *crossing,
@@ -411,16 +416,18 @@ fn fetch_manifest(
                         theme: ui::Theme::default(),
                         assets: place_files,
                         tab_group: 0,
+                        see_through: false,
                     },
-                    // The address bar sets `top`.
+                    // The top bar sets its padding.
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(0),
                         right: px(0),
+                        top: px(0),
                         bottom: px(0),
                         ..default()
                     },
-                    // Under the address bar's status line, and the loading screen.
+                    // Under the top bar and the loading screen.
                     GlobalZIndex(PAGE_LAYER),
                 ))
                 .id();
@@ -700,6 +707,7 @@ fn fail(
             warn!("failed to load a Place: {reason}");
             status.loading = None;
             status.error = Some(reason);
+            status.failed = Some(address.to_string());
         }
         Purpose::Prefetch => {
             warn!("failed to load {address} beside the current Place: {reason}");

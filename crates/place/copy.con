@@ -5,8 +5,20 @@ bad_port = "[a port that isn't a number: {port}]"
 above_root = "[a path that goes above the site's root]"
 bad_path_part = "[a path part containing \\ or :, which aren't allowed: {part}]"
 
-// Address bar
-go_button = "Submit"
+// Top bar: what each button is called, which also shows when the mouse rests on it
+back = "[button that goes back]"
+forward = "[button that goes forward]"
+home = "[button that goes Home]"
+reload = "[button that loads this Place again]"
+stop_loading = "[button that stops loading]"
+why_failed = "[red button that shows why a Place didn't load]"
+stop_flying = "[badge while flying: goes back to walking]"
+stop_noclip = "[badge while in noclip: goes back to flying]"
+minimize_window = "[button that minimizes the window]"
+maximize_window = "[button that maximizes the window]"
+close_window = "[button that closes the window]"
+load_failed = "[title: this Place didn't load]"
+try_again = "[try again]"
 
 // Loading a Place
 file_outside_place = "[a file path outside the Place: {path}]"
@@ -28,7 +40,6 @@ page_not_text = "[a UI page file that isn't UTF-8 text]"
 element_misplaced = "[a UI element where it can't go: {element}]"
 duplicate_element_id = "[two UI elements in one file with the same id: {id}]"
 scene_without_scene = "[a scene file with no scene in it: {scene}]"
-load_failed = "[error shown when a Place fails to load, with the reason] {reason}"
 
 // Command line
 port_too_large = "[a port number that's too large: {port}]"

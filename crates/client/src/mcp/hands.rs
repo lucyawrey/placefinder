@@ -306,8 +306,8 @@ mod tests {
         let (mut app, port) = mcp_app();
         resize(&mut app, 1280, 10, 1.0);
         app.update();
-        let go = find(&mut app, port, "Button", Text::go_button.get());
-        assert_eq!(go["press_at"], Value::Null, "{go}");
+        let home = find(&mut app, port, "Button", Text::home.get());
+        assert_eq!(home["press_at"], Value::Null, "{home}");
     }
 
     #[test]
@@ -359,7 +359,7 @@ mod tests {
         finish(&mut app);
         assert_eq!(current(&app), example("meadow"));
 
-        press(&mut app, port, "Button", Text::go_button.get());
+        press(&mut app, port, "Button", Text::reload.get());
         finish(&mut app);
         press(&mut app, port, "TextInput", "");
         call(

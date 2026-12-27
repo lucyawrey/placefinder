@@ -1,0 +1,526 @@
+use bevy::ecs::system::SystemParam;
+use bevy::input_focus::InputFocus;
+use bevy::prelude::*;
+use bevy::ui::UiGlobalTransform;
+use bevy::window::PrimaryWindow;
+use place::{Address, Text};
+use ui::{
+    Color as Token, Drawn, Element, Event, EventKind, Font, IconName, Id, Kind, Tree, UiRoot, Value,
+};
+
+use crate::frame::{Lights, Maximize};
+use crate::history::History;
+use crate::places::{Place, Status, Stop, Travel};
+use crate::player::{Mode, Player};
+use crate::settings::Home;
+use crate::theme::{ThemeFonts, green_islands};
+
+/// The floating bar over the Place, drawn by the UI system from `top_bar.cml`.
+pub struct TopBarPlugin;
+
+impl Plugin for TopBarPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<ThemeFonts>()
+            .init_resource::<Home>()
+            .add_systems(Startup, spawn)
+            .add_systems(Update, (act, show, move_line, make_room).chain());
+    }
+}
+
+/// How much of the window's top the bar takes, in logical pixels.
+pub const HEIGHT: f32 = 68.0;
+
+/// The pieces of a root that float over the Place, which clicks on don't reach.
+#[derive(Component)]
+pub struct Pieces(Vec<Id>);
+
+#[derive(Component)]
+pub struct TopBar {
+    /// Whether the card that says why a load failed is open.
+    card: bool,
+    /// What was typed since the address took focus.
+    typed: Option<String>,
+    suggested: Vec<Suggestion>,
+    rows: Vec<Row>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Suggestion {
+    name: String,
+    address: String,
+    icon: IconName,
+}
+
+/// The elements that show one suggestion.
+struct Row {
+    row: Id,
+    icon: Id,
+    name: Id,
+    address: Id,
+}
+
+const MOST_SUGGESTED: usize = 5;
+/// A longer name of a Place is cut short, in characters.
+const LONGEST_NAME: usize = 28;
+
+fn find(tree: &Tree, id: &str) -> Id {
+    tree.find(id)
+        .unwrap_or_else(|| panic!("top_bar.cml has no {id}"))
+}
+
+/// Changes an element, only if that makes a difference, as a changed one is drawn again.
+fn change(tree: &mut Tree, id: Id, change: impl FnOnce(&mut Element)) {
+    let mut element = tree.element(id).clone();
+    change(&mut element);
+    if element != *tree.element(id) {
+        tree.update(id, |e| *e = element);
+    }
+}
+
+fn read() -> (Tree, TopBar, Pieces) {
+    let mut tree =
+        ui::read("top_bar.cml", include_str!("top_bar.cml")).expect("the top bar's file reads");
+    for (id, text) in [
+        ("back", Text::back),
+        ("forward", Text::forward),
+        ("home", Text::home),
+        ("why", Text::why_failed),
+        ("minimize", Text::minimize_window),
+        ("maximize", Text::maximize_window),
+        ("close", Text::close_window),
+    ] {
+        let id = find(&tree, id);
+        tree.update(id, |e| e.tooltip = text.get().into());
+    }
+    for (id, text) in [
+        ("failed_title", Text::load_failed),
+        ("again_text", Text::try_again),
+    ] {
+        let id = find(&tree, id);
+        tree.update(id, |e| e.text = text.get().into());
+    }
+    let buttons = find(&tree, "window_buttons");
+    tree.update(buttons, |e| e.hidden = cfg!(target_os = "macos"));
+    let list = find(&tree, "suggestions");
+    let rows = (0..MOST_SUGGESTED)
+        .map(|_| add_row(&mut tree, list))
+        .collect();
+    let pieces = ["left", "middle", "right", "suggestions", "failed"].map(|id| find(&tree, id));
+    let bar = TopBar {
+        card: false,
+        typed: None,
+        suggested: Vec::new(),
+        rows,
+    };
+    (tree, bar, Pieces(pieces.into()))
+}
+
+fn add_row(tree: &mut Tree, list: Id) -> Row {
+    use ui::{Align, Direction, Length, Space, TextSize};
+    let row = tree.append(
+        list,
+        Element {
+            pressable: true,
+            focusable: true,
+            quiet: true,
+            direction: Some(Direction::Horizontal),
+            align: Some(Align::Center),
+            gap: Some(Space::M),
+            padding: Some(Space::M),
+            height: Some(Length::Px(44.0)),
+            radius: Some(Space::M),
+            ..Element::new(Kind::Box)
+        },
+    );
+    let icon = tree.append(
+        row,
+        Element {
+            icon: Some(IconName::Clock),
+            font_size: Some(TextSize::Px(18.0)),
+            ..Element::new(Kind::Icon)
+        },
+    );
+    let name = tree.append(
+        row,
+        Element {
+            bold: Some(true),
+            ..Element::new(Kind::Text)
+        },
+    );
+    let address = tree.append(
+        row,
+        Element {
+            color: Some(Token::Muted),
+            font: Some(Font::Mono),
+            font_size: Some(TextSize::S),
+            ..Element::new(Kind::Text)
+        },
+    );
+    Row {
+        row,
+        icon,
+        name,
+        address,
+    }
+}
+
+fn spawn(mut commands: Commands) {
+    let (tree, bar, pieces) = read();
+    commands.spawn((
+        Name::new("Top bar"),
+        Node {
+            width: percent(100),
+            ..default()
+        },
+        // Clicks between its pieces reach the Place.
+        Pickable::IGNORE,
+        UiRoot {
+            tree,
+            theme: green_islands(),
+            assets: String::new(),
+            // Before the page's group, which is 0, so Tab cycles through the bar and then the page.
+            tab_group: -1,
+            see_through: true,
+        },
+        bar,
+        pieces,
+    ));
+}
+
+/// Does what's pressed or typed asks for.
+fn act(
+    mut events: MessageReader<Event>,
+    bar: Single<(Entity, &UiRoot, &Drawn, &mut TopBar)>,
+    mut status: ResMut<Status>,
+    history: Res<History>,
+    home: Res<Home>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut focus: ResMut<InputFocus>,
+    mut player: Option<Single<&mut Player>>,
+    mut window: Option<Single<&mut Window, With<PrimaryWindow>>>,
+    mut maximize: MessageWriter<Maximize>,
+    mut travel: MessageWriter<Travel>,
+    mut stop: MessageWriter<Stop>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let (root, ui, drawn, mut bar) = bar.into_inner();
+    let step = |entry: Option<usize>| {
+        let entry = entry?;
+        Some(Travel::step(&history.get(entry)?.address, entry))
+    };
+    let mut go = None;
+    for event in events.read().filter(|e| e.root == root) {
+        let id = ui.tree.element(event.element).id.as_str();
+        match &event.kind {
+            EventKind::Change(value) if id == "address" => bar.typed = Some(value.text().into()),
+            EventKind::Submit(text) if id == "address" => {
+                go = Some(Travel::to(match bar.suggested.first() {
+                    Some(first) if picks_first(text) => &first.address,
+                    _ => text,
+                }));
+            }
+            EventKind::Activate => match id {
+                "back" => go = step(history.back()),
+                "forward" => go = step(history.forward()),
+                "home" => go = Some(Travel::to(&home.0)),
+                "reload" if status.loading.is_some() => _ = stop.write(Stop),
+                "reload" | "again" => {
+                    let current = status.current.as_ref().map(|c| c.address.to_string());
+                    go = status.failed.clone().or(current).map(Travel::to);
+                }
+                "why" => bar.card = !bar.card,
+                "flying" => {
+                    if let Some(player) = &mut player {
+                        match player.mode() {
+                            Mode::Noclip => player.noclip(false),
+                            _ => player.fly(false),
+                        }
+                    }
+                }
+                "minimize" => {
+                    if let Some(window) = &mut window {
+                        window.set_minimized(true);
+                    }
+                }
+                "maximize" => _ = maximize.write(Maximize),
+                "close" => _ = exit.write(AppExit::Success),
+                _ => {
+                    let row = bar.rows.iter().position(|r| r.row == event.element);
+                    let picked = row.and_then(|row| bar.suggested.get(row));
+                    go = picked.map(|s| Travel::to(&s.address));
+                }
+            },
+            _ => {}
+        }
+    }
+    if let Some(to) = go {
+        travel.write(to);
+        bar.card = false;
+        focus.clear();
+    } else if keys.just_pressed(KeyCode::Escape) && bar.focused(ui, drawn, &focus) {
+        focus.clear();
+        (status.error, status.failed) = (None, None);
+    }
+}
+
+/// Whether Enter goes to the first suggestion: when what's typed isn't clearly an address.
+fn picks_first(typed: &str) -> bool {
+    !typed.is_empty() && !typed.contains(['/', ':', '.', '\\'])
+}
+
+impl TopBar {
+    /// Whether the address or a suggestion has focus.
+    fn focused(&self, ui: &UiRoot, drawn: &Drawn, focus: &InputFocus) -> bool {
+        let address = find(&ui.tree, "address");
+        focus.get().is_some_and(|focused| {
+            self.rows
+                .iter()
+                .map(|r| r.row)
+                .chain([address])
+                .any(|id| drawn.entity(id) == Some(focused))
+        })
+    }
+}
+
+/// The current Place's Portals, then recent Places, whose name or address has what's typed in it.
+fn suggest(
+    typed: &str,
+    status: &Status,
+    history: &History,
+    places: &Query<&Place>,
+) -> Vec<Suggestion> {
+    let mut found: Vec<Suggestion> = Vec::new();
+    let mut add = |name: &str, address: &Address, icon| {
+        let address = address.to_string();
+        let typed = typed.to_lowercase();
+        let matches = [name, &address]
+            .iter()
+            .any(|text| text.to_lowercase().contains(&typed));
+        if matches && found.len() < MOST_SUGGESTED && found.iter().all(|s| s.address != address) {
+            found.push(Suggestion {
+                name: short(name),
+                address,
+                icon,
+            });
+        }
+    };
+    if let Some(current) = &status.current {
+        for portal in &current.manifest.portals {
+            let Ok(address) = current.address.resolve(&portal.target) else {
+                continue;
+            };
+            let key = address.without_fragment();
+            let loaded = places.iter().find(|p| p.address == key);
+            let name = portal
+                .label
+                .as_deref()
+                .or(loaded.map(|p| p.manifest.name.as_str()));
+            add(name.unwrap_or(&portal.target), &address, IconName::Portal);
+        }
+    }
+    for entry in history.recent() {
+        add(&entry.name, &entry.address, IconName::Clock);
+    }
+    found
+}
+
+fn short(name: &str) -> String {
+    match name.char_indices().nth(LONGEST_NAME) {
+        Some((end, _)) => format!("{}…", &name[..end]),
+        None => name.into(),
+    }
+}
+
+fn show(
+    bar: Single<(&mut UiRoot, &Drawn, &mut TopBar)>,
+    status: Res<Status>,
+    history: Res<History>,
+    places: Query<&Place>,
+    player: Option<Single<&Player>>,
+    lights: Res<Lights>,
+    focus: Res<InputFocus>,
+) {
+    let (mut ui, drawn, mut bar) = bar.into_inner();
+    let focused = bar.focused(&ui, drawn, &focus);
+    if !focused {
+        bar.typed = None;
+    }
+    let suggested = match &bar.typed {
+        Some(typed) if !typed.is_empty() => suggest(typed, &status, &history, &places),
+        _ => Vec::new(),
+    };
+    if status.error.is_none() {
+        bar.card = false;
+    } else if status.is_changed() && status.current.is_none() {
+        // There's nothing else to see.
+        bar.card = true;
+    }
+    let failed = status.failed.is_some() && !focused;
+    let loading = status.loading.is_some();
+    let mode = player.map_or(Mode::Walking, |p| p.mode());
+
+    let tree = &mut ui.tree;
+    let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
+        let id = find(tree, id);
+        change(tree, id, to);
+    };
+    set("window_buttons_space", &|e| e.hidden = !lights.0);
+    set("back", &|e| e.disabled = history.back().is_none());
+    set("forward", &|e| e.disabled = history.forward().is_none());
+
+    let current = status.current.as_ref();
+    let named = current.filter(|_| !focused && !failed && !loading);
+    set("name", &|e| {
+        e.text = named.map_or(String::new(), |c| short(&c.manifest.name));
+        e.hidden = e.text.is_empty();
+    });
+    let address = (status.loading.clone())
+        .or(status.failed.clone())
+        .or(current.map(|c| c.address.to_string()));
+    set("address", &|e| {
+        if !focused {
+            e.value = Value::Text(address.clone().unwrap_or_default());
+        }
+        let quiet = named.is_some();
+        e.color = Some(if quiet {
+            Token::Muted
+        } else {
+            Token::Foreground
+        });
+    });
+    set("ring", &|e| {
+        e.border_color = match (focused, failed) {
+            (true, _) => Some(Token::Accent),
+            (false, true) => Some(Token::Danger),
+            (false, false) => None,
+        }
+    });
+    set("why", &|e| e.hidden = !failed);
+    set("before_name", &|e| e.hidden = failed);
+    set("reload", &|e| {
+        let text = match loading {
+            true => Text::stop_loading,
+            false => Text::reload,
+        };
+        e.tooltip = text.get().into();
+    });
+    set("reload_icon", &|e| {
+        e.icon = Some(match loading {
+            true => IconName::X,
+            false => IconName::RotateCw,
+        })
+    });
+    set("line", &|e| e.hidden = !loading);
+    set("failed", &|e| e.hidden = !(bar.card && failed));
+    set("reason", &|e| {
+        e.text = status.error.clone().unwrap_or_default();
+    });
+
+    let noclip = mode == Mode::Noclip;
+    set("flying", &|e| {
+        e.hidden = mode == Mode::Walking;
+        let text = match noclip {
+            true => Text::stop_noclip,
+            false => Text::stop_flying,
+        };
+        e.tooltip = text.get().into();
+    });
+    set("flying_icon", &|e| {
+        e.icon = Some(match noclip {
+            true => IconName::Ghost,
+            false => IconName::Navigation,
+        })
+    });
+    set("flying_text", &|e| {
+        e.text = if noclip { "Noclip" } else { "Flying" }.into();
+    });
+    let mac = cfg!(target_os = "macos");
+    set("right", &|e| e.hidden = mac && mode == Mode::Walking);
+
+    set("suggestions", &|e| e.hidden = suggested.is_empty());
+    let first = bar.typed.as_deref().is_some_and(picks_first);
+    for (at, row) in bar.rows.iter().enumerate() {
+        let suggestion = suggested.get(at);
+        change(tree, row.row, |e| {
+            e.hidden = suggestion.is_none();
+            e.background = (first && at == 0).then_some(Token::Raised);
+        });
+        if let Some(suggestion) = suggestion {
+            change(tree, row.icon, |e| e.icon = Some(suggestion.icon));
+            change(tree, row.name, |e| e.text = suggestion.name.clone());
+            change(tree, row.address, |e| e.text = suggestion.address.clone());
+        }
+    }
+    if bar.suggested != suggested {
+        bar.suggested = suggested;
+    }
+}
+
+/// Runs the line along the address's bottom edge while a Place loads. Loading has no known total,
+/// so it shows no progress.
+fn move_line(
+    time: Res<Time>,
+    bar: Single<(&UiRoot, &Drawn), With<TopBar>>,
+    status: Res<Status>,
+    mut transforms: Query<&mut UiTransform>,
+) {
+    if status.loading.is_none() {
+        return;
+    }
+    let (ui, drawn) = *bar;
+    let line = drawn.entity(find(&ui.tree, "line_moving"));
+    if let Some(mut line) = line.and_then(|e| transforms.get_mut(e).ok()) {
+        // The line is 30% of its track, so it has 70/30 of its own width to go.
+        let along = 0.5 - 0.5 * (time.elapsed_secs() * 3.0).cos();
+        line.translation.x = percent(along * 70.0 / 0.3);
+    }
+}
+
+/// Starts each Place's page below the bar, with the page's background behind the bar.
+fn make_room(mut pages: Query<&mut Node, (With<UiRoot>, Without<TopBar>)>) {
+    for mut page in &mut pages {
+        if page.padding.top != px(HEIGHT) {
+            page.padding.top = px(HEIGHT);
+        }
+    }
+}
+
+/// Tells whether a point is on one of the UI's floating pieces.
+#[derive(SystemParam)]
+pub struct Over<'w, 's> {
+    roots: Query<'w, 's, (&'static Drawn, &'static Pieces)>,
+    nodes: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform)>,
+}
+
+impl Over<'_, '_> {
+    /// `point` is in the window's logical pixels.
+    pub fn piece(&self, window: &Window, point: Vec2) -> bool {
+        let point = point * window.scale_factor();
+        self.roots.iter().any(|(drawn, pieces)| {
+            pieces.0.iter().any(|&id| {
+                drawn
+                    .entity(id)
+                    .and_then(|e| self.nodes.get(e).ok())
+                    .is_some_and(|(node, transform)| node.contains_point(*transform, point))
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bars_file_reads_with_each_element_it_needs() {
+        super::read();
+    }
+
+    #[test]
+    fn enter_picks_the_first_suggestion_unless_an_address_is_typed() {
+        assert!(picks_first("mea"));
+        for address in ["place://a.com", "a.com", "places/meadow", "../meadow", ""] {
+            assert!(!picks_first(address), "{address}");
+        }
+    }
+}

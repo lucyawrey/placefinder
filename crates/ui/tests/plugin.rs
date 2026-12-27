@@ -48,6 +48,7 @@ fn the_bevy_nodes_follow_the_tree() {
                 theme: Theme::default(),
                 assets: String::new(),
                 tab_group: 0,
+                see_through: false,
             },
         ))
         .id();
@@ -99,6 +100,7 @@ fn activating_a_link_follows_it_and_activating_a_box_reports_it() {
                 theme: Theme::default(),
                 assets: String::new(),
                 tab_group: 0,
+                see_through: false,
             },
         ))
         .id();
@@ -170,6 +172,7 @@ fn spawn_root(app: &mut App, tree: Tree, tab_group: i32) -> Entity {
                 theme: Theme::default(),
                 assets: String::new(),
                 tab_group,
+                see_through: false,
             },
         ))
         .id();

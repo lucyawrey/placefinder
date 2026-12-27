@@ -2,10 +2,10 @@
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-mod address_bar;
 mod bridge;
 mod cuts;
 mod folders;
+mod frame;
 mod history;
 mod labels;
 mod loading;
@@ -21,6 +21,7 @@ mod settings;
 mod sky;
 mod source;
 mod theme;
+mod top_bar;
 mod views;
 mod vr;
 
@@ -81,7 +82,7 @@ fn main() {
                     } else {
                         PresentMode::default()
                     },
-                    ..default()
+                    ..frame::window(vr)
                 }),
                 ..default()
             })
@@ -101,7 +102,8 @@ fn main() {
         views::ViewsPlugin,
         labels::LabelsPlugin,
         sky::SkyPlugin,
-        address_bar::AddressBarPlugin,
+        top_bar::TopBarPlugin,
+        frame::FramePlugin,
         mouse_capture::MouseCapturePlugin,
         ui::UiPlugin,
     ));
@@ -115,7 +117,8 @@ fn main() {
     let settings = settings::read();
     app.insert_resource(settings.panels);
     app.insert_resource(settings.fly_keys);
-    let target = address.unwrap_or(settings.home);
+    let target = address.unwrap_or_else(|| settings.home.clone());
+    app.insert_resource(settings::Home(settings.home));
     app.world_mut().write_message(places::Travel::to(target));
     app.run();
 }

@@ -511,8 +511,10 @@ pub(crate) mod tests {
     use bevy_mod_xr::session::XrState;
 
     use super::*;
-    use crate::address_bar::AddressBarPlugin;
+    use crate::frame::FramePlugin;
+    use crate::history::HistoryPlugin;
     use crate::places::tests::{NoneReady, add_walking, app_with, current, example};
+    use crate::top_bar::TopBarPlugin;
 
     /// The test app with the MCP on a free port, keeping logs in the one global subscriber a
     /// test binary can have.
@@ -530,7 +532,12 @@ pub(crate) mod tests {
             let tick = Time::<Fixed>::default().timestep();
             app.insert_resource(logs.clone())
                 .insert_resource(TimeUpdateStrategy::ManualDuration(tick))
-                .add_plugins((AddressBarPlugin, McpPlugin { port: 0 }));
+                .add_plugins((
+                    HistoryPlugin,
+                    TopBarPlugin,
+                    FramePlugin,
+                    McpPlugin { port: 0 },
+                ));
         });
         let port = app.world().resource::<McpPort>().0;
         (app, port)

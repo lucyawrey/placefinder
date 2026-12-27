@@ -1,0 +1,41 @@
+<Box direction=Horizontal gap=L padding=M align=Center width=Fill>
+  <Box grow=true direction=Horizontal>
+    <Box id="left" direction=Horizontal align=Center height=Px(44.0) padding=Px(5.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true gap=Xs>
+      <Box id="window_buttons_space" width=Px(62.0)/>
+      <Box id="back" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=ChevronLeft font_size=Px(18.0)/></Box>
+      <Box id="forward" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=ChevronRight font_size=Px(18.0)/></Box>
+      <Box id="home" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=House font_size=Px(18.0)/></Box>
+    </Box>
+  </Box>
+  <Box id="middle" width=Px(560.0) direction=Horizontal align=Center height=Px(44.0) padding=Px(5.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true>
+    <Box id="ring" position=Absolute top=Px(-1.0) left=Px(-1.0) right=Px(-1.0) bottom=Px(-1.0) border=Px(2.0) radius=Px(22.0)/>
+    <Box id="why" pressable=true focusable=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center background=Danger color=Background><Icon icon=TriangleAlert font_size=Px(18.0)/></Box>
+    <Box id="before_name" width=Px(11.0)/>
+    <Text id="name" bold=true/>
+    <TextInput id="address" select_all_on_focus=true grow=true background=Clear font=Mono font_size=S/>
+    <Box id="reload" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="reload_icon" icon=RotateCw font_size=Px(18.0)/></Box>
+    <Box id="line" position=Absolute left=Px(20.0) right=Px(20.0) bottom=Px(0.0)>
+      <Box id="line_moving" width=Percent(30.0) height=Px(3.0) radius=Px(2.0) background=Accent/>
+    </Box>
+    <Box id="suggestions" position=Absolute top=Px(55.0) left=Px(0.0) right=Px(0.0) padding=S background=Surface border=Px(1.0) border_color=Line radius=Px(20.0) shadow=true/>
+    <Box id="failed" position=Absolute top=Px(55.0) left=Px(69.0) width=Px(420.0) direction=Horizontal gap=M padding=L background=Surface border=Px(1.0) border_color=Danger radius=Px(20.0) shadow=true>
+      <Box width=Px(40.0) height=Px(40.0) radius=Px(20.0) align=Center justify=Center background=Raised color=Danger><Icon icon=TriangleAlert font_size=L/></Box>
+      <Box grow=true gap=Xs align=Start>
+        <Text id="failed_title" bold=true color=Danger/>
+        <Text id="reason"/>
+        <Box height=Px(4.0)/>
+        <Box id="again" pressable=true focusable=true height=Px(32.0) direction=Horizontal align=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(16.0)/><Text id="again_text" bold=true/><Box width=Px(16.0)/></Box>
+      </Box>
+    </Box>
+  </Box>
+  <Box grow=true direction=Horizontal justify=End>
+    <Box id="right" direction=Horizontal align=Center height=Px(44.0) padding=Px(5.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true gap=Xs>
+      <Box id="flying" pressable=true focusable=true height=Px(32.0) direction=Horizontal gap=S align=Center background=Accent radius=Px(16.0) color=Background><Box width=Px(4.0)/><Icon id="flying_icon" icon=Navigation font_size=Px(16.0)/><Text id="flying_text" bold=true font_size=S/><Box width=Px(4.0)/></Box>
+      <Box id="window_buttons" direction=Horizontal gap=Xs>
+        <Box id="minimize" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=Minus font_size=Px(18.0)/></Box>
+        <Box id="maximize" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=Square font_size=Px(18.0)/></Box>
+        <Box id="close" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=X font_size=Px(18.0)/></Box>
+      </Box>
+    </Box>
+  </Box>
+</Box>
