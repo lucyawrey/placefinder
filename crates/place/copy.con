@@ -22,7 +22,6 @@ try_again = "[try again]"
 
 // Settings
 settings = "[settings]"
-make_home = "[make this Place Home]"
 close_settings = "[button that closes settings]"
 settings_controls = "[controls]"
 settings_movement = "[movement]"

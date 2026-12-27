@@ -309,6 +309,7 @@ class Toggle: Element {
   let checked: Bool = false
   let text: String = ""
   let disabled: Bool = false
+  let justify: Justify? = None
   let margin: Space? = None
   let position: Position? = None
   let top: Length? = None

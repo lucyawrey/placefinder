@@ -998,6 +998,12 @@ fn node(element: &Element, theme: &Theme) -> Node {
     let gap = space(element.gap.or(default_gap));
     Node {
         flex_direction: match element.direction.unwrap_or(default_direction) {
+            // With room between them, a toggle's text comes first and its switch last.
+            Direction::Horizontal
+                if element.kind == Kind::Toggle && element.justify == Some(Justify::Between) =>
+            {
+                FlexDirection::RowReverse
+            }
             Direction::Horizontal => FlexDirection::Row,
             Direction::Vertical => FlexDirection::Column,
         },

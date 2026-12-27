@@ -1,13 +1,11 @@
 use bevy::ecs::system::SystemParam;
-use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
-use bevy::text::{EditableText, TextEdit};
 use bevy::ui::UiGlobalTransform;
 use bevy::window::PrimaryWindow;
 use place::{Address, Text};
 use ui::{
-    Color as Token, Drawn, Element, Event, EventKind, Font, IconName, Id, Kind, Tree, UiRoot, Value,
+    Color as Token, Drawn, Element, Event, EventKind, IconName, Id, Kind, Tree, UiRoot, Value,
 };
 
 use crate::frame::{Lights, Maximize};
@@ -17,6 +15,7 @@ use crate::player::{Mode, Player};
 use crate::portals::PlaceNames;
 use crate::settings::Home;
 use crate::settings_screen::SettingsOpen;
+use crate::suggestions::{ADDRESS, LONGEST_NAME, Suggestion, Suggestions, pick, short};
 use crate::theme::{ThemeFonts, green_islands};
 
 /// The floating bar over the Place, drawn by the UI system from `top_bar.cml`.
@@ -30,7 +29,7 @@ impl Plugin for TopBarPlugin {
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
-                (act, pick, show, lower_words, move_line, make_room).chain(),
+                (pick, act, show, lower_words, move_line, make_room).chain(),
             );
     }
 }
@@ -51,37 +50,11 @@ pub struct TopBar {
     card: bool,
     /// What was typed since the address took focus.
     typed: Option<String>,
-    suggested: Vec<Suggestion>,
-    /// The suggestion Enter goes to, instead of what's typed.
-    picked: Option<usize>,
-    rows: Vec<Row>,
 }
 
-#[derive(Clone, PartialEq)]
-struct Suggestion {
-    name: String,
-    address: String,
-    /// The address as it's shown.
-    short: String,
-    icon: IconName,
-}
-
-/// The elements that show one suggestion.
-struct Row {
-    row: Id,
-    icon: Id,
-    name: Id,
-    address: Id,
-}
-
-/// Lighter than `Muted`, which is hard to read in the addresses' small, thin letters.
-const ADDRESS: Token = Token::Rgb(203, 208, 196);
 /// The address's piece, in logical pixels, and the most that the pieces beside it take.
 const ADDRESS_WIDTH: f32 = 560.0;
 const BESIDE_ADDRESS: f32 = 420.0;
-const MOST_SUGGESTED: usize = 5;
-/// A longer name of a Place is cut short, in characters.
-const LONGEST_NAME: usize = 28;
 /// How many of the address's characters fit in a suggestion without a name.
 const LONGEST_ADDRESS: usize = 60;
 
@@ -99,7 +72,7 @@ pub fn change(tree: &mut Tree, id: Id, change: impl FnOnce(&mut Element)) {
     }
 }
 
-fn read() -> (Tree, TopBar, Pieces) {
+fn read() -> (Tree, TopBar, Suggestions, Pieces) {
     let mut tree =
         ui::read("top_bar.cml", include_str!("top_bar.cml")).expect("the top bar's file reads");
     for (id, text) in [
@@ -124,72 +97,17 @@ fn read() -> (Tree, TopBar, Pieces) {
     }
     let buttons = find(&tree, "window_buttons");
     tree.update(buttons, |e| e.hidden = cfg!(target_os = "macos"));
-    let list = find(&tree, "suggestions");
-    let rows = (0..MOST_SUGGESTED)
-        .map(|_| add_row(&mut tree, list))
-        .collect();
+    let list = Suggestions::add(&mut tree, "address", "suggestions");
     let pieces = ["left", "middle", "right", "suggestions", "failed"].map(|id| find(&tree, id));
     let bar = TopBar {
         card: false,
         typed: None,
-        suggested: Vec::new(),
-        picked: None,
-        rows,
     };
-    (tree, bar, Pieces(pieces.into()))
-}
-
-fn add_row(tree: &mut Tree, list: Id) -> Row {
-    use ui::{Align, Direction, Length, Space, TextSize};
-    let row = tree.append(
-        list,
-        Element {
-            pressable: true,
-            focusable: true,
-            quiet: true,
-            direction: Some(Direction::Horizontal),
-            align: Some(Align::Center),
-            gap: Some(Space::M),
-            padding: Some(Space::S),
-            height: Some(Length::Px(44.0)),
-            radius: Some(Space::Px(14.0)),
-            ..Element::new(Kind::Box)
-        },
-    );
-    let icon = tree.append(
-        row,
-        Element {
-            icon: Some(IconName::Clock),
-            font_size: Some(TextSize::Px(18.0)),
-            ..Element::new(Kind::Icon)
-        },
-    );
-    let name = tree.append(
-        row,
-        Element {
-            bold: Some(true),
-            ..Element::new(Kind::Text)
-        },
-    );
-    let address = tree.append(
-        row,
-        Element {
-            color: Some(ADDRESS),
-            font: Some(Font::Mono),
-            font_size: Some(TextSize::S),
-            ..Element::new(Kind::Text)
-        },
-    );
-    Row {
-        row,
-        icon,
-        name,
-        address,
-    }
+    (tree, bar, list, Pieces(pieces.into()))
 }
 
 fn spawn(mut commands: Commands) {
-    let (tree, bar, pieces) = read();
+    let (tree, bar, list, pieces) = read();
     commands.spawn((
         Name::new("Top bar"),
         Node {
@@ -209,6 +127,7 @@ fn spawn(mut commands: Commands) {
             see_through: true,
         },
         bar,
+        list,
         pieces,
     ));
 }
@@ -216,7 +135,7 @@ fn spawn(mut commands: Commands) {
 /// Does what's pressed or typed asks for.
 pub fn act(
     mut events: MessageReader<Event>,
-    bar: Single<(Entity, &UiRoot, &Drawn, &mut TopBar)>,
+    bar: Single<(Entity, &UiRoot, &Drawn, &mut TopBar, &mut Suggestions)>,
     mut status: ResMut<Status>,
     history: Res<History>,
     home: Res<Home>,
@@ -230,7 +149,7 @@ pub fn act(
     mut stop: MessageWriter<Stop>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    let (root, ui, drawn, mut bar) = bar.into_inner();
+    let (root, ui, drawn, mut bar, mut list) = bar.into_inner();
     let step = |entry: Option<usize>| {
         let entry = entry?;
         Some(Travel::step(&history.get(entry)?.address, entry))
@@ -240,12 +159,11 @@ pub fn act(
         let id = ui.tree.element(event.element).id.as_str();
         match &event.kind {
             EventKind::Change(value) if id == "address" => {
-                bar.picked = picks_first(value.text()).then_some(0);
+                list.pick_first(picks_first(value.text()));
                 bar.typed = Some(value.text().into());
             }
             EventKind::Submit(text) if id == "address" => {
-                let picked = bar.picked.and_then(|at| bar.suggested.get(at));
-                go = Some(Travel::to(picked.map_or(text, |s| &s.address)));
+                go = Some(Travel::to(list.picked().unwrap_or(text)));
             }
             EventKind::Activate => match id {
                 "back" => go = step(history.back()),
@@ -274,9 +192,7 @@ pub fn act(
                 "maximize" => _ = maximize.write(Maximize),
                 "close" => _ = exit.write(AppExit::Success),
                 _ => {
-                    let row = bar.rows.iter().position(|r| r.row == event.element);
-                    let picked = row.and_then(|row| bar.suggested.get(row));
-                    go = picked.map(|s| Travel::to(&s.address));
+                    go = list.pressed(event.element).map(Travel::to);
                 }
             },
             _ => {}
@@ -286,64 +202,15 @@ pub fn act(
         travel.write(to);
         bar.card = false;
         focus.clear();
-    } else if keys.just_pressed(KeyCode::Escape) && bar.focused(ui, drawn, &focus) {
+    } else if keys.just_pressed(KeyCode::Escape) && list.focused(drawn, &focus) {
         focus.clear();
         (status.error, status.failed) = (None, None);
-    }
-}
-
-/// The up and down arrows move through the suggestions, and past their ends to what's typed if
-/// that's clearly an address.
-fn pick(
-    mut keys: MessageReader<KeyboardInput>,
-    bar: Single<(&UiRoot, &Drawn, &mut TopBar)>,
-    focus: Res<InputFocus>,
-    mut inputs: Query<&mut EditableText>,
-) {
-    let (ui, drawn, mut bar) = bar.into_inner();
-    let address = drawn.entity(find(&ui.tree, "address"));
-    for key in keys.read().filter(|key| key.state.is_pressed()) {
-        let down = match key.logical_key {
-            Key::ArrowDown => true,
-            Key::ArrowUp => false,
-            _ => continue,
-        };
-        if bar.suggested.is_empty() || address.is_none() || focus.get() != address {
-            continue;
-        }
-        let last = bar.suggested.len() - 1;
-        let around = if down { 0 } else { last };
-        let next = match bar.picked {
-            None => Some(around),
-            Some(at) if down => (at < last).then_some(at + 1),
-            Some(at) => at.checked_sub(1),
-        };
-        let loops = bar.typed.as_deref().is_some_and(picks_first);
-        bar.picked = next.or(loops.then_some(around));
-        // The text input moves its caret to the start for the up arrow.
-        if let Some(mut input) = address.and_then(|address| inputs.get_mut(address).ok()) {
-            input.queue_edit(TextEdit::TextEnd(false));
-        }
     }
 }
 
 /// Whether Enter goes to the first suggestion: when what's typed isn't clearly an address.
 fn picks_first(typed: &str) -> bool {
     !typed.is_empty() && !typed.contains(['/', ':', '.', '\\'])
-}
-
-impl TopBar {
-    /// Whether the address or a suggestion has focus.
-    pub fn focused(&self, ui: &UiRoot, drawn: &Drawn, focus: &InputFocus) -> bool {
-        let address = find(&ui.tree, "address");
-        focus.get().is_some_and(|focused| {
-            self.rows
-                .iter()
-                .map(|r| r.row)
-                .chain([address])
-                .any(|id| drawn.entity(id) == Some(focused))
-        })
-    }
 }
 
 /// The current Place's Portals, then recent Places, whose name or address has what's typed in it.
@@ -364,13 +231,8 @@ fn suggest(typed: &str, status: &Status, history: &History, names: &PlaceNames) 
         let matches = [name, looked_in]
             .iter()
             .any(|text| text.to_lowercase().contains(&typed));
-        if matches && found.len() < MOST_SUGGESTED && found.iter().all(|s| s.address != address) {
-            found.push(Suggestion {
-                short: short(shown, room_for_address(name)),
-                name: short(name, LONGEST_NAME),
-                address,
-                icon,
-            });
+        if matches && found.iter().all(|s| s.address != address) {
+            found.push(Suggestion::new(name, address, shown, LONGEST_ADDRESS, icon));
         }
     };
     if let Some(current) = &status.current {
@@ -389,20 +251,8 @@ fn suggest(typed: &str, status: &Status, history: &History, names: &PlaceNames) 
     found
 }
 
-/// How many of an address's characters fit beside a name, whose bold letters are wider.
-fn room_for_address(name: &str) -> usize {
-    LONGEST_ADDRESS - name.chars().count().min(LONGEST_NAME) * 6 / 5
-}
-
-fn short(text: &str, longest: usize) -> String {
-    match text.char_indices().nth(longest) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.into(),
-    }
-}
-
 fn show(
-    bar: Single<(&mut UiRoot, &Drawn, &mut TopBar)>,
+    bar: Single<(&mut UiRoot, &Drawn, &mut TopBar, &mut Suggestions)>,
     status: Res<Status>,
     history: Res<History>,
     names: Res<PlaceNames>,
@@ -412,8 +262,8 @@ fn show(
     focus: Res<InputFocus>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
-    let (mut ui, drawn, mut bar) = bar.into_inner();
-    let focused = bar.focused(&ui, drawn, &focus);
+    let (mut ui, drawn, mut bar, mut list) = bar.into_inner();
+    let focused = list.focused(drawn, &focus);
     if !focused {
         bar.typed = None;
     }
@@ -523,29 +373,7 @@ fn show(
         e.color = settings.0.then_some(Token::Accent);
     });
 
-    set("suggestions", &|e| e.hidden = suggested.is_empty());
-    for (at, row) in bar.rows.iter().enumerate() {
-        let suggestion = suggested.get(at);
-        let picked = bar.picked == Some(at);
-        change(tree, row.row, |e| {
-            e.hidden = suggestion.is_none();
-            e.background = picked.then_some(Token::Raised);
-        });
-        if let Some(suggestion) = suggestion {
-            change(tree, row.icon, |e| {
-                e.icon = Some(suggestion.icon);
-                e.color = Some(match picked {
-                    true => Token::Accent,
-                    false => Token::Muted,
-                });
-            });
-            change(tree, row.name, |e| e.text = suggestion.name.clone());
-            change(tree, row.address, |e| e.text = suggestion.short.clone());
-        }
-    }
-    if bar.suggested != suggested {
-        bar.suggested = suggested;
-    }
+    list.show(tree, suggested);
 }
 
 /// Moves text and icons down by the screen pixels that rounding leaves them too high by, which shows
@@ -654,6 +482,7 @@ impl Over<'_, '_> {
 #[cfg(test)]
 mod tests {
     use bevy::input::ButtonState;
+    use bevy::input::keyboard::{Key, KeyboardInput};
     use bevy::input_focus::FocusCause;
 
     use super::*;
@@ -664,7 +493,9 @@ mod tests {
         let (mut app, port) = mcp_app();
         load(&mut app, port, "meadow");
         load(&mut app, port, "ui-test");
-        let mut bars = app.world_mut().query::<(&UiRoot, &Drawn, &TopBar)>();
+        let mut bars = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn, &Suggestions), With<TopBar>>();
         let (ui, drawn, _) = bars.single(app.world()).unwrap();
         let address = drawn.entity(find(&ui.tree, "address")).unwrap();
         app.world_mut()
@@ -687,9 +518,9 @@ mod tests {
                 });
                 app.update();
             }
-            let bar = bars.single(app.world()).unwrap().2;
-            assert_eq!(bar.suggested.len(), 2);
-            bar.picked
+            let list = bars.single(app.world()).unwrap().2;
+            assert_eq!(list.shown.len(), 2);
+            list.picked
         };
         let (up, down) = (Key::ArrowUp, Key::ArrowDown);
         assert_eq!(after("e", &[]), Some(0));

@@ -22,6 +22,7 @@ mod settings;
 mod settings_screen;
 mod sky;
 mod source;
+mod suggestions;
 mod theme;
 mod top_bar;
 mod views;

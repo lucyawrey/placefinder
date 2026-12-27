@@ -2,14 +2,16 @@ use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy_mod_xr::session::{XrState, session_running};
 use place::{Address, Text};
-use ui::{Color as Token, Drawn, Event, EventKind, Length, Tree, UiRoot, Value};
+use ui::{Color as Token, Drawn, Event, EventKind, IconName, Length, Tree, UiRoot, Value};
 
+use crate::history::History;
 use crate::keybinds::{Action, Keybind, Keybinds, is_modifier, shortcuts};
 use crate::labels::WorldText;
 use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
 use crate::settings::{Home, PanelSizes, Saving};
+use crate::suggestions::{Suggestion, Suggestions, pick};
 use crate::theme::green_islands;
 use crate::top_bar::{self, HEIGHT, Pieces, TopBar, change, find};
 
@@ -28,6 +30,7 @@ impl Plugin for SettingsScreenPlugin {
                 Update,
                 (hear_key, shortcuts, act, show, hide_labels)
                     .chain()
+                    .after(pick)
                     .before(top_bar::act),
             );
     }
@@ -40,6 +43,8 @@ pub struct SettingsOpen(pub bool);
 const SHEET: Vec2 = Vec2::new(880.0, 400.0);
 /// The least space beside it.
 const BESIDE: f32 = 16.0;
+/// How many of the address's characters fit in a suggestion without a name.
+const LONGEST_ADDRESS: usize = 35;
 /// Each group's id, and its name.
 const GROUPS: [(&str, Text); 4] = [
     ("general", Text::settings_general),
@@ -70,13 +75,8 @@ fn read() -> Tree {
         e.width = Some(Length::Px(SHEET.x));
         e.height = Some(Length::Px(SHEET.y));
     });
-    for (id, text) in [
-        ("title", Text::settings),
-        ("home_here_text", Text::make_home),
-    ] {
-        let id = find(&tree, id);
-        tree.update(id, |e| e.text = text.get().into());
-    }
+    let title = find(&tree, "title");
+    tree.update(title, |e| e.text = Text::settings.get().into());
     for (id, text) in [("done", Text::close_settings)]
         .into_iter()
         .chain(Action::ALL.map(|action| (action.field(), Text::change_key)))
@@ -88,7 +88,8 @@ fn read() -> Tree {
 }
 
 fn spawn(mut commands: Commands) {
-    let tree = read();
+    let mut tree = read();
+    let list = Suggestions::add(&mut tree, "home", "homes");
     let all = tree.root();
     commands.spawn((
         Name::new("Settings"),
@@ -109,6 +110,7 @@ fn spawn(mut commands: Commands) {
             see_through: true,
         },
         SettingsScreen::default(),
+        list,
         Pieces(vec![all]),
     ));
 }
@@ -145,20 +147,34 @@ fn hear_key(
     }
 }
 
-/// The current Place, wherever in it the player came in.
-fn here(status: &Status) -> Option<String> {
-    let current = status.current.as_ref()?;
-    Some(current.address.without_fragment().to_string())
+/// The Places to offer for Home: the current one, then recent ones, without the one it is.
+fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
+    let current = (status.current.iter()).map(|c| (&c.manifest.name, &c.address, IconName::Locate));
+    let recent = (history.recent().into_iter()).map(|e| (&e.name, &e.address, IconName::Clock));
+    let mut found: Vec<Suggestion> = Vec::new();
+    for (name, address, icon) in current.chain(recent) {
+        let address = address.without_fragment().to_string();
+        if address != home && found.iter().all(|s| s.address != address) {
+            let shown = address.clone();
+            found.push(Suggestion::new(
+                name,
+                address,
+                &shown,
+                LONGEST_ADDRESS,
+                icon,
+            ));
+        }
+    }
+    found
 }
 
 /// Does what's pressed, typed or dragged asks for.
 fn act(
     mut events: MessageReader<Event>,
     mut travels: MessageReader<Travel>,
-    screen: Single<(Entity, &UiRoot, &Drawn, &mut SettingsScreen)>,
-    bar: Single<(&UiRoot, &Drawn, &TopBar)>,
+    screen: Single<(Entity, &UiRoot, &Drawn, &mut SettingsScreen, &Suggestions)>,
+    bar: Single<(&Drawn, &Suggestions), With<TopBar>>,
     keys: Res<ButtonInput<KeyCode>>,
-    status: Res<Status>,
     mut open: ResMut<SettingsOpen>,
     mut focus: ResMut<InputFocus>,
     mut player: Single<&mut Player>,
@@ -166,7 +182,7 @@ fn act(
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
 ) {
-    let (root, ui, drawn, mut screen) = screen.into_inner();
+    let (root, ui, drawn, mut screen, list) = screen.into_inner();
     let typed_home = find(&ui.tree, "home");
     let mut new_home = None;
     let mut close = travels.read().count() > 0;
@@ -176,7 +192,12 @@ fn act(
             EventKind::Change(Value::Bool(on)) if id == "fly" => player.fly(*on),
             EventKind::Change(Value::Bool(on)) => player.noclip(*on),
             EventKind::Change(_) if id == "home" => screen.bad_home = None,
-            EventKind::Submit(text) => new_home = Some(text.as_str()),
+            EventKind::Submit(text) => {
+                if list.picked().is_some() {
+                    focus.clear();
+                }
+                new_home = Some(list.picked().unwrap_or(text));
+            }
             EventKind::Settle(value) if id == "width" => {
                 panels.menu.width = *value;
                 saving.number("menu_panel_width", *value);
@@ -187,15 +208,12 @@ fn act(
             }
             EventKind::Activate => match id {
                 "done" => close = true,
-                "home_here" => {
-                    if let Some(here) = here(&status) {
-                        saving.text("home", &here);
-                        home.0 = here;
-                        screen.bad_home = None;
-                    }
-                }
                 _ if Action::ALL.iter().any(|a| a.field() == id) => {
                     screen.hearing = Action::ALL.into_iter().find(|a| a.field() == id);
+                }
+                _ if list.pressed(event.element).is_some() => {
+                    new_home = list.pressed(event.element);
+                    focus.clear();
                 }
                 _ => {
                     let to = GROUPS
@@ -207,7 +225,7 @@ fn act(
             _ => {}
         }
     }
-    let editing = open.0 && focus.get().is_some() && focus.get() == drawn.entity(typed_home);
+    let editing = open.0 && list.focused(drawn, &focus);
     if screen.editing && !editing {
         new_home = new_home.or(Some(ui.tree.element(typed_home).value.text()));
     }
@@ -224,9 +242,11 @@ fn act(
             Err(e) => screen.bad_home = Some(e.to_string()),
         }
     }
-    let (bar_ui, bar_drawn, bar) = *bar;
-    let escaped = keys.just_pressed(KeyCode::Escape) && !bar.focused(bar_ui, bar_drawn, &focus);
-    if open.0 && (close || escaped) {
+    let (bar_drawn, bar) = *bar;
+    let escaped = keys.just_pressed(KeyCode::Escape) && !bar.focused(bar_drawn, &focus);
+    if escaped && !list.shown.is_empty() {
+        focus.clear();
+    } else if open.0 && (close || escaped) {
         open.0 = false;
         focus.clear();
     }
@@ -239,9 +259,11 @@ fn show(
         &ComputedNode,
         &mut BackgroundColor,
         &mut SettingsScreen,
+        &mut Suggestions,
     )>,
     open: Res<SettingsOpen>,
     status: Res<Status>,
+    history: Res<History>,
     player: Single<&Player>,
     binds: Res<Keybinds>,
     home: Res<Home>,
@@ -249,7 +271,7 @@ fn show(
     saving: Res<Saving>,
     headset: Option<Res<XrState>>,
 ) {
-    let (mut ui, mut node, computed, mut dim, mut screen) = screen.into_inner();
+    let (mut ui, mut node, computed, mut dim, mut screen, mut list) = screen.into_inner();
     let tree = &mut ui.tree;
     let mut set = |id: &str, to: &dyn Fn(&mut ui::Element)| {
         let id = find(tree, id);
@@ -333,12 +355,16 @@ fn show(
             e.value = Value::Text(home.0.clone());
         }
     });
-    let here = here(&status);
-    let is_home = here.as_ref().is_none_or(|here| *here == home.0);
-    set("home_here", &|e| e.disabled = is_home);
-    set("home_here_text", &|e| {
-        e.color = is_home.then_some(Token::Muted);
-    });
+    let typed = tree.element(find(tree, "home")).value.text();
+    let offered = match screen.editing && typed == home.0 {
+        true => homes(&status, &history, &home.0),
+        false => Vec::new(),
+    };
+    list.show(tree, offered);
+    let mut set = |id: &str, to: &dyn Fn(&mut ui::Element)| {
+        let id = find(tree, id);
+        change(tree, id, to);
+    };
     let (note, color) = match GROUPS[screen.group].0 {
         "general" => (
             screen.bad_home.as_deref().unwrap_or_default(),
@@ -511,10 +537,30 @@ mod tests {
     }
 
     #[test]
-    fn the_current_place_can_be_made_home() {
+    fn the_home_address_offers_the_current_place_until_its_home() {
         let mut app = opened("meadow");
-        send(&mut app, "home_here", EventKind::Activate);
+        let offered = |app: &mut App| {
+            let mut lists =
+                (app.world_mut()).query_filtered::<&Suggestions, With<SettingsScreen>>();
+            let list = lists.single(app.world()).unwrap();
+            list.shown
+                .iter()
+                .map(|s| s.address.clone())
+                .collect::<Vec<_>>()
+        };
+        assert!(offered(&mut app).is_empty());
+        focus(&mut app, "home");
+        app.update();
+        assert_eq!(offered(&mut app), [example("meadow")]);
+        let mut lists =
+            (app.world_mut()).query_filtered::<&mut Suggestions, With<SettingsScreen>>();
+        lists.single_mut(app.world_mut()).unwrap().picked = Some(0);
+        let typed = app.world().resource::<Home>().0.clone();
+        send(&mut app, "home", EventKind::Submit(typed));
         assert_eq!(app.world().resource::<Home>().0, example("meadow"));
+        focus(&mut app, "home");
+        app.update();
+        assert!(offered(&mut app).is_empty());
     }
 
     #[test]
