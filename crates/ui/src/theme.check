@@ -1,0 +1,18 @@
+namespace theme
+
+// Colors are red, green and blue from 0 to 255. Sizes are in pixels.
+class Theme(
+  background: Int[]
+  surface: Int[]
+  raised: Int[]
+  line: Int[]
+  foreground: Int[]
+  muted: Int[]
+  accent: Int[]
+  danger: Int[]
+  spaces: Float[]
+  text_sizes: Float[]
+  button_text: Int[]? = None
+  control_radius: Float
+  list_radius: Float
+)

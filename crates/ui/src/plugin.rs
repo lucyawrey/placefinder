@@ -433,10 +433,7 @@ fn draw_element(
         font_size: FontSize::Px(theme.text_size(tree.font_size(id))),
         ..default()
     };
-    let words = (
-        font,
-        TextColor(look.shade(theme.color(text_color(tree, theme, id)))),
-    );
+    let words = (font, TextColor(look.shade(text_color(tree, theme, id))));
     let inline = tree
         .parent(id)
         .is_some_and(|p| tree.element(p).kind == Kind::Text);
@@ -629,7 +626,7 @@ fn draw_parts(
                     flex_direction: FlexDirection::Column,
                     min_width: percent(100),
                     padding: UiRect::vertical(px(theme.space(Space::Xs))),
-                    border_radius: BorderRadius::all(px(theme.space(theme.list_radius))),
+                    border_radius: BorderRadius::all(px(theme.list_radius)),
                     ..default()
                 },
                 BackgroundColor(theme.color(element::Color::Surface)),
@@ -731,7 +728,9 @@ fn node(element: &Element, theme: &Theme) -> Node {
         _ => (Direction::Vertical, None, Align::Stretch),
     };
     let default_radius = match element.kind {
-        Kind::Button | Kind::TextInput | Kind::Select | Kind::Slider => Some(theme.control_radius),
+        Kind::Button | Kind::TextInput | Kind::Select | Kind::Slider => {
+            Some(Space::Px(theme.control_radius))
+        }
         _ => None,
     };
     let gap = space(element.gap.or(default_gap));
@@ -847,12 +846,13 @@ fn background(element: &Element, theme: &Theme) -> Color {
         .map_or(Color::NONE, |c| theme.color(c))
 }
 
-/// Links are accent-colored unless they set a color.
-fn text_color(tree: &Tree, theme: &Theme, id: Id) -> element::Color {
-    match (tree.element(id).kind, tree.element(id).color) {
-        (Kind::Link, None) => element::Color::Accent,
-        (Kind::Button, None) => theme.button_text.unwrap_or(tree.color(id)),
-        _ => tree.color(id),
+/// Links are accent-colored, and buttons take the theme's button text, unless they set a color.
+fn text_color(tree: &Tree, theme: &Theme, id: Id) -> Color {
+    let element = tree.element(id);
+    match (element.kind, element.color, theme.button_text) {
+        (Kind::Link, None, _) => theme.color(element::Color::Accent),
+        (Kind::Button, None, Some([r, g, b])) => Color::srgb_u8(r, g, b),
+        _ => theme.color(tree.color(id)),
     }
 }
 

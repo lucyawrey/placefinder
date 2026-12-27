@@ -1,0 +1,14 @@
+// Green islands, the look of the browser's own UI.
+background = [21, 23, 20]
+surface = [29, 32, 27]
+raised = [44, 49, 41]
+line = [68, 75, 63]
+foreground = [226, 230, 221]
+muted = [168, 175, 159]
+accent = [124, 196, 143]
+danger = [255, 107, 94]
+spaces = [2.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0]
+text_sizes = [13.0, 16.0, 22.0, 32.0]
+button_text = [16, 32, 15]
+control_radius = 999.0
+list_radius = 20.0

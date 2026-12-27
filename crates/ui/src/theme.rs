@@ -1,8 +1,17 @@
+use std::collections::HashMap;
+
+use bevy::color::Color as Shown;
+use check_core::modules::MemFiles;
+use serde::Deserialize;
+
 use crate::element::{Color, Space, TextSize};
+use crate::read::ReadError;
+
+const CLASS: &str = include_str!("theme.check");
 
 /// What a UI's named colors and sizes mean, and how its controls look where an element doesn't say.
 /// The default is the look Places get.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Theme {
     pub background: [u8; 3],
     pub surface: [u8; 3],
@@ -17,11 +26,11 @@ pub struct Theme {
     /// `S` to `Xl`, in pixels.
     pub text_sizes: [f32; 4],
     /// A button's text on its accent fill. `None` inherits it, as other text does.
-    pub button_text: Option<Color>,
-    /// The corners of buttons, text inputs, selects and sliders.
-    pub control_radius: Space,
-    /// The corners of a select's open list.
-    pub list_radius: Space,
+    pub button_text: Option<[u8; 3]>,
+    /// The corners of buttons, text inputs, selects and sliders, in pixels.
+    pub control_radius: f32,
+    /// The corners of a select's open list, in pixels.
+    pub list_radius: f32,
 }
 
 impl Default for Theme {
@@ -38,14 +47,23 @@ impl Default for Theme {
             spaces: [2.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0],
             text_sizes: [13.0, 16.0, 22.0, 32.0],
             button_text: None,
-            control_radius: Space::Px(0.0),
-            list_radius: Space::Xs,
+            control_radius: 0.0,
+            list_radius: 4.0,
         }
     }
 }
 
 impl Theme {
-    pub fn color(&self, color: Color) -> bevy::color::Color {
+    /// Reads a `.con` file, checked against `theme.check`.
+    pub fn read(path: &str, text: &str) -> Result<Theme, ReadError> {
+        let files = MemFiles(HashMap::from([("theme/theme.check".into(), CLASS.into())]));
+        let (theme, _) =
+            check_serde::from_str_with_class(&files, "theme/", "theme", path, text, "theme.Theme")
+                .map_err(|e| ReadError::Invalid(e.to_string()))?;
+        Ok(theme)
+    }
+
+    pub fn color(&self, color: Color) -> Shown {
         let [r, g, b] = match color {
             Color::Background => self.background,
             Color::Surface => self.surface,
@@ -55,10 +73,10 @@ impl Theme {
             Color::Muted => self.muted,
             Color::Accent => self.accent,
             Color::Danger => self.danger,
-            Color::Clear => return bevy::color::Color::NONE,
+            Color::Clear => return Shown::NONE,
             Color::Rgb(r, g, b) => [r, g, b],
         };
-        bevy::color::Color::srgb_u8(r, g, b)
+        Shown::srgb_u8(r, g, b)
     }
 
     /// In pixels.

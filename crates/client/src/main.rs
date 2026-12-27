@@ -19,6 +19,7 @@ mod ready;
 mod settings;
 mod sky;
 mod source;
+mod theme;
 mod views;
 mod vr;
 
