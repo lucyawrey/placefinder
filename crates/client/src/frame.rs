@@ -4,7 +4,8 @@ use bevy::input::mouse::MouseButtonInput;
 use bevy::math::CompassOctant;
 use bevy::prelude::*;
 use bevy::window::{
-    CursorGrabMode, CursorIcon, CursorOptions, PrimaryWindow, SystemCursorIcon, WindowEvent,
+    CursorGrabMode, CursorIcon, CursorOptions, PresentMode, PrimaryWindow, SystemCursorIcon,
+    WindowEvent, WindowResized,
 };
 use bevy::winit::WINIT_WINDOWS;
 
@@ -18,7 +19,7 @@ impl Plugin for FramePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Maximize>()
             .insert_resource(Lights(cfg!(target_os = "macos")))
-            .add_systems(Update, (resize, drag, maximize).chain());
+            .add_systems(Update, (resize, drag, maximize, keep_up).chain());
         #[cfg(target_os = "macos")]
         app.add_systems(Update, lights::place);
     }
@@ -50,6 +51,8 @@ const DRAG: f32 = 4.0;
 const DOUBLE: f32 = 0.4;
 /// How far from the window's edge a press resizes it, in logical pixels.
 const EDGE: f32 = 6.0;
+/// How long after the window last changed size it counts as done being resized, in seconds.
+const SETTLED: f32 = 0.3;
 
 /// Lets go of the mouse button when the system takes over a drag, since the system keeps the real
 /// release to itself and the next press would look like the same one.
@@ -159,6 +162,24 @@ fn resize(
     if let Some(edge) = edge.filter(|_| mouse.just_pressed(MouseButton::Left)) {
         window.start_drag_resize(edge);
         let_go.left(entity);
+    }
+}
+
+/// Shows only the newest frame while the window is being resized. With vsync, frames drawn at sizes
+/// it has already left queue up, and can stall it for a fifth of a second.
+fn keep_up(
+    mut resized: MessageReader<WindowResized>,
+    time: Res<Time<Real>>,
+    mut window: Single<&mut Window, With<PrimaryWindow>>,
+    mut resizing: Local<Option<(PresentMode, f32)>>,
+) {
+    let now = time.elapsed_secs();
+    if resized.read().count() > 0 {
+        let (_, last) = resizing.get_or_insert((window.present_mode, now));
+        *last = now;
+        window.present_mode = PresentMode::Mailbox;
+    } else if let Some((usual, _)) = resizing.take_if(|(_, last)| now - *last > SETTLED) {
+        window.present_mode = usual;
     }
 }
 
