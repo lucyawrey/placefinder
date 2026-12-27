@@ -299,10 +299,11 @@ fn portal_sign(text: &str, sides: Sides) -> WorldText {
 
 /// The names of Places seen this session, so signs show them as soon as they spawn.
 #[derive(Resource, Default)]
-struct PlaceNames(Vec<(Address, String)>);
+pub struct PlaceNames(Vec<(Address, String)>);
 
 impl PlaceNames {
-    fn get(&self, address: &Address) -> Option<&str> {
+    /// `address` has no fragment.
+    pub fn get(&self, address: &Address) -> Option<&str> {
         self.0
             .iter()
             .find(|(a, _)| a == address)

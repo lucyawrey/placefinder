@@ -509,13 +509,18 @@ fn draw_element(
     };
     let words_inside = matches!(kind, Kind::Text | Kind::Button | Kind::Link)
         || (kind == Kind::Item && drawing.shape != Shape::Choice);
+    // A quiet element's fill is what shows it's hovered.
+    let fill_look = Look {
+        hovered: look.hovered && !element.quiet,
+        ..look
+    };
     let mut entity = commands.entity(drawing.entity);
     if inline {
         entity.insert(TextSpan::new(element.words()));
     } else {
         entity.insert((
             node,
-            BackgroundColor(look.shade(fill)),
+            BackgroundColor(fill_look.shade(fill)),
             BorderColor::all(element.border_color.map_or(Color::NONE, |c| theme.color(c))),
         ));
         if words_inside {

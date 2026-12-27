@@ -10,8 +10,9 @@ use ui::{
 
 use crate::frame::{Lights, Maximize};
 use crate::history::History;
-use crate::places::{Place, Status, Stop, Travel};
+use crate::places::{Status, Stop, Travel};
 use crate::player::{Mode, Player};
+use crate::portals::PlaceNames;
 use crate::settings::Home;
 use crate::theme::{ThemeFonts, green_islands};
 
@@ -48,6 +49,8 @@ pub struct TopBar {
 struct Suggestion {
     name: String,
     address: String,
+    /// The address as it's shown.
+    short: String,
     icon: IconName,
 }
 
@@ -62,6 +65,8 @@ struct Row {
 const MOST_SUGGESTED: usize = 5;
 /// A longer name of a Place is cut short, in characters.
 const LONGEST_NAME: usize = 28;
+/// How many of the address's characters fit in a suggestion without a name.
+const LONGEST_ADDRESS: usize = 60;
 
 fn find(tree: &Tree, id: &str) -> Id {
     tree.find(id)
@@ -283,22 +288,27 @@ impl TopBar {
 }
 
 /// The current Place's Portals, then recent Places, whose name or address has what's typed in it.
-fn suggest(
-    typed: &str,
-    status: &Status,
-    history: &History,
-    places: &Query<&Place>,
-) -> Vec<Suggestion> {
+fn suggest(typed: &str, status: &Status, history: &History, names: &PlaceNames) -> Vec<Suggestion> {
     let mut found: Vec<Suggestion> = Vec::new();
+    let here = (status.current.as_ref()).map(|c| c.address.without_fragment().to_string());
     let mut add = |name: &str, address: &Address, icon| {
+        let shown = address.without_fragment().to_string();
         let address = address.to_string();
+        // Under the current Place, only what comes after its address.
+        let shown = (here.as_deref())
+            .and_then(|here| shown.strip_prefix(here))
+            .filter(|rest| rest.starts_with('/'))
+            .unwrap_or(&shown);
         let typed = typed.to_lowercase();
-        let matches = [name, &address]
+        // Every address here may share its start, so only a typed address is looked for in it.
+        let looked_in = if picks_first(&typed) { shown } else { &address };
+        let matches = [name, looked_in]
             .iter()
             .any(|text| text.to_lowercase().contains(&typed));
         if matches && found.len() < MOST_SUGGESTED && found.iter().all(|s| s.address != address) {
             found.push(Suggestion {
-                name: short(name),
+                short: short(shown, room_for_address(name)),
+                name: short(name, LONGEST_NAME),
                 address,
                 icon,
             });
@@ -309,12 +319,8 @@ fn suggest(
             let Ok(address) = current.address.resolve(&portal.target) else {
                 continue;
             };
-            let key = address.without_fragment();
-            let loaded = places.iter().find(|p| p.address == key);
-            let name = portal
-                .label
-                .as_deref()
-                .or(loaded.map(|p| p.manifest.name.as_str()));
+            let known = names.get(&address.without_fragment());
+            let name = portal.label.as_deref().or(known);
             add(name.unwrap_or(&portal.target), &address, IconName::Portal);
         }
     }
@@ -324,10 +330,15 @@ fn suggest(
     found
 }
 
-fn short(name: &str) -> String {
-    match name.char_indices().nth(LONGEST_NAME) {
-        Some((end, _)) => format!("{}…", &name[..end]),
-        None => name.into(),
+/// How many of an address's characters fit beside a name, whose bold letters are wider.
+fn room_for_address(name: &str) -> usize {
+    LONGEST_ADDRESS - name.chars().count().min(LONGEST_NAME) * 6 / 5
+}
+
+fn short(text: &str, longest: usize) -> String {
+    match text.char_indices().nth(longest) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.into(),
     }
 }
 
@@ -335,7 +346,7 @@ fn show(
     bar: Single<(&mut UiRoot, &Drawn, &mut TopBar)>,
     status: Res<Status>,
     history: Res<History>,
-    places: Query<&Place>,
+    names: Res<PlaceNames>,
     player: Option<Single<&Player>>,
     lights: Res<Lights>,
     focus: Res<InputFocus>,
@@ -346,7 +357,7 @@ fn show(
         bar.typed = None;
     }
     let suggested = match &bar.typed {
-        Some(typed) if !typed.is_empty() => suggest(typed, &status, &history, &places),
+        Some(typed) if !typed.is_empty() => suggest(typed, &status, &history, &names),
         _ => Vec::new(),
     };
     if status.error.is_none() {
@@ -365,13 +376,18 @@ fn show(
         change(tree, id, to);
     };
     set("window_buttons_space", &|e| e.hidden = !lights.0);
-    set("back", &|e| e.disabled = history.back().is_none());
-    set("forward", &|e| e.disabled = history.forward().is_none());
+    for (button, icon, entry) in [
+        ("back", "back_icon", history.back()),
+        ("forward", "forward_icon", history.forward()),
+    ] {
+        set(button, &|e| e.disabled = entry.is_none());
+        set(icon, &|e| e.disabled = entry.is_none());
+    }
 
     let current = status.current.as_ref();
     let named = current.filter(|_| !focused && !failed && !loading);
     set("name", &|e| {
-        e.text = named.map_or(String::new(), |c| short(&c.manifest.name));
+        e.text = named.map_or(String::new(), |c| short(&c.manifest.name, LONGEST_NAME));
         e.hidden = e.text.is_empty();
     });
     let address = (status.loading.clone())
@@ -396,7 +412,7 @@ fn show(
         }
     });
     set("why", &|e| e.hidden = !failed);
-    set("before_name", &|e| e.hidden = failed);
+    set("before_name", &|e| e.hidden = named.is_none());
     set("reload", &|e| {
         let text = match loading {
             true => Text::stop_loading,
@@ -446,9 +462,15 @@ fn show(
             e.background = (first && at == 0).then_some(Token::Raised);
         });
         if let Some(suggestion) = suggestion {
-            change(tree, row.icon, |e| e.icon = Some(suggestion.icon));
+            change(tree, row.icon, |e| {
+                e.icon = Some(suggestion.icon);
+                e.color = Some(match first && at == 0 {
+                    true => Token::Accent,
+                    false => Token::Muted,
+                });
+            });
             change(tree, row.name, |e| e.text = suggestion.name.clone());
-            change(tree, row.address, |e| e.text = suggestion.address.clone());
+            change(tree, row.address, |e| e.text = suggestion.short.clone());
         }
     }
     if bar.suggested != suggested {
