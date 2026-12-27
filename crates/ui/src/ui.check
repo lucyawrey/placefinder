@@ -1,11 +1,13 @@
 namespace ui
 
 enum Space {
+  Xxs
   Xs
   S
   M
   L
   Xl
+  Xxl
   Px(Float)
 }
 
@@ -29,9 +31,12 @@ enum Heading {
 enum Color {
   Background
   Surface
+  Raised
+  Line
   Foreground
   Muted
   Accent
+  Danger
   Clear
   Rgb(Int, Int, Int)
 }

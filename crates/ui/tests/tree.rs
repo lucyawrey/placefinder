@@ -78,15 +78,6 @@ fn a_heading_sets_the_font_size_unless_font_size_is_given() {
 }
 
 #[test]
-fn tokens_resolve_to_values_and_numbers_pass_through() {
-    assert!(Space::S.px() < Space::M.px() && Space::M.px() < Space::L.px());
-    assert_eq!(Space::Px(12.0).px(), 12.0);
-    assert_eq!(TextSize::Px(9.0).px(), 9.0);
-    assert_eq!(Color::Rgb(255, 0, 51).rgba(), [1.0, 0.0, 0.2, 1.0]);
-    assert_eq!(Color::Clear.rgba()[3], 0.0);
-}
-
-#[test]
 fn a_bound_field_follows_its_signal_and_nothing_else_changes() {
     let mut tree = Tree::new(Element::new(Kind::Box));
     let root = tree.root();

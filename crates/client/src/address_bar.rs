@@ -57,6 +57,7 @@ fn spawn(mut commands: Commands) {
         },
         UiRoot {
             tree,
+            theme: ui::Theme::default(),
             assets: String::new(),
             // Before the page's group, which is 0, so Tab cycles through the bar and then the page.
             tab_group: -1,

@@ -5,7 +5,9 @@ use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::EditableText;
 use bevy::ui_widgets::{Activate, Button, ValueChange};
-use ui::{Drawn, Element, Event, EventKind, FollowLink, Kind, Tree, UiPlugin, UiRoot, Value};
+use ui::{
+    Drawn, Element, Event, EventKind, FollowLink, Kind, Theme, Tree, UiPlugin, UiRoot, Value,
+};
 
 fn texts(app: &mut App, root: Entity) -> Vec<String> {
     let world = app.world_mut();
@@ -43,6 +45,7 @@ fn the_bevy_nodes_follow_the_tree() {
             Node::default(),
             UiRoot {
                 tree,
+                theme: Theme::default(),
                 assets: String::new(),
                 tab_group: 0,
             },
@@ -93,6 +96,7 @@ fn activating_a_link_follows_it_and_activating_a_box_reports_it() {
             Node::default(),
             UiRoot {
                 tree,
+                theme: Theme::default(),
                 assets: String::new(),
                 tab_group: 0,
             },
@@ -163,6 +167,7 @@ fn spawn_root(app: &mut App, tree: Tree, tab_group: i32) -> Entity {
             Node::default(),
             UiRoot {
                 tree,
+                theme: Theme::default(),
                 assets: String::new(),
                 tab_group,
             },

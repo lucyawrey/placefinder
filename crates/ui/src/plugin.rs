@@ -22,6 +22,7 @@ use bevy::ui_widgets::{
 use crate::element::{
     self, Align, Direction, Element, Justify, Kind, Length, Position, Scroll, Space, Value,
 };
+use crate::theme::Theme;
 use crate::tree::{Id, Tree};
 
 /// Draws each `UiRoot`'s tree with Bevy UI, redrawing only what changed.
@@ -63,6 +64,7 @@ impl Plugin for UiPlugin {
 #[derive(Component)]
 pub struct UiRoot {
     pub tree: Tree,
+    pub theme: Theme,
     /// What images' `src` is joined to for loading: an asset path ending in `/`.
     pub assets: String,
     /// Where its elements come in Tab order: groups with lower numbers come first.
@@ -155,7 +157,7 @@ impl Shape {
         }
     }
 
-    fn parts(self, entity: Entity, commands: &mut Commands) -> Vec<Entity> {
+    fn parts(self, entity: Entity, theme: &Theme, commands: &mut Commands) -> Vec<Entity> {
         let mut part = |bundle: Node| commands.spawn((bundle, ChildOf(entity))).id();
         match self {
             Shape::Plain => vec![],
@@ -188,7 +190,7 @@ impl Shape {
                                     border_radius: BorderRadius::all(px(BAR / 2.0)),
                                     ..default()
                                 },
-                                BackgroundColor(color(element::Color::Muted)),
+                                BackgroundColor(theme.color(element::Color::Muted)),
                             )],
                         ))
                         .id();
@@ -208,7 +210,7 @@ impl Shape {
                 let below = |side| PopoverPlacement {
                     side,
                     align: PopoverAlign::Start,
-                    gap: Space::Xs.px(),
+                    gap: theme.space(Space::Xxs),
                 };
                 commands.entity(popup).insert((
                     MenuPopup::default(),
@@ -217,7 +219,7 @@ impl Shape {
                     OverrideClip,
                     Popover {
                         positions: vec![below(PopoverSide::Bottom), below(PopoverSide::Top)],
-                        window_margin: Space::M.px(),
+                        window_margin: theme.space(Space::S),
                     },
                 ));
                 vec![label, popup]
@@ -246,7 +248,7 @@ fn start(new: Query<(Entity, &UiRoot), Added<UiRoot>>, mut commands: Commands) {
         commands.entity(root).insert((
             Drawn::default(),
             TabGroup::new(ui.tab_group),
-            BackgroundColor(color(element::Color::Background)),
+            BackgroundColor(ui.theme.color(element::Color::Background)),
         ));
     }
 }
@@ -305,13 +307,13 @@ fn draw(
                 Drawing {
                     entity,
                     shape,
-                    parts: shape.parts(entity, &mut commands),
+                    parts: shape.parts(entity, &ui.theme, &mut commands),
                 }
             });
             if drawing.shape != shape {
                 stale.append(&mut drawing.parts);
                 drawing.shape = shape;
-                drawing.parts = shape.parts(drawing.entity, &mut commands);
+                drawing.parts = shape.parts(drawing.entity, &ui.theme, &mut commands);
                 changes.reordered.insert(id);
             }
             let image = &ui.tree.element(id).src;
@@ -325,7 +327,15 @@ fn draw(
                     focused: focus.get() == Some(drawing.entity),
                 },
             );
-            draw_element(&mut commands, drawing, &ui.tree, id, image, current);
+            draw_element(
+                &mut commands,
+                drawing,
+                &ui.tree,
+                &ui.theme,
+                id,
+                image,
+                current,
+            );
         }
         for parent in changes.reordered {
             let children: Vec<Entity> = ui
@@ -407,6 +417,7 @@ fn draw_element(
     commands: &mut Commands,
     drawing: &Drawing,
     tree: &Tree,
+    theme: &Theme,
     id: Id,
     image: Option<Handle<Image>>,
     current: Current,
@@ -419,31 +430,34 @@ fn draw_element(
         disabled: element.disabled,
     };
     let font = TextFont {
-        font_size: FontSize::Px(tree.font_size(id).px()),
+        font_size: FontSize::Px(theme.text_size(tree.font_size(id))),
         ..default()
     };
-    let words = (font, TextColor(look.shade(color(text_color(tree, id)))));
+    let words = (
+        font,
+        TextColor(look.shade(theme.color(text_color(tree, theme, id)))),
+    );
     let inline = tree
         .parent(id)
         .is_some_and(|p| tree.element(p).kind == Kind::Text);
     let node = match drawing.shape {
         Shape::Scroll(scroll) => {
-            let (outer, area, inner) = scroll_nodes(node(element), scroll);
+            let (outer, area, inner) = scroll_nodes(node(element, theme), scroll);
             commands.entity(drawing.parts[0]).insert(area);
             commands.entity(drawing.parts[1]).insert(inner);
             outer
         }
-        _ => node(element),
+        _ => node(element, theme),
     };
-    draw_parts(commands, drawing, tree, id, look, &words);
+    draw_parts(commands, drawing, tree, theme, id, look, &words);
     let mut entity = commands.entity(drawing.entity);
     if inline {
         entity.insert(TextSpan::new(element.words()));
     } else {
         entity.insert((
             node,
-            BackgroundColor(look.shade(background(element))),
-            BorderColor::all(element.border_color.map_or(Color::NONE, color)),
+            BackgroundColor(look.shade(background(element, theme))),
+            BorderColor::all(element.border_color.map_or(Color::NONE, |c| theme.color(c))),
         ));
         if matches!(kind, Kind::Text | Kind::Button | Kind::Link | Kind::Item) {
             entity.insert(Text::new(element.text.clone()));
@@ -462,8 +476,8 @@ fn draw_element(
             entity.insert((
                 Editable,
                 TextCursorStyle {
-                    color: color(element::Color::Foreground),
-                    selection_color: color(element::Color::Accent),
+                    color: theme.color(element::Color::Foreground),
+                    selection_color: theme.color(element::Color::Accent),
                     ..default()
                 },
             ));
@@ -555,6 +569,7 @@ fn draw_parts(
     commands: &mut Commands,
     drawing: &Drawing,
     tree: &Tree,
+    theme: &Theme,
     id: Id,
     look: Look,
     words: &(TextFont, TextColor),
@@ -562,7 +577,7 @@ fn draw_parts(
     let element = tree.element(id);
     match drawing.shape {
         Shape::Toggle => {
-            let size = px(tree.font_size(id).px());
+            let size = px(theme.text_size(tree.font_size(id)));
             let fill = if element.checked {
                 element::Color::Accent
             } else {
@@ -572,12 +587,12 @@ fn draw_parts(
                 Node {
                     width: size,
                     height: size,
-                    border: UiRect::all(px(Space::Xs.px())),
-                    border_radius: BorderRadius::all(px(Space::S.px())),
+                    border: UiRect::all(px(theme.space(Space::Xxs))),
+                    border_radius: BorderRadius::all(px(theme.space(Space::Xs))),
                     ..default()
                 },
-                BackgroundColor(look.shade(color(fill))),
-                BorderColor::all(look.shade(color(tree.color(id)))),
+                BackgroundColor(look.shade(theme.color(fill))),
+                BorderColor::all(look.shade(theme.color(tree.color(id)))),
             ));
             commands
                 .entity(drawing.parts[1])
@@ -598,10 +613,10 @@ fn draw_parts(
                     height: percent(100),
                     left: percent(at * 100.0),
                     margin: UiRect::left(px(-THUMB * at)),
-                    border_radius: BorderRadius::all(px(Space::S.px())),
+                    border_radius: BorderRadius::all(px(theme.space(Space::Xs))),
                     ..default()
                 },
-                BackgroundColor(look.shade(color(element::Color::Accent))),
+                BackgroundColor(look.shade(theme.color(element::Color::Accent))),
             ));
         }
         Shape::Select => {
@@ -613,11 +628,11 @@ fn draw_parts(
                     position_type: PositionType::Absolute,
                     flex_direction: FlexDirection::Column,
                     min_width: percent(100),
-                    padding: UiRect::vertical(px(Space::S.px())),
-                    border_radius: BorderRadius::all(px(Space::S.px())),
+                    padding: UiRect::vertical(px(theme.space(Space::Xs))),
+                    border_radius: BorderRadius::all(px(theme.space(theme.list_radius))),
                     ..default()
                 },
-                BackgroundColor(color(element::Color::Surface)),
+                BackgroundColor(theme.color(element::Color::Surface)),
             ));
         }
         Shape::Plain | Shape::Scroll(_) => {}
@@ -700,11 +715,11 @@ pub(crate) fn label(tree: &Tree, id: Id) -> String {
     }
 }
 
-fn node(element: &Element) -> Node {
-    let space = |s: Option<Space>| px(s.map_or(0.0, Space::px));
+fn node(element: &Element, theme: &Theme) -> Node {
+    let space = |s: Option<Space>| px(s.map_or(0.0, |s| theme.space(s)));
     let default_padding = match element.kind {
-        Kind::Button | Kind::TextInput | Kind::Select => Some(Space::M),
-        Kind::Item => Some(Space::S),
+        Kind::Button | Kind::TextInput | Kind::Select => Some(Space::S),
+        Kind::Item => Some(Space::Xs),
         _ => None,
     };
     let (default_width, default_height) = match element.kind {
@@ -712,8 +727,12 @@ fn node(element: &Element) -> Node {
         _ => (None, None),
     };
     let (default_direction, default_gap, default_align) = match element.kind {
-        Kind::Toggle => (Direction::Horizontal, Some(Space::M), Align::Center),
+        Kind::Toggle => (Direction::Horizontal, Some(Space::S), Align::Center),
         _ => (Direction::Vertical, None, Align::Stretch),
+    };
+    let default_radius = match element.kind {
+        Kind::Button | Kind::TextInput | Kind::Select | Kind::Slider => Some(theme.control_radius),
+        _ => None,
     };
     let gap = space(element.gap.or(default_gap));
     Node {
@@ -748,7 +767,7 @@ fn node(element: &Element) -> Node {
             Some(Justify::Between) => JustifyContent::SpaceBetween,
         },
         border: UiRect::all(space(element.border)),
-        border_radius: BorderRadius::all(space(element.radius)),
+        border_radius: BorderRadius::all(space(element.radius.or(default_radius))),
         ..default()
     }
 }
@@ -816,26 +835,25 @@ fn length(length: Option<Length>) -> Val {
     }
 }
 
-fn background(element: &Element) -> Color {
+fn background(element: &Element, theme: &Theme) -> Color {
     let default = match element.kind {
         Kind::Button => Some(element::Color::Accent),
         Kind::TextInput | Kind::Select | Kind::Item | Kind::Slider => Some(element::Color::Surface),
         _ => None,
     };
-    element.background.or(default).map_or(Color::NONE, color)
+    element
+        .background
+        .or(default)
+        .map_or(Color::NONE, |c| theme.color(c))
 }
 
 /// Links are accent-colored unless they set a color.
-fn text_color(tree: &Tree, id: Id) -> element::Color {
+fn text_color(tree: &Tree, theme: &Theme, id: Id) -> element::Color {
     match (tree.element(id).kind, tree.element(id).color) {
         (Kind::Link, None) => element::Color::Accent,
+        (Kind::Button, None) => theme.button_text.unwrap_or(tree.color(id)),
         _ => tree.color(id),
     }
-}
-
-fn color(token: element::Color) -> Color {
-    let [r, g, b, a] = token.rgba();
-    Color::srgba(r, g, b, a)
 }
 
 /// Writes what's typed into the focused text input's `value`. Only a focused input is read, as
@@ -888,7 +906,8 @@ fn show_focus(
     focus: Res<InputFocus>,
     visible: Res<InputFocusVisible>,
     marked: Query<Entity, Or<(With<Outline>, With<TextBackgroundColor>)>>,
-    nodes: Query<Has<Node>>,
+    drawn: Query<(&Draws, Has<Node>)>,
+    roots: Query<&UiRoot>,
     mut commands: Commands,
 ) {
     if !focus.is_changed() && !visible.is_changed() {
@@ -902,21 +921,23 @@ fn show_focus(
     let Some(entity) = focus.get().filter(|_| visible.0) else {
         return;
     };
-    let accent = color(element::Color::Accent);
-    match nodes.get(entity) {
-        Ok(true) => {
-            commands.entity(entity).insert(Outline {
-                width: px(2),
-                offset: px(2),
-                color: accent,
-            });
-        }
-        Ok(false) => {
-            commands
-                .entity(entity)
-                .insert(TextBackgroundColor(accent.with_alpha(0.3)));
-        }
-        Err(_) => {}
+    let Ok((draws, boxed)) = drawn.get(entity) else {
+        return;
+    };
+    let Ok(ui) = roots.get(draws.root) else {
+        return;
+    };
+    let accent = ui.theme.color(element::Color::Accent);
+    if boxed {
+        commands.entity(entity).insert(Outline {
+            width: px(2),
+            offset: px(2),
+            color: accent,
+        });
+    } else {
+        commands
+            .entity(entity)
+            .insert(TextBackgroundColor(accent.with_alpha(0.3)));
     }
 }
 

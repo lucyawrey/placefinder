@@ -341,6 +341,7 @@ fn fetch_manifest(
                     Name::new(visit.manifest.name.clone()),
                     UiRoot {
                         tree,
+                        theme: ui::Theme::default(),
                         assets: place_files,
                         tab_group: 0,
                     },

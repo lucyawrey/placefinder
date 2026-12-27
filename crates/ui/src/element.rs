@@ -188,15 +188,15 @@ pub enum Position {
     Absolute,
 }
 
-// Token values are placeholders until the maintainer picks them.
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum Space {
+    Xxs,
     Xs,
     S,
     M,
     L,
     Xl,
+    Xxl,
     Px(f32),
 }
 
@@ -210,19 +210,6 @@ pub enum Heading {
     H6,
 }
 
-impl Space {
-    pub fn px(self) -> f32 {
-        match self {
-            Space::Xs => 2.0,
-            Space::S => 4.0,
-            Space::M => 8.0,
-            Space::L => 16.0,
-            Space::Xl => 32.0,
-            Space::Px(px) => px,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum TextSize {
     S,
@@ -232,43 +219,18 @@ pub enum TextSize {
     Px(f32),
 }
 
-impl TextSize {
-    pub fn px(self) -> f32 {
-        match self {
-            TextSize::S => 13.0,
-            TextSize::M => 16.0,
-            TextSize::L => 22.0,
-            TextSize::Xl => 32.0,
-            TextSize::Px(px) => px,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum Color {
     Background,
     Surface,
+    Raised,
+    Line,
     Foreground,
     Muted,
     Accent,
+    Danger,
     Clear,
     Rgb(u8, u8, u8),
-}
-
-impl Color {
-    /// sRGB channels from 0 to 1, and alpha.
-    pub fn rgba(self) -> [f32; 4] {
-        let rgb = |r: u8, g: u8, b: u8| [r, g, b, 255].map(|c| c as f32 / 255.0);
-        match self {
-            Color::Background => rgb(24, 24, 28),
-            Color::Surface => rgb(44, 44, 52),
-            Color::Foreground => rgb(230, 230, 236),
-            Color::Muted => rgb(150, 150, 160),
-            Color::Accent => rgb(90, 140, 240),
-            Color::Clear => [0.0; 4],
-            Color::Rgb(r, g, b) => rgb(r, g, b),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
