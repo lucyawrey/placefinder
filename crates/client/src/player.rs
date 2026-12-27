@@ -13,6 +13,7 @@ use place::manifest;
 use crate::history::History;
 use crate::keybinds::{Action, Keybinds};
 use crate::labels::TextQuad;
+use crate::last_place::LastPlace;
 use crate::loading::{Loading, loading};
 use crate::places::{Arrived, Place, Status, Traveling};
 use crate::portals::{self, PortalBack, PortalPanel, Pose};
@@ -60,6 +61,9 @@ pub struct Player {
     mode: Mode,
     /// Whether noclip was turned on while flying.
     flew: bool,
+    /// The usual arrival point, for a player put back where they left from until it's known
+    /// whether there's still room for them there.
+    otherwise: Option<Pose>,
 }
 
 /// How the player moves.
@@ -262,6 +266,7 @@ fn spawn(mut commands: Commands) {
                 reach: 0.0,
                 mode: Mode::default(),
                 flew: false,
+                otherwise: None,
             },
             Transform::default(),
             Visibility::default(),
@@ -286,6 +291,7 @@ fn place_on_arrival(
     solids: Query<&Solids>,
     mut movement: ResMut<Movement>,
     history: Option<Res<History>>,
+    last: Option<ResMut<LastPlace>>,
 ) {
     let Some(arrived) = arrived.read().last() else {
         return;
@@ -307,6 +313,10 @@ fn place_on_arrival(
     let left = history
         .filter(|_| arrived.entry.is_some())
         .and_then(|h| h.get(arrived.entry?)?.left);
+    let started = last
+        .zip(status.current.as_ref())
+        .and_then(|(mut last, current)| last.arrive(&current.address));
+    let left = left.or(started);
     let fragment = status.current.as_ref().and_then(|c| c.address.fragment());
     let arrival =
         |name, crossing| portals::arrival(&arrived.manifest, name, crossing, movement.0.radius);
@@ -315,6 +325,7 @@ fn place_on_arrival(
     pose.velocity.y = pose.velocity.y.min(movement.0.jump_speed());
     // Someone who flew, or fell from flying, could otherwise come out past a ceiling or floor.
     let foot = arrival(fragment, None).feet.y;
+    player.otherwise = left.map(|_| arrival(fragment, None));
     if let Some(left) = left {
         pose = left;
     } else if lands {
@@ -326,7 +337,7 @@ fn place_on_arrival(
     }
     player.arrive(transform, &pose, arrival(None, None).feet);
     if let Ok(Solids(world)) = solids.get(arrived.root) {
-        land(player, world);
+        land(transform, player, world, &movement.0);
         *collision = Collision::Built(world.clone());
     }
 }
@@ -343,8 +354,14 @@ fn rules(own: &manifest::Movement) -> Settings {
     }
 }
 
-/// Puts the feet on the ground beneath them, unless they're flying.
-fn land(player: &mut Player, world: &motor::World) {
+/// Puts the feet on the ground beneath them, unless they're flying. A player put back where they
+/// left from goes to the usual arrival point if there's no room for them there now.
+fn land(transform: &mut Transform, player: &mut Player, world: &motor::World, settings: &Settings) {
+    if let Some(usual) = player.otherwise.take()
+        && !motor::fits(world, settings, player.state.feet)
+    {
+        player.arrive(transform, &usual, player.state.spawn);
+    }
     if player.mode != Mode::Walking {
         return;
     }
@@ -417,18 +434,20 @@ fn build_world(
 /// Place's.
 fn finish_world(
     mut collision: ResMut<Collision>,
-    mut player: Single<&mut Player>,
+    player: Single<(&mut Transform, &mut Player)>,
+    settings: Res<Movement>,
     status: Res<Status>,
     mut building: Query<(Entity, &mut Building)>,
     mut commands: Commands,
 ) {
+    let (mut transform, mut player) = player.into_inner();
     for (root, mut task) in &mut building {
         let Some(world) = block_on(poll_once(&mut task.0)) else {
             continue;
         };
         let world = Arc::new(world);
         if status.current.as_ref().is_some_and(|c| c.root == root) {
-            land(&mut player, &world);
+            land(&mut transform, &mut player, &world, &settings.0);
             *collision = Collision::Built(world.clone());
         }
         commands

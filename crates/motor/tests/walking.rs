@@ -341,6 +341,19 @@ fn spawns_on_top_of_a_solid_mesh_it_starts_inside() {
 }
 
 #[test]
+fn fits_on_the_ground_and_beside_a_box_but_not_in_it() {
+    let world = Shapes::default()
+        .floor(0.0, 10)
+        .block(Vec3::new(2.0, 0.0, -3.0), Vec3::new(8.0, 6.0, 3.0))
+        .world();
+    let fits = |x| motor::fits(&world, &Settings::default(), Vec3::new(x, 0.01, 0.0));
+    assert!(fits(0.0));
+    assert!(fits(1.69));
+    assert!(!fits(1.9), "partly in it");
+    assert!(!fits(5.0), "deep in it");
+}
+
+#[test]
 fn respawns_after_falling_past_the_depth() {
     let world = Shapes::default().floor(0.0, 1).world();
     let spawn = Vec3::new(5.0, 0.0, 5.0);

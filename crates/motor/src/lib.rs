@@ -213,6 +213,19 @@ pub fn lift(world: &World, at: Vec3) -> Vec3 {
     feet
 }
 
+/// Whether a player's body has room with its feet here, neither touching nor inside anything.
+pub fn fits(world: &World, settings: &Settings, feet: Vec3) -> bool {
+    let pose = Body { world, settings }.pose(feet);
+    let body = Capsule::new_y(
+        settings.height / 2.0 - settings.radius,
+        settings.radius - SKIN,
+    );
+    let touches = world.solids().any(|solid| {
+        query::distance(&pose, &body, &Pose::IDENTITY, solid).is_ok_and(|d| d.distance == 0.0)
+    });
+    !touches && lift(world, pose.translation) == pose.translation
+}
+
 /// Advances the player by `dt` seconds.
 pub fn step(world: &World, settings: &Settings, state: State, input: Input, dt: f32) -> State {
     let state = match world.solids().next() {

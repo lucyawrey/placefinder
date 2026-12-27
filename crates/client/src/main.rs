@@ -9,6 +9,7 @@ mod frame;
 mod history;
 mod keybinds;
 mod labels;
+mod last_place;
 mod loading;
 mod log_file;
 mod mcp;
@@ -99,6 +100,7 @@ fn main() {
         places::PlacesPlugin,
         player::PlayerPlugin,
         history::HistoryPlugin,
+        last_place::LastPlacePlugin,
         portals::PortalsPlugin,
         ready::ReadyPlugin,
         loading::LoadingPlugin,
@@ -123,7 +125,15 @@ fn main() {
     app.insert_resource(settings.panels);
     app.insert_resource(settings.keybinds);
     app.insert_resource(settings.saving);
-    let target = address.unwrap_or_else(|| settings.home.clone());
+    let mut last = last_place::LastPlace::read(settings.start_at_last_place);
+    let target = match address {
+        Some(address) => {
+            last.forget_start();
+            address
+        }
+        None => last.address().unwrap_or_else(|| settings.home.clone()),
+    };
+    app.insert_resource(last);
     app.insert_resource(settings::Home(settings.home));
     app.world_mut().write_message(places::Travel::to(target));
     app.run();

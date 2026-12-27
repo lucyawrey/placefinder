@@ -7,6 +7,7 @@ use ui::{Color as Token, Drawn, Event, EventKind, IconName, Length, Tree, UiRoot
 use crate::history::History;
 use crate::keybinds::{Action, Keybind, Keybinds, is_modifier, shortcuts};
 use crate::labels::WorldText;
+use crate::last_place::LastPlace;
 use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
@@ -22,6 +23,7 @@ pub struct SettingsScreenPlugin;
 impl Plugin for SettingsScreenPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SettingsOpen>()
+            .init_resource::<LastPlace>()
             .init_resource::<Saving>()
             .init_resource::<PanelSizes>()
             .init_resource::<Keybinds>()
@@ -179,6 +181,7 @@ fn act(
     mut focus: ResMut<InputFocus>,
     mut player: Single<&mut Player>,
     mut home: ResMut<Home>,
+    mut last: ResMut<LastPlace>,
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
 ) {
@@ -190,7 +193,11 @@ fn act(
         let id = ui.tree.element(event.element).id.as_str();
         match &event.kind {
             EventKind::Change(Value::Bool(on)) if id == "fly" => player.fly(*on),
-            EventKind::Change(Value::Bool(on)) => player.noclip(*on),
+            EventKind::Change(Value::Bool(on)) if id == "noclip" => player.noclip(*on),
+            EventKind::Change(Value::Bool(on)) => {
+                last.turn(*on);
+                saving.flag(id, *on);
+            }
             EventKind::Change(_) if id == "home" => screen.bad_home = None,
             EventKind::Submit(text) => {
                 if list.picked().is_some() {
@@ -267,6 +274,7 @@ fn show(
     player: Single<&Player>,
     binds: Res<Keybinds>,
     home: Res<Home>,
+    last: Res<LastPlace>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
     headset: Option<Res<XrState>>,
@@ -350,6 +358,7 @@ fn show(
         });
     }
 
+    set("start_at_last_place", &|e| e.checked = last.on);
     set("home", &|e| {
         if !screen.editing && screen.bad_home.is_none() {
             e.value = Value::Text(home.0.clone());

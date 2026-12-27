@@ -17,6 +17,7 @@ const CLASS: &str = include_str!("settings.check");
 #[derive(Deserialize, Default)]
 struct File {
     home: Option<String>,
+    start_at_last_place: bool,
     menu_panel_width: Option<f32>,
     menu_panel_distance: Option<f32>,
     ui_place_panel_width: Option<f32>,
@@ -39,6 +40,7 @@ impl Default for Home {
 
 pub struct Settings {
     pub home: String,
+    pub start_at_last_place: bool,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
     pub saving: Saving,
@@ -57,6 +59,10 @@ impl Saving {
     pub fn text(&mut self, field: &str, value: &str) {
         let value = value.replace('\\', "\\\\").replace('"', "\\\"");
         self.save(field, &format!("\"{value}\""));
+    }
+
+    pub fn flag(&mut self, field: &str, value: bool) {
+        self.save(field, &value.to_string());
     }
 
     /// Keeps one decimal.
@@ -232,6 +238,7 @@ fn from_file(file: File, path: &Path) -> Settings {
     };
     Settings {
         home,
+        start_at_last_place: file.start_at_last_place,
         saving: Saving::default(),
         keybinds: keybinds(
             [
