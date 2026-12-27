@@ -3,10 +3,12 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use bevy::log::error;
-use bevy::prelude::{KeyCode, Resource};
+use bevy::prelude::Resource;
 use check_core::modules::MemFiles;
 use place::Address;
 use serde::Deserialize;
+
+use crate::keybinds::{Action, Keybind, Keybinds};
 
 pub const OFFICIAL_HOME: &str = "place://lucyawrey.github.io/placefinder";
 
@@ -19,6 +21,8 @@ struct File {
     menu_panel_distance: Option<f32>,
     ui_place_panel_width: Option<f32>,
     ui_place_panel_distance: Option<f32>,
+    settings_key: Option<String>,
+    home_key: Option<String>,
     fly_key: Option<String>,
     noclip_key: Option<String>,
 }
@@ -36,7 +40,7 @@ impl Default for Home {
 pub struct Settings {
     pub home: String,
     pub panels: PanelSizes,
-    pub fly_keys: FlyKeys,
+    pub keybinds: Keybinds,
     pub saving: Saving,
 }
 
@@ -151,22 +155,6 @@ pub struct PanelSize {
     pub distance: f32,
 }
 
-/// The keys that turn flying and noclip on and off.
-#[derive(Resource, Clone, Copy, Debug, PartialEq)]
-pub struct FlyKeys {
-    pub fly: KeyCode,
-    pub noclip: KeyCode,
-}
-
-impl Default for FlyKeys {
-    fn default() -> Self {
-        FlyKeys {
-            fly: KeyCode::KeyF,
-            noclip: KeyCode::KeyV,
-        }
-    }
-}
-
 /// The settings in `settings.con` in the OS's config folder. Anything unset, or broken, is the
 /// default, and the home is then the official one.
 pub fn read() -> Settings {
@@ -242,7 +230,15 @@ fn from_file(file: File, path: &Path) -> Settings {
     Settings {
         home,
         saving: Saving::default(),
-        fly_keys: fly_keys(file.fly_key, file.noclip_key, path),
+        keybinds: keybinds(
+            [
+                file.settings_key,
+                file.home_key,
+                file.fly_key,
+                file.noclip_key,
+            ],
+            path,
+        ),
         panels: PanelSizes {
             menu: size(
                 "menu_panel",
@@ -260,43 +256,21 @@ fn from_file(file: File, path: &Path) -> Settings {
     }
 }
 
-fn fly_keys(fly: Option<String>, noclip: Option<String>, path: &Path) -> FlyKeys {
-    let default = FlyKeys::default();
-    let key = |name: &str, letter: Option<String>, default| match letter {
-        Some(letter) => free_key(&letter).unwrap_or_else(|| {
+/// The defaults, with what the file sets in place of them.
+fn keybinds(set: [Option<String>; 4], path: &Path) -> Keybinds {
+    let mut binds = Keybinds::default();
+    for (action, text) in Action::ALL.into_iter().zip(set) {
+        let Some(text) = text else { continue };
+        let taken = Keybind::read(&text).is_some_and(|bind| binds.set(action, bind));
+        if !taken {
             error!(
-                "{name} in {} must be a letter other than W, A, S or D, not {letter:?}",
+                "{} in {} can't be used, or another control has it: {text:?}",
+                action.field(),
                 path.display()
             );
-            default
-        }),
-        None => default,
-    };
-    let keys = FlyKeys {
-        fly: key("fly_key", fly, default.fly),
-        noclip: key("noclip_key", noclip, default.noclip),
-    };
-    if keys.fly == keys.noclip {
-        error!("fly_key and noclip_key in {} are the same", path.display());
-        return default;
+        }
     }
-    keys
-}
-
-/// The letter on a key, as `settings.con` has it.
-pub fn letter(key: KeyCode) -> Option<String> {
-    Some(format!("{key:?}").strip_prefix("Key")?.into())
-}
-
-/// The key for a letter that walking doesn't use.
-pub fn free_key(letter: &str) -> Option<KeyCode> {
-    use KeyCode::*;
-    let free = [
-        KeyB, KeyC, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ,
-        KeyR, KeyT, KeyU, KeyV, KeyX, KeyY, KeyZ,
-    ];
-    let name = format!("Key{}", letter.to_ascii_uppercase());
-    free.into_iter().find(|key| format!("{key:?}") == name)
+    binds
 }
 
 #[cfg(test)]
@@ -340,20 +314,21 @@ mod tests {
     }
 
     #[test]
-    fn flying_uses_the_letters_set_or_its_own_when_they_cant_be_used() {
+    fn keys_are_the_ones_set_or_the_usual_ones_when_they_cant_be_used() {
         let keys = |text: &str| {
-            let keys = settings_from("fly-keys", Some(text)).fly_keys;
-            (keys.fly, keys.noclip)
+            let binds = settings_from("keys", Some(text)).keybinds;
+            [Action::Fly, Action::Noclip].map(|action| binds.get(action).to_string())
         };
-        let default = (KeyCode::KeyF, KeyCode::KeyV);
-        assert_eq!(keys(""), default);
-        let set = keys("fly_key = \"g\"\nnoclip_key = \"N\"");
-        assert_eq!(set, (KeyCode::KeyG, KeyCode::KeyN));
-        for bad in ["W", "FF", "", "1"] {
+        assert_eq!(keys(""), ["F", "V"]);
+        assert_eq!(
+            keys("fly_key = \"g\"\nnoclip_key = \"Ctrl+N\""),
+            ["G", "Ctrl+N"]
+        );
+        for bad in ["W", "FF", ""] {
             let text = format!("fly_key = {bad:?}\nnoclip_key = \"N\"");
-            assert_eq!(keys(&text), (KeyCode::KeyF, KeyCode::KeyN), "{bad}");
+            assert_eq!(keys(&text), ["F", "N"], "{bad}");
         }
-        assert_eq!(keys("fly_key = \"V\""), default);
+        assert_eq!(keys("fly_key = \"V\""), ["F", "V"]);
     }
 
     #[test]

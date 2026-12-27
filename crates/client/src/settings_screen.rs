@@ -4,11 +4,12 @@ use bevy_mod_xr::session::{XrState, session_running};
 use place::{Address, Text};
 use ui::{Color as Token, Drawn, Event, EventKind, Length, Tree, UiRoot, Value};
 
+use crate::keybinds::{Action, Keybind, Keybinds, is_modifier, shortcuts};
 use crate::labels::WorldText;
 use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
-use crate::settings::{FlyKeys, Home, PanelSizes, Saving, free_key, letter};
+use crate::settings::{Home, PanelSizes, Saving};
 use crate::theme::green_islands;
 use crate::top_bar::{self, HEIGHT, Pieces, TopBar, change, find};
 
@@ -21,11 +22,11 @@ impl Plugin for SettingsScreenPlugin {
         app.init_resource::<SettingsOpen>()
             .init_resource::<Saving>()
             .init_resource::<PanelSizes>()
-            .init_resource::<FlyKeys>()
+            .init_resource::<Keybinds>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
-                (hear_key, act, show, hide_labels)
+                (hear_key, shortcuts, act, show, hide_labels)
                     .chain()
                     .before(top_bar::act),
             );
@@ -39,14 +40,20 @@ pub struct SettingsOpen(pub bool);
 const SHEET: Vec2 = Vec2::new(880.0, 400.0);
 /// The least space beside it.
 const BESIDE: f32 = 16.0;
-const GROUPS: [&str; 4] = ["controls", "movement", "general", "vr"];
+/// Each group's id, and its name.
+const GROUPS: [(&str, Text); 4] = [
+    ("general", Text::settings_general),
+    ("movement", Text::settings_movement),
+    ("controls", Text::settings_controls),
+    ("vr", Text::settings_vr),
+];
 
 #[derive(Component, Default)]
 struct SettingsScreen {
     /// The index in `GROUPS` of the one shown.
     group: usize,
-    /// The field in `settings.con` that the next key pressed is for.
-    hearing: Option<&'static str>,
+    /// The action that the next key pressed is for.
+    hearing: Option<Action>,
     /// Whether the last key pressed for it can't be used.
     refused: bool,
     /// Whether the home address has focus.
@@ -65,23 +72,15 @@ fn read() -> Tree {
     });
     for (id, text) in [
         ("title", Text::settings),
-        ("controls_name", Text::settings_controls),
-        ("controls_title", Text::settings_controls),
-        ("movement_name", Text::settings_movement),
-        ("movement_title", Text::settings_movement),
-        ("general_name", Text::settings_general),
-        ("general_title", Text::settings_general),
-        ("vr_name", Text::settings_vr),
-        ("vr_title", Text::settings_vr),
+        ("home_here_text", Text::make_home),
     ] {
         let id = find(&tree, id);
         tree.update(id, |e| e.text = text.get().into());
     }
-    for (id, text) in [
-        ("done", Text::close_settings),
-        ("fly_key", Text::change_key),
-        ("noclip_key", Text::change_key),
-    ] {
+    for (id, text) in [("done", Text::close_settings)]
+        .into_iter()
+        .chain(Action::ALL.map(|action| (action.field(), Text::change_key)))
+    {
         let id = find(&tree, id);
         tree.update(id, |e| e.tooltip = text.get().into());
     }
@@ -114,44 +113,42 @@ fn spawn(mut commands: Commands) {
     ));
 }
 
-/// Takes the next key pressed for flying or noclip.
+/// Takes the next key pressed, with the modifiers held, for the action that's waiting for one.
 fn hear_key(
     screen: Single<(&UiRoot, &Drawn, &mut SettingsScreen)>,
     focus: Res<InputFocus>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut fly_keys: ResMut<FlyKeys>,
+    mut binds: ResMut<Keybinds>,
     mut saving: ResMut<Saving>,
 ) {
     let (ui, drawn, mut screen) = screen.into_inner();
-    let Some(field) = screen.hearing else {
+    let Some(action) = screen.hearing else {
         return;
     };
-    if focus.get() != drawn.entity(find(&ui.tree, field)) {
+    if focus.get() != drawn.entity(find(&ui.tree, action.field())) {
         (screen.hearing, screen.refused) = (None, false);
         return;
     }
-    let Some(&key) = keys.get_just_pressed().next() else {
+    let Some(key) = (keys.get_just_pressed().copied()).find(|key| !is_modifier(*key)) else {
         return;
     };
+    let bind = Keybind::held(key, &keys);
+    // Neither Escape nor what's bound does anything else this time.
+    keys.clear_just_pressed(key);
     if key == KeyCode::Escape {
-        // It closes only this, not the whole screen.
-        keys.clear_just_pressed(key);
         (screen.hearing, screen.refused) = (None, false);
-        return;
+    } else if binds.set(action, bind) {
+        saving.text(action.field(), &bind.to_string());
+        (screen.hearing, screen.refused) = (None, false);
+    } else {
+        screen.refused = true;
     }
-    let FlyKeys { fly, noclip } = &mut *fly_keys;
-    let (own, other) = match field {
-        "fly_key" => (fly, noclip),
-        _ => (noclip, fly),
-    };
-    match letter(key).filter(|letter| free_key(letter).is_some() && key != *other) {
-        Some(letter) => {
-            *own = key;
-            saving.text(field, &letter);
-            (screen.hearing, screen.refused) = (None, false);
-        }
-        None => screen.refused = true,
-    }
+}
+
+/// The current Place, wherever in it the player came in.
+fn here(status: &Status) -> Option<String> {
+    let current = status.current.as_ref()?;
+    Some(current.address.without_fragment().to_string())
 }
 
 /// Does what's pressed, typed or dragged asks for.
@@ -161,6 +158,7 @@ fn act(
     screen: Single<(Entity, &UiRoot, &Drawn, &mut SettingsScreen)>,
     bar: Single<(&UiRoot, &Drawn, &TopBar)>,
     keys: Res<ButtonInput<KeyCode>>,
+    status: Res<Status>,
     mut open: ResMut<SettingsOpen>,
     mut focus: ResMut<InputFocus>,
     mut player: Single<&mut Player>,
@@ -189,12 +187,20 @@ fn act(
             }
             EventKind::Activate => match id {
                 "done" => close = true,
-                "fly_key" => screen.hearing = Some("fly_key"),
-                "noclip_key" => screen.hearing = Some("noclip_key"),
+                "home_here" => {
+                    if let Some(here) = here(&status) {
+                        saving.text("home", &here);
+                        home.0 = here;
+                        screen.bad_home = None;
+                    }
+                }
+                _ if Action::ALL.iter().any(|a| a.field() == id) => {
+                    screen.hearing = Action::ALL.into_iter().find(|a| a.field() == id);
+                }
                 _ => {
                     let to = GROUPS
                         .iter()
-                        .position(|g| id.strip_prefix("to_") == Some(g));
+                        .position(|(g, _)| id.strip_prefix("to_") == Some(g));
                     screen.group = to.unwrap_or(screen.group);
                 }
             },
@@ -237,7 +243,7 @@ fn show(
     open: Res<SettingsOpen>,
     status: Res<Status>,
     player: Single<&Player>,
-    fly_keys: Res<FlyKeys>,
+    binds: Res<Keybinds>,
     home: Res<Home>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
@@ -276,7 +282,8 @@ fn show(
             e.height = Some(Length::Px(sheet.y));
         });
     }
-    for (at, group) in GROUPS.iter().enumerate() {
+    set("page", &|e| e.text = GROUPS[screen.group].1.get().into());
+    for (at, (group, name)) in GROUPS.iter().enumerate() {
         let chosen = at == screen.group;
         set(group, &|e| e.hidden = !chosen);
         set(&format!("to_{group}"), &|e| {
@@ -286,6 +293,7 @@ fn show(
             e.color = Some(if chosen { Token::Accent } else { Token::Muted });
         });
         set(&format!("{group}_name"), &|e| {
+            e.text = name.get().into();
             e.bold = Some(chosen);
             e.color = Some(if chosen {
                 Token::Foreground
@@ -306,47 +314,44 @@ fn show(
         e.checked = mode == Mode::Noclip;
         e.disabled = disabled;
     });
-    for (field, shown, key) in [
-        ("fly_key", "fly_letter", fly_keys.fly),
-        ("noclip_key", "noclip_letter", fly_keys.noclip),
-    ] {
-        let hearing = screen.hearing == Some(field);
+    for action in Action::ALL {
+        let hearing = screen.hearing == Some(action);
+        let field = action.field();
         set(field, &|e| {
             e.border_color = Some(if hearing { Token::Accent } else { Token::Line });
         });
-        set(shown, &|e| {
+        set(&format!("{field}_shown"), &|e| {
             e.text = match hearing {
                 true => "…".into(),
-                false => letter(key).unwrap_or_default(),
+                false => binds.get(action).to_string(),
             };
         });
     }
-    set("controls_note", &|e| {
-        let (text, color) = match screen.hearing {
-            Some(_) if screen.refused => (Text::key_taken.get(), Token::Danger),
-            Some(_) => (Text::press_key.get(), Token::Muted),
-            None => ("", Token::Muted),
-        };
-        e.text = text.into();
-        e.color = Some(color);
-    });
-    set("movement_note", &|e| {
-        e.text = if locked {
-            Text::flying_locked.get()
-        } else {
-            ""
-        }
-        .into();
-    });
 
     set("home", &|e| {
         if !screen.editing && screen.bad_home.is_none() {
             e.value = Value::Text(home.0.clone());
         }
     });
-    set("general_note", &|e| {
-        e.text = screen.bad_home.clone().unwrap_or_default();
-        e.color = Some(Token::Danger);
+    let here = here(&status);
+    let is_home = here.as_ref().is_none_or(|here| *here == home.0);
+    set("home_here", &|e| e.disabled = is_home);
+    set("home_here_text", &|e| {
+        e.color = is_home.then_some(Token::Muted);
+    });
+    let (note, color) = match GROUPS[screen.group].0 {
+        "general" => (
+            screen.bad_home.as_deref().unwrap_or_default(),
+            Token::Danger,
+        ),
+        "movement" if locked => (Text::flying_locked.get(), Token::Muted),
+        "controls" if screen.refused => (Text::key_taken.get(), Token::Danger),
+        "controls" if screen.hearing.is_some() => (Text::press_key.get(), Token::Muted),
+        _ => ("", Token::Muted),
+    };
+    set("note", &|e| {
+        e.text = note.into();
+        e.color = Some(color);
     });
     for (slider, shown) in [("width", "width_shown"), ("distance", "distance_shown")] {
         let value = tree.element(find(tree, slider)).value.number();
@@ -431,7 +436,7 @@ mod tests {
     #[test]
     fn a_new_key_is_taken_unless_its_in_use_and_escape_cancels_only_that() {
         let mut app = opened("");
-        let fly = |app: &App| app.world().resource::<FlyKeys>().fly;
+        let fly = |app: &App| app.world().resource::<Keybinds>().get(Action::Fly).key;
         focus(&mut app, "fly_key");
         send(&mut app, "fly_key", EventKind::Activate);
         for used in [KeyCode::KeyV, KeyCode::KeyW, KeyCode::Space] {
@@ -452,17 +457,42 @@ mod tests {
     #[test]
     fn choosing_a_group_shows_only_its_settings() {
         let mut app = opened("");
-        for chosen in GROUPS {
+        for (chosen, _) in GROUPS {
             send(&mut app, &format!("to_{chosen}"), EventKind::Activate);
             let mut screens = app
                 .world_mut()
                 .query_filtered::<&UiRoot, With<SettingsScreen>>();
             let tree = &screens.single(app.world()).unwrap().tree;
-            for group in GROUPS {
+            for (group, _) in GROUPS {
                 let hidden = tree.element(find(tree, group)).hidden;
                 assert_eq!(hidden, group != chosen, "{group} with {chosen} chosen");
             }
         }
+    }
+
+    #[test]
+    fn its_key_opens_and_closes_it_and_can_be_changed() {
+        let mut app = opened("");
+        let open = |app: &App| app.world().resource::<SettingsOpen>().0;
+        let held = |app: &mut App, key| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.press(KeyCode::AltLeft);
+            tap(app, key);
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::AltLeft);
+        };
+        send(&mut app, "to_controls", EventKind::Activate);
+        focus(&mut app, "settings_key");
+        send(&mut app, "settings_key", EventKind::Activate);
+        held(&mut app, KeyCode::KeyP);
+        assert!(open(&app), "binding it doesn't press it");
+        for now in [false, true] {
+            held(&mut app, KeyCode::KeyP);
+            assert_eq!(open(&app), now);
+        }
+        tap(&mut app, KeyCode::KeyP);
+        assert!(open(&app), "it needs its modifier");
     }
 
     #[test]
@@ -478,6 +508,13 @@ mod tests {
             EventKind::Submit("place://a.com/x".into()),
         );
         assert_eq!(home(&app), "place://a.com/x");
+    }
+
+    #[test]
+    fn the_current_place_can_be_made_home() {
+        let mut app = opened("meadow");
+        send(&mut app, "home_here", EventKind::Activate);
+        assert_eq!(app.world().resource::<Home>().0, example("meadow"));
     }
 
     #[test]

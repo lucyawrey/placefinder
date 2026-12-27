@@ -499,6 +499,7 @@ fn show(
 
     let noclip = mode == Mode::Noclip;
     set("flying_room", &|e| e.hidden = mode == Mode::Walking);
+    set("settings_room", &|e| e.hidden = mode != Mode::Walking);
     set("flying", &|e| {
         let text = match noclip {
             true => Text::stop_noclip,

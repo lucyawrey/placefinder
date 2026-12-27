@@ -7,6 +7,7 @@ mod cuts;
 mod folders;
 mod frame;
 mod history;
+mod keybinds;
 mod labels;
 mod loading;
 mod log_file;
@@ -118,7 +119,7 @@ fn main() {
     // After `LogPlugin`, so a broken settings file is logged.
     let settings = settings::read();
     app.insert_resource(settings.panels);
-    app.insert_resource(settings.fly_keys);
+    app.insert_resource(settings.keybinds);
     app.insert_resource(settings.saving);
     let target = address.unwrap_or_else(|| settings.home.clone());
     app.insert_resource(settings::Home(settings.home));

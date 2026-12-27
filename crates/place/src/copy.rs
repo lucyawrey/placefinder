@@ -27,6 +27,7 @@ macro_rules! texts {
 
 texts! {
     settings,
+    make_home,
     close_settings,
     settings_controls,
     settings_movement,

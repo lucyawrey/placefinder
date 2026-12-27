@@ -608,9 +608,10 @@ fn draw_element(
                     entity.insert((EditableText::new(value), TextLayout::no_wrap()));
                 }
                 Some(shown) if !current.focused && shown != value => {
-                    entity
-                        .entry::<EditableText>()
-                        .and_modify(move |mut text| text.editor_mut().set_text(&value));
+                    entity.entry::<EditableText>().and_modify(move |mut text| {
+                        text.editor_mut().set_text(&value);
+                        text.queue_edit(TextEdit::TextStart(false));
+                    });
                 }
                 Some(_) => {}
             }

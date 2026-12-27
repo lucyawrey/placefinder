@@ -4,6 +4,7 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
 use crate::frame::edge;
 use crate::places::Status;
+use crate::settings_screen::SettingsOpen;
 use crate::top_bar::{BOTTOM, Over};
 
 /// In a Place whose manifest asks for it, clicking the scene captures the mouse for looking
@@ -23,6 +24,7 @@ fn grab_cursor(
     mut focus: ResMut<InputFocus>,
     window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     over: Over,
+    settings: Res<SettingsOpen>,
 ) {
     let (window, mut cursor) = window.into_inner();
     let at = window.cursor_position();
@@ -34,7 +36,7 @@ fn grab_cursor(
         .as_ref()
         .is_some_and(|c| c.manifest.capture_mouse);
     let captured = cursor.grab_mode != CursorGrabMode::None;
-    if captured && (keys.just_pressed(KeyCode::Escape) || !allowed) {
+    if captured && (keys.just_pressed(KeyCode::Escape) || !allowed || settings.0) {
         cursor.grab_mode = CursorGrabMode::None;
         cursor.visible = true;
     } else if allowed && !captured && clicked && on_scene {

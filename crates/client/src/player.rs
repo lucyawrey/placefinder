@@ -11,11 +11,11 @@ use motor::{Input, Settings, State};
 use place::manifest;
 
 use crate::history::History;
+use crate::keybinds::{Action, Keybinds};
 use crate::labels::TextQuad;
 use crate::loading::{Loading, loading};
 use crate::places::{Arrived, Place, Status, Traveling};
 use crate::portals::{self, PortalBack, PortalPanel, Pose};
-use crate::settings::FlyKeys;
 use crate::sky;
 use crate::views::Viewer;
 
@@ -26,7 +26,7 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movement>()
             .init_resource::<Collision>()
-            .init_resource::<FlyKeys>()
+            .init_resource::<Keybinds>()
             .add_systems(Startup, spawn)
             .add_systems(Update, show.in_set(Placing).before(Traveling))
             .add_systems(
@@ -497,7 +497,7 @@ fn read_input(
     loading: Res<Loading>,
     keys: Res<ButtonInput<KeyCode>>,
     cursor: Single<&CursorOptions>,
-    fly_keys: Res<FlyKeys>,
+    binds: Res<Keybinds>,
     status: Res<Status>,
     mut player: Single<&mut Player>,
 ) {
@@ -517,11 +517,11 @@ fn read_input(
             .current
             .as_ref()
             .is_some_and(|c| c.manifest.movement.locked);
-        if keys.just_pressed(fly_keys.fly) {
+        if binds.get(Action::Fly).just_pressed(&keys) {
             let on = player.mode == Mode::Walking && !locked;
             player.fly(on);
         }
-        if keys.just_pressed(fly_keys.noclip) {
+        if binds.get(Action::Noclip).just_pressed(&keys) {
             let on = player.mode != Mode::Noclip && !locked;
             player.noclip(on);
         }

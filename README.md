@@ -50,7 +50,7 @@ cargo run -p server -- places 8080
 cargo run -p client -- open place://localhost:8080
 ```
 
-In the client, click the scene to look around, move with WASD, and press Esc to release the mouse. In a Place that doesn't lock movement, F starts and stops flying, and V does the same for flying through walls. Both keys can be changed in the settings. Type an address in the bar at the top to go there.
+In the client, click the scene to look around, move with WASD, and press Esc to release the mouse. In a Place that doesn't lock movement, F starts and stops flying, and V does the same for flying through walls. Ctrl+, opens the settings and Alt+Home goes Home (Cmd+, and Cmd+Shift+H on macOS). All four can be changed in the settings. Type an address in the bar at the top to go there.
 
 ### Developer MCP
 
