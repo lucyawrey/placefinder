@@ -1243,11 +1243,10 @@ pub(crate) mod tests {
     fn put(app: &mut App, feet: Vec3, mode: Mode) {
         let mut players = app.world_mut().query::<(&mut Transform, &mut Player)>();
         players.single_mut(app.world_mut()).unwrap().1.fly(false);
-        if mode != Mode::Walking {
-            tap(app, KeyCode::KeyF);
-        }
-        if mode == Mode::Noclip {
-            tap(app, KeyCode::KeyV);
+        match mode {
+            Mode::Walking => {}
+            Mode::Flying => tap(app, KeyCode::KeyF),
+            Mode::Noclip => tap(app, KeyCode::KeyV),
         }
         let (mut transform, mut player) = players.single_mut(app.world_mut()).unwrap();
         assert_eq!(player.mode(), mode);
@@ -1259,8 +1258,6 @@ pub(crate) mod tests {
         let mut app = walking_app();
         travel(&mut app, &example(""));
         ticks(&mut app, 10);
-        tap(&mut app, KeyCode::KeyV);
-        assert_eq!(player(&mut app).0, Mode::Walking);
         put(&mut app, Vec3::new(0.0, 0.1, 4.0), Mode::Flying);
         let mut eyes = app
             .world_mut()
@@ -1327,8 +1324,10 @@ pub(crate) mod tests {
         let mut app = walking_app();
         travel(&mut app, &ruled("no-flying", "locked = true"));
         ticks(&mut app, 1);
-        tap(&mut app, KeyCode::KeyF);
-        assert_eq!(player(&mut app).0, Mode::Walking);
+        for key in [KeyCode::KeyF, KeyCode::KeyV] {
+            tap(&mut app, key);
+            assert_eq!(player(&mut app).0, Mode::Walking);
+        }
     }
 
     #[test]

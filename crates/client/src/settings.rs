@@ -69,7 +69,7 @@ pub struct PanelSize {
     pub distance: f32,
 }
 
-/// The keys that turn flying on and off, and noclip while flying.
+/// The keys that turn flying and noclip on and off.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct FlyKeys {
     pub fly: KeyCode,

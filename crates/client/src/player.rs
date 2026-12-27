@@ -139,10 +139,10 @@ impl Player {
         eye.rotation = Quat::from_rotation_x(self.pitch);
     }
 
-    /// Turns noclip on or off, for a player who flies.
+    /// Turns noclip on, or off to go on flying.
     pub fn noclip(&mut self, on: bool) {
         self.mode = match (self.mode, on) {
-            (Mode::Flying, true) => Mode::Noclip,
+            (_, true) => Mode::Noclip,
             (Mode::Noclip, false) => Mode::Flying,
             (mode, _) => mode,
         };
@@ -515,7 +515,7 @@ fn read_input(
             player.fly(on);
         }
         if keys.just_pressed(fly_keys.noclip) {
-            let on = player.mode == Mode::Flying && !locked;
+            let on = player.mode != Mode::Noclip && !locked;
             player.noclip(on);
         }
         player.input.jump |= player.mode == Mode::Walking && keys.just_pressed(KeyCode::Space);
