@@ -95,7 +95,7 @@ impl Screen<'_, '_> {
         let element = ui.tree.element(id);
         let role = match element.kind {
             Kind::TextInput => Role::TextInput,
-            _ => role(element)?,
+            _ => role(&ui.tree, id)?,
         };
         let entity = drawn.entity(id)?;
         let areas = self.areas(entity);

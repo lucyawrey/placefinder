@@ -3,7 +3,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::marker::PhantomData;
 
-use crate::element::{Color, Element, TextSize};
+use crate::element::{Color, Element, Font, TextSize};
 
 /// An element in a `Tree`. Ids aren't reused, so one never names a later element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -158,10 +158,11 @@ impl Tree {
     }
 
     pub fn update(&mut self, id: Id, change: impl FnOnce(&mut Element)) {
+        let inherited = |e: &Element| (e.color, e.own_font_size(), e.own_font(), e.bold);
         let element = &mut self.node_mut(id).element;
-        let inherited = (element.color, element.own_font_size());
+        let before = inherited(element);
         change(element);
-        if inherited == (element.color, element.own_font_size()) {
+        if before == inherited(element) {
             self.changes.updated.insert(id);
         } else {
             let all = self.descendants(id);
@@ -177,6 +178,14 @@ impl Tree {
     pub fn font_size(&self, id: Id) -> TextSize {
         self.inherited(id, Element::own_font_size)
             .unwrap_or(TextSize::M)
+    }
+
+    pub fn font(&self, id: Id) -> Font {
+        self.inherited(id, Element::own_font).unwrap_or(Font::Text)
+    }
+
+    pub fn bold(&self, id: Id) -> bool {
+        self.inherited(id, |e| e.bold).unwrap_or(false)
     }
 
     fn inherited<T>(&self, id: Id, field: impl Fn(&Element) -> Option<T>) -> Option<T> {

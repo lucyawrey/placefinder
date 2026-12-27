@@ -1,0 +1,77 @@
+use bevy::prelude::*;
+use serde::Deserialize;
+
+/// The icons in `fonts/Icons.ttf`: Lucide's, by Lucide's names, and the browser's own Portal ones.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub enum IconName {
+    ArrowRight,
+    ChevronDown,
+    ChevronLeft,
+    ChevronRight,
+    Clock,
+    Ghost,
+    House,
+    Locate,
+    Maximize,
+    Menu,
+    Minimize,
+    Minus,
+    Navigation,
+    Portal,
+    PortalOpen,
+    Power,
+    RectangleGoggles,
+    RotateCw,
+    Settings2,
+    Square,
+    SquareChevronDown,
+    SquareChevronUp,
+    TriangleAlert,
+    X,
+}
+
+impl IconName {
+    pub(crate) fn glyph(self) -> char {
+        match self {
+            IconName::ArrowRight => '\u{e049}',
+            IconName::ChevronDown => '\u{e06d}',
+            IconName::ChevronLeft => '\u{e06e}',
+            IconName::ChevronRight => '\u{e06f}',
+            IconName::Clock => '\u{e087}',
+            IconName::Ghost => '\u{e20e}',
+            IconName::House => '\u{e0f5}',
+            IconName::Locate => '\u{e1da}',
+            IconName::Maximize => '\u{e112}',
+            IconName::Menu => '\u{e115}',
+            IconName::Minimize => '\u{e11a}',
+            IconName::Minus => '\u{e11c}',
+            IconName::Navigation => '\u{e123}',
+            IconName::Portal => '\u{f0001}',
+            IconName::PortalOpen => '\u{f0002}',
+            IconName::Power => '\u{e140}',
+            IconName::RectangleGoggles => '\u{e656}',
+            IconName::RotateCw => '\u{e149}',
+            IconName::Settings2 => '\u{e245}',
+            IconName::Square => '\u{e167}',
+            IconName::SquareChevronDown => '\u{e3cf}',
+            IconName::SquareChevronUp => '\u{e3d2}',
+            IconName::TriangleAlert => '\u{e193}',
+            IconName::X => '\u{e1b2}',
+        }
+    }
+}
+
+/// The family name inside `Icons.ttf`.
+pub(crate) const FAMILY: &str = "PlacefinderIcons";
+
+/// Keeps the icon font loaded.
+#[derive(Resource)]
+struct IconFont(#[expect(dead_code)] Handle<Font>);
+
+pub(crate) fn load(fonts: Option<ResMut<Assets<Font>>>, mut commands: Commands) {
+    // Apps without text, as in tests, have no fonts.
+    if let Some(mut fonts) = fonts {
+        let font = Font::from_bytes(include_bytes!("../fonts/Icons.ttf").to_vec());
+        commands.insert_resource(IconFont(fonts.add(font)));
+    }
+}

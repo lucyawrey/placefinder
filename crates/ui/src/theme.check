@@ -15,4 +15,8 @@ class Theme(
   button_text: Int[]? = None
   control_radius: Float
   list_radius: Float
+  rounded: Bool
+  heading_font: String
+  text_font: String
+  mono_font: String
 )

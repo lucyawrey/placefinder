@@ -12,3 +12,7 @@ text_sizes = [13.0, 16.0, 22.0, 32.0]
 button_text = [16, 32, 15]
 control_radius = 999.0
 list_radius = 20.0
+rounded = true
+heading_font = "Bricolage Grotesque"
+text_font = "Atkinson Hyperlegible"
+mono_font = "JetBrains Mono"

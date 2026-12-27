@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
 use bevy::color::Color as Shown;
+use bevy::text::FontSource;
 use check_core::modules::MemFiles;
 use serde::Deserialize;
 
-use crate::element::{Color, Space, TextSize};
+use crate::element::{Color, Font, Space, TextSize};
 use crate::read::ReadError;
 
 const CLASS: &str = include_str!("theme.check");
@@ -31,6 +32,12 @@ pub struct Theme {
     pub control_radius: f32,
     /// The corners of a select's open list, in pixels.
     pub list_radius: f32,
+    /// Draws toggles as switches, and sliders as a thin line with a round handle.
+    pub rounded: bool,
+    /// Family names of loaded fonts. Empty for Bevy's own font.
+    pub heading_font: String,
+    pub text_font: String,
+    pub mono_font: String,
 }
 
 impl Default for Theme {
@@ -49,6 +56,10 @@ impl Default for Theme {
             button_text: None,
             control_radius: 0.0,
             list_radius: 4.0,
+            rounded: false,
+            heading_font: String::new(),
+            text_font: String::new(),
+            mono_font: String::new(),
         }
     }
 }
@@ -77,6 +88,19 @@ impl Theme {
             Color::Rgb(r, g, b) => [r, g, b],
         };
         Shown::srgb_u8(r, g, b)
+    }
+
+    pub fn font(&self, font: Font) -> FontSource {
+        let family = match font {
+            Font::Heading => &self.heading_font,
+            Font::Text => &self.text_font,
+            Font::Mono => &self.mono_font,
+        };
+        if family.is_empty() {
+            FontSource::default()
+        } else {
+            FontSource::family(family.as_str())
+        }
     }
 
     /// In pixels.

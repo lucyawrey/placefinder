@@ -428,3 +428,54 @@ fn space_turns_a_focused_toggle_on_and_off() {
         ]
     );
 }
+
+#[test]
+fn pressing_a_choice_in_a_row_picks_it() {
+    let (mut app, _) = input_app();
+    let (mut tree, select) = one(Kind::Select);
+    tree.update(select, |e| {
+        e.row = true;
+        e.value = Value::Text("home".into());
+    });
+    let [home, last] = ["home", "last"].map(|value| {
+        let item = Element {
+            value: Value::Text(value.into()),
+            text: value.into(),
+            ..Element::new(Kind::Item)
+        };
+        tree.append(select, item)
+    });
+    let root = spawn_root(&mut app, tree, 0);
+    let filled = |app: &App, id| {
+        let fill = app.world().get::<BackgroundColor>(entity(app, root, id));
+        fill.unwrap().0 != Color::NONE
+    };
+    assert!(filled(&app, home) && !filled(&app, last));
+
+    let entity = entity(&app, root, last);
+    app.world_mut().trigger(Activate { entity });
+    app.update();
+    let picked = Value::Text("last".into());
+    assert_eq!(events(&mut app), [EventKind::Change(picked)]);
+    assert!(!filled(&app, home) && filled(&app, last));
+}
+
+#[test]
+fn a_button_with_only_an_icon_is_named_by_its_tooltip() {
+    let (mut app, _) = input_app();
+    let (mut tree, button) = one(Kind::Box);
+    tree.update(button, |e| {
+        e.pressable = true;
+        e.tooltip = "Back".into();
+    });
+    let icon = Element {
+        icon: Some(ui::IconName::ChevronLeft),
+        ..Element::new(Kind::Icon)
+    };
+    tree.append(button, icon);
+    let root = spawn_root(&mut app, tree, 0);
+    let node = app
+        .world()
+        .get::<AccessibilityNode>(entity(&app, root, button));
+    assert_eq!(node.unwrap().label(), Some("Back"));
+}
