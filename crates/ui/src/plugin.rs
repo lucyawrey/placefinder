@@ -10,7 +10,8 @@ use bevy::input_focus::{
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::{
-    EditableText, FontSize, FontSource, FontWeight, LineHeight, TextCursorStyle, TextEdit,
+    EditableText, EditableTextSystems, FontSize, FontSource, FontWeight, LineHeight,
+    TextCursorStyle, TextEdit,
 };
 use bevy::ui::{Checked, InteractionDisabled, OverrideClip, Pressed, UiSystems};
 use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
@@ -57,6 +58,7 @@ impl Plugin for UiPlugin {
                     .chain()
                     .before(UiSystems::Prepare),
             )
+            .add_systems(PostUpdate, select_from_end.before(EditableTextSystems))
             .add_observer(activate)
             .add_observer(show_start)
             .add_observer(submit)
@@ -71,6 +73,23 @@ impl Plugin for UiPlugin {
 fn show_start(lost: On<FocusLost>, mut inputs: Query<&mut EditableText>) {
     if let Ok(mut input) = inputs.get_mut(lost.event_target()) {
         input.queue_edit(TextEdit::TextStart(false));
+    }
+}
+
+/// Selecting everything on focus ends at the start of the text, so that's the part that shows. Bevy
+/// ends at the end, and scrolls there.
+fn select_from_end(mut inputs: Query<&mut EditableText, With<SelectAllOnFocus>>) {
+    for mut input in &mut inputs {
+        let collapsed = input.editor().raw_selection().is_collapsed();
+        let all = input.pending_edits.iter().position(|edit| match edit {
+            TextEdit::SelectAll => true,
+            TextEdit::SelectAllIfCollapsed => collapsed,
+            _ => false,
+        });
+        if let Some(at) = all {
+            let backward = [TextEdit::TextEnd(false), TextEdit::TextStart(true)];
+            input.pending_edits.splice(at..=at, backward);
+        }
     }
 }
 

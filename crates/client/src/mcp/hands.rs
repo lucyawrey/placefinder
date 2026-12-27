@@ -348,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_address_scrolls_on_one_line_and_shows_its_start_again_when_left() {
+    fn a_long_address_shows_its_start_unless_the_caret_is_further_along() {
         let (mut app, port) = mcp_app();
         resize(&mut app, 700, 600, 1.0);
         load(&mut app, port, "materials/emissive-strength");
@@ -358,8 +358,15 @@ mod tests {
             inputs.single(app.world()).unwrap().viewport.offset
         };
         press(&mut app, port, "TextInput", "");
-        let left = offset(&mut app);
-        assert!(left.x > 0.0 && left.y == 0.0, "{left}");
+        assert_eq!(offset(&mut app), Vec2::ZERO);
+        let mut inputs = app.world_mut().query::<&mut EditableText>();
+        let mut input = inputs.single_mut(app.world_mut()).unwrap();
+        let selected = input.editor().raw_selection().text_range();
+        assert_eq!(selected, 0..input.value().to_string().len());
+
+        input.queue_edit(TextEdit::TextEnd(false));
+        let end = offset(&mut app);
+        assert!(end.x > 0.0 && end.y == 0.0, "{end}");
         app.world_mut().resource_mut::<InputFocus>().clear();
         assert_eq!(offset(&mut app), Vec2::ZERO);
     }
