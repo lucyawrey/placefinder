@@ -419,11 +419,7 @@ fn answer(
         match request {
             Request::Load(target, reply) => match Address::parse(&target) {
                 Ok(address) => {
-                    travel.write(Travel {
-                        target,
-                        from_portal: false,
-                        crossing: None,
-                    });
+                    travel.write(Travel::to(target));
                     loads.push((address.to_string(), reply));
                 }
                 Err(e) => _ = reply.send(Err(e.to_string())),
@@ -659,11 +655,7 @@ pub(crate) mod tests {
                     .as_ref()
                     .is_some_and(|l| l.contains("meadow"))
                 {
-                    app.world_mut().write_message(Travel {
-                        target: home.clone(),
-                        from_portal: false,
-                        crossing: None,
-                    });
+                    app.world_mut().write_message(Travel::to(home.clone()));
                 }
             },
         );

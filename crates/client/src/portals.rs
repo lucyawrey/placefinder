@@ -113,7 +113,7 @@ pub struct Crossing {
 }
 
 /// Where and how the player stands on arrival.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
     pub feet: Vec3,
     /// Radians about the vertical axis; at 0 the player faces -Z.
@@ -690,7 +690,6 @@ fn enter(
             && gates.lets_through(portal, &current.address)
         {
             travel.write(Travel {
-                target: portal.target.clone(),
                 from_portal: true,
                 crossing: Some(crossing(
                     &entrance,
@@ -699,6 +698,7 @@ fn enter(
                     player.yaw(),
                     player.velocity(),
                 )),
+                ..Travel::to(portal.target.clone())
             });
         }
     }

@@ -9,7 +9,8 @@ pub struct AddressBarPlugin;
 
 impl Plugin for AddressBarPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn)
+        app.init_resource::<crate::theme::ThemeFonts>()
+            .add_systems(Startup, spawn)
             .add_systems(Update, (show_status, spin, travel, make_room));
     }
 }
@@ -125,11 +126,7 @@ fn travel(
             }
             _ => continue,
         };
-        travel.write(Travel {
-            target,
-            from_portal: false,
-            crossing: None,
-        });
+        travel.write(Travel::to(target));
     }
 }
 

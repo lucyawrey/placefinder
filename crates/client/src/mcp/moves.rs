@@ -510,11 +510,7 @@ mod tests {
             |_: &mut App, port| _ = begin(port, "walk_to", json!({ "position": [0, 0, 4] }));
         assert_eq!(stopped(again), "replaced");
         let travel = |app: &mut App, _| {
-            app.world_mut().write_message(Travel {
-                target: example("meadow"),
-                from_portal: false,
-                crossing: None,
-            });
+            app.world_mut().write_message(Travel::to(example("meadow")));
         };
         assert_eq!(stopped(travel), "moved");
         assert_eq!(

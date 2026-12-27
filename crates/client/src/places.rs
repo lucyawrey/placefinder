@@ -23,6 +23,7 @@ pub struct PlacesPlugin;
 impl Plugin for PlacesPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Travel>()
+            .add_message::<Stop>()
             .add_message::<Arrived>()
             .add_message::<Spawned>()
             .init_resource::<Status>()
@@ -36,7 +37,13 @@ impl Plugin for PlacesPlugin {
             )
             .add_systems(
                 Update,
-                (follow_links, start_travel, fetch_manifest, finish_travel)
+                (
+                    follow_links,
+                    start_travel,
+                    stop,
+                    fetch_manifest,
+                    finish_travel,
+                )
                     .chain()
                     .in_set(Traveling),
             )
@@ -74,7 +81,33 @@ pub struct Travel {
     pub from_portal: bool,
     /// How the player stepped into the Portal, for coming out of a linked one.
     pub crossing: Option<Crossing>,
+    /// The entry in `History` this goes back or forward to.
+    pub entry: Option<usize>,
 }
+
+impl Travel {
+    /// To a typed address.
+    pub fn to(target: impl Into<String>) -> Travel {
+        Travel {
+            target: target.into(),
+            from_portal: false,
+            crossing: None,
+            entry: None,
+        }
+    }
+
+    /// Back or forward to an entry in `History`.
+    pub fn step(address: &Address, entry: usize) -> Travel {
+        Travel {
+            entry: Some(entry),
+            ..Travel::to(address.to_string())
+        }
+    }
+}
+
+/// A request to stop the travel underway and stay in the current Place.
+#[derive(Message)]
+pub struct Stop;
 
 /// A Place's root spawned, whether the player arrives in it now or it loaded beside the current
 /// one.
@@ -92,6 +125,8 @@ pub struct Arrived {
     pub root: Entity,
     pub manifest: Manifest,
     pub crossing: Option<Crossing>,
+    /// The entry in `History` the player went back or forward to.
+    pub entry: Option<usize>,
 }
 
 /// The current Place and what's happening to it, for the address bar to show.
@@ -153,7 +188,10 @@ type Loaded = Result<(Base, Manifest, Option<Tree>), String>;
 
 #[derive(Clone, Copy)]
 enum Purpose {
-    Travel(Option<Crossing>),
+    Travel {
+        crossing: Option<Crossing>,
+        entry: Option<usize>,
+    },
     /// Loading beside the current Place.
     Prefetch,
 }
@@ -183,9 +221,8 @@ struct Pending {
 fn follow_links(mut links: MessageReader<FollowLink>, mut travel: MessageWriter<Travel>) {
     for link in links.read() {
         travel.write(Travel {
-            target: link.target.clone(),
             from_portal: true,
-            crossing: None,
+            ..Travel::to(link.target.clone())
         });
     }
 }
@@ -204,6 +241,7 @@ fn start_travel(
         target,
         from_portal,
         crossing,
+        entry,
     }) = requests.read().last()
     else {
         return;
@@ -221,7 +259,10 @@ fn start_travel(
     };
     status.error = None;
     let key = address.without_fragment();
-    let purpose = Purpose::Travel(*crossing);
+    let purpose = Purpose::Travel {
+        crossing: *crossing,
+        entry: *entry,
+    };
     let mut underway = false;
     for (entity, mut fetch) in &mut fetching {
         if fetch.address.without_fragment() == key {
@@ -243,6 +284,7 @@ fn start_travel(
     }
     // Opening the address the player is at loads it again, as a browser does.
     let reload = !from_portal
+        && entry.is_none()
         && status
             .current
             .as_ref()
@@ -267,6 +309,31 @@ fn start_travel(
     status.loading = Some(address.to_string());
     if !underway {
         commands.spawn(fetch(address, purpose));
+    }
+}
+
+fn stop(
+    mut commands: Commands,
+    mut stops: MessageReader<Stop>,
+    mut status: ResMut<Status>,
+    fetching: Query<(Entity, &Fetching)>,
+    pending: Query<(Entity, &Pending)>,
+    bases: Res<Bases>,
+) {
+    if stops.read().count() == 0 {
+        return;
+    }
+    status.loading = None;
+    for (entity, fetch) in &fetching {
+        if let Purpose::Travel { .. } = fetch.purpose {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (entity, Pending { visit, .. }) in &pending {
+        if let Purpose::Travel { .. } = visit.purpose {
+            commands.entity(entity).despawn();
+            bases.remove(visit.number);
+        }
     }
 }
 
@@ -450,7 +517,7 @@ fn finish_travel(
             address,
             manifest: visit.manifest.clone(),
         });
-        if let Purpose::Travel(_) = visit.purpose {
+        if let Purpose::Travel { .. } = visit.purpose {
             arrive(
                 &mut commands,
                 &mut status,
@@ -610,13 +677,14 @@ fn arrive(
     });
     info!("arrived at {}", visit.address);
     status.loading = None;
-    let Purpose::Travel(crossing) = visit.purpose else {
+    let Purpose::Travel { crossing, entry } = visit.purpose else {
         unreachable!("only travel arrives");
     };
     arrived.write(Arrived {
         root,
         manifest: visit.manifest.clone(),
         crossing,
+        entry,
     });
 }
 
@@ -628,7 +696,7 @@ fn fail(
     reason: String,
 ) {
     match purpose {
-        Purpose::Travel(_) => {
+        Purpose::Travel { .. } => {
             warn!("failed to load a Place: {reason}");
             status.loading = None;
             status.error = Some(reason);
@@ -720,15 +788,11 @@ pub(crate) mod tests {
 
     /// Travels to `target` and runs the app until the load finishes.
     pub(crate) fn travel(app: &mut App, target: &str) {
-        app.world_mut().write_message(Travel {
-            target: target.into(),
-            from_portal: false,
-            crossing: None,
-        });
+        app.world_mut().write_message(Travel::to(target));
         run_until_loaded(app, target);
     }
 
-    fn run_until_loaded(app: &mut App, target: &str) {
+    pub(crate) fn run_until_loaded(app: &mut App, target: &str) {
         app.update();
         let start = Instant::now();
         while app.world().resource::<Status>().loading.is_some() {
@@ -1276,6 +1340,7 @@ pub(crate) mod tests {
                     yaw: 0.0,
                     velocity: Vec3::Y * 8.0,
                 }),
+                entry: None,
             });
             app.update();
             run_until_loaded(&mut app, &there);
@@ -1379,6 +1444,7 @@ pub(crate) mod tests {
                 yaw: 0.0,
                 velocity: Vec3::Y * 6.0,
             }),
+            entry: None,
         });
         run_until_loaded(&mut app, &museum);
         let feet = ticks(&mut app, 30);
@@ -1645,11 +1711,7 @@ pub(crate) mod tests {
             (entity, fetch.address.without_fragment().to_string())
         };
         let ahead = load(&mut app);
-        app.world_mut().write_message(Travel {
-            target: ahead.1.clone(),
-            from_portal: false,
-            crossing: None,
-        });
+        app.world_mut().write_message(Travel::to(ahead.1.clone()));
         // Only starting the travel, before the load can finish.
         use bevy::ecs::system::RunSystemOnce;
         app.world_mut().run_system_once(start_travel).unwrap();
@@ -1668,11 +1730,8 @@ pub(crate) mod tests {
         app.world_mut().entity_mut(root).insert(Ready);
         app.update();
         assert!(!up(&app));
-        app.world_mut().write_message(Travel {
-            target: temp_place("loading-missing", &[]),
-            from_portal: false,
-            crossing: None,
-        });
+        app.world_mut()
+            .write_message(Travel::to(temp_place("loading-missing", &[])));
         let start = Instant::now();
         while app.world().resource::<Status>().error.is_none() {
             assert!(start.elapsed() < Duration::from_secs(20), "timed out");

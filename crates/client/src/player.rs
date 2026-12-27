@@ -10,6 +10,7 @@ use bevy_mod_xr::session::session_running;
 use motor::{Input, Settings, State};
 use place::manifest;
 
+use crate::history::History;
 use crate::labels::TextQuad;
 use crate::loading::{Loading, loading};
 use crate::places::{Arrived, Place, Status, Traveling};
@@ -277,6 +278,7 @@ fn place_on_arrival(
     mut collision: ResMut<Collision>,
     solids: Query<&Solids>,
     mut movement: ResMut<Movement>,
+    history: Option<Res<History>>,
 ) {
     let Some(arrived) = arrived.read().last() else {
         return;
@@ -294,6 +296,10 @@ fn place_on_arrival(
     if arrived.manifest.spawn.is_none() {
         return;
     }
+    // Back where the player stood when they left.
+    let left = history
+        .filter(|_| arrived.entry.is_some())
+        .and_then(|h| h.get(arrived.entry?)?.left);
     let fragment = status.current.as_ref().and_then(|c| c.address.fragment());
     let arrival =
         |name, crossing| portals::arrival(&arrived.manifest, name, crossing, movement.0.radius);
@@ -302,7 +308,9 @@ fn place_on_arrival(
     pose.velocity.y = pose.velocity.y.min(movement.0.jump_speed());
     // Someone who flew, or fell from flying, could otherwise come out past a ceiling or floor.
     let foot = arrival(fragment, None).feet.y;
-    if lands {
+    if let Some(left) = left {
+        pose = left;
+    } else if lands {
         pose.feet.y = foot;
         pose.velocity = Vec3::ZERO;
     } else if locked {

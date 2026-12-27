@@ -6,6 +6,7 @@ mod address_bar;
 mod bridge;
 mod cuts;
 mod folders;
+mod history;
 mod labels;
 mod loading;
 mod log_file;
@@ -93,6 +94,7 @@ fn main() {
     .add_plugins((
         places::PlacesPlugin,
         player::PlayerPlugin,
+        history::HistoryPlugin,
         portals::PortalsPlugin,
         ready::ReadyPlugin,
         loading::LoadingPlugin,
@@ -114,11 +116,7 @@ fn main() {
     app.insert_resource(settings.panels);
     app.insert_resource(settings.fly_keys);
     let target = address.unwrap_or(settings.home);
-    app.world_mut().write_message(places::Travel {
-        target,
-        from_portal: false,
-        crossing: None,
-    });
+    app.world_mut().write_message(places::Travel::to(target));
     app.run();
 }
 
