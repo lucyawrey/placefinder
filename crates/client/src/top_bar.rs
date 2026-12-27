@@ -454,8 +454,9 @@ fn show(
     });
     set("ring", &|e| {
         e.border_color = match (focused, failed) {
-            // The suggestions' outline goes around the address too.
+            // What the bar grows down to show has an outline that goes around the address too.
             (true, _) if !suggested.is_empty() => None,
+            (false, true) if bar.card => None,
             (true, _) => Some(Token::Accent),
             (false, true) => Some(Token::Danger),
             (false, false) => None,
