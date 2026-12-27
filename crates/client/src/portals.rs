@@ -348,11 +348,11 @@ fn name_source(portal: &manifest::Portal, here: &Address) -> Option<Address> {
         .map(|address| address.without_fragment())
 }
 
-/// Each address whose name a sign needs, once.
+/// Each address other than `here` whose name a sign needs, once.
 fn names_to_fetch(portals: &[manifest::Portal], here: &Address) -> Vec<Address> {
     let mut addresses = Vec::new();
     for address in portals.iter().filter_map(|p| name_source(p, here)) {
-        if !addresses.contains(&address) {
+        if address != *here && !addresses.contains(&address) {
             addresses.push(address);
         }
     }
@@ -750,6 +750,7 @@ mod tests {
             portal("b", Some("To B"), Sides::Both),
             portal("c", None, Sides::None),
             portal("d", None, Sides::Both),
+            portal("#e", None, Sides::Both),
         ];
         let expected = ["a", "d"].map(|t| here.resolve(t).unwrap());
         assert_eq!(names_to_fetch(&portals, &here), expected);

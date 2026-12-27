@@ -54,6 +54,15 @@ impl History {
         recent
     }
 
+    /// Notes a walk through a Portal to somewhere else in the current Place, which isn't a new
+    /// entry. Returns whether it was one.
+    fn moved_within(&mut self, address: &Address) -> bool {
+        let current = self.entries.get_mut(self.at);
+        let here = current.filter(|c| c.address.without_fragment() == address.without_fragment());
+        here.map(|current| current.address = address.clone())
+            .is_some()
+    }
+
     /// Notes an arrival, at an entry the player went back or forward to, or else a new one.
     fn arrive(&mut self, address: &Address, name: &str, entry: Option<usize>, left: Pose) {
         let current = self.entries.get_mut(self.at);
@@ -89,6 +98,9 @@ fn record(
     let (Some(arrived), Some(current)) = (arrived.read().last(), &status.current) else {
         return;
     };
+    if arrived.crossing.is_some() && history.moved_within(&current.address) {
+        return;
+    }
     let (transform, player) = *player;
     let left = left(transform.translation, player.yaw(), arrived.crossing);
     let name = &arrived.manifest.name;
@@ -179,6 +191,29 @@ mod tests {
             addresses.collect::<Vec<_>>(),
             [example(""), example("ui-test")]
         );
+    }
+
+    #[test]
+    fn walking_through_a_portal_within_a_place_isnt_a_new_entry() {
+        let mut app = app();
+        travel(&mut app, &example("meadow"));
+        travel(&mut app, &example(""));
+        app.world_mut().write_message(Travel {
+            from_portal: true,
+            crossing: Some(Crossing {
+                half_size: Vec2::ONE,
+                offset: Vec3::ZERO,
+                yaw: 0.0,
+                velocity: Vec3::NEG_Z,
+            }),
+            ..Travel::to("#meadow")
+        });
+        app.update();
+        let there = example("") + "#meadow";
+        assert_eq!(current(&app), there);
+        // Loading it again there adds nothing either.
+        travel(&mut app, &there);
+        assert_eq!(app.world().resource::<History>().entries.len(), 2);
     }
 
     #[test]
