@@ -89,7 +89,7 @@ fn read() -> Tree {
 
 fn spawn(mut commands: Commands) {
     let mut tree = read();
-    let list = Suggestions::add(&mut tree, "home", "homes");
+    let list = Suggestions::add(&mut tree, "home", "homes", 30.0);
     let all = tree.root();
     commands.spawn((
         Name::new("Settings"),

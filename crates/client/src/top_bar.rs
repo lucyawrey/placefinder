@@ -97,7 +97,7 @@ fn read() -> (Tree, TopBar, Suggestions, Pieces) {
     }
     let buttons = find(&tree, "window_buttons");
     tree.update(buttons, |e| e.hidden = cfg!(target_os = "macos"));
-    let list = Suggestions::add(&mut tree, "address", "suggestions");
+    let list = Suggestions::add(&mut tree, "address", "suggestions", 44.0);
     let pieces = ["left", "middle", "right", "suggestions", "failed"].map(|id| find(&tree, id));
     let bar = TopBar {
         card: false,

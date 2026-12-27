@@ -57,13 +57,16 @@ impl Suggestion {
 }
 
 impl Suggestions {
-    /// Adds the rows to the element `list`, for the text input `input`.
-    pub fn add(tree: &mut Tree, input: &str, list: &str) -> Self {
+    /// Adds the rows to the element `list`, for the text input `input`. `height` is a row's, in
+    /// logical pixels.
+    pub fn add(tree: &mut Tree, input: &str, list: &str, height: f32) -> Self {
         let (input, list) = (find(tree, input), find(tree, list));
         Suggestions {
             input,
             list,
-            rows: (0..MOST_SUGGESTED).map(|_| add_row(tree, list)).collect(),
+            rows: (0..MOST_SUGGESTED)
+                .map(|_| add_row(tree, list, height))
+                .collect(),
             shown: Vec::new(),
             picked: None,
             around: false,
@@ -160,7 +163,7 @@ pub fn pick(
     }
 }
 
-fn add_row(tree: &mut Tree, list: Id) -> Row {
+fn add_row(tree: &mut Tree, list: Id, height: f32) -> Row {
     use ui::{Align, Direction, Length, Space, TextSize};
     let row = tree.append(
         list,
@@ -171,9 +174,9 @@ fn add_row(tree: &mut Tree, list: Id) -> Row {
             direction: Some(Direction::Horizontal),
             align: Some(Align::Center),
             gap: Some(Space::M),
-            padding: Some(Space::S),
-            height: Some(Length::Px(44.0)),
-            radius: Some(Space::Px(14.0)),
+            padding: Some(Space::Px(height / 6.0)),
+            height: Some(Length::Px(height)),
+            radius: Some(Space::Px(height / 3.0)),
             ..Element::new(Kind::Box)
         },
     );
