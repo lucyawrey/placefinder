@@ -537,16 +537,32 @@ fn draw_element(
         if words_inside {
             entity.insert(Text::new(element.text.clone()));
         }
+        let fill = fill_look.shade(fill);
+        let mut shadows = vec![];
         if element.shadow {
-            entity.insert(BoxShadow::new(
-                Color::BLACK.with_alpha(0.25),
-                px(0),
-                px(8),
-                px(0),
-                px(24),
-            ));
-        } else {
+            shadows.push(ShadowStyle {
+                color: Color::BLACK.with_alpha(0.25),
+                x_offset: px(0),
+                y_offset: px(8),
+                spread_radius: px(0),
+                blur_radius: px(24),
+            });
+        }
+        // Bevy fills only up to the border's inner edge, so on rounded corners what's behind shows
+        // through between the two. This puts the fill under half of the border as well.
+        if let Some(border) = element.border.filter(|_| fill.is_fully_opaque()) {
+            shadows.push(ShadowStyle {
+                color: fill,
+                x_offset: px(0),
+                y_offset: px(0),
+                spread_radius: px(-theme.space(border)),
+                blur_radius: px(0.25),
+            });
+        }
+        if shadows.is_empty() {
             entity.remove::<BoxShadow>();
+        } else {
+            entity.insert(BoxShadow(shadows));
         }
     }
     if inline || words_inside || matches!(kind, Kind::TextInput | Kind::Icon) {
