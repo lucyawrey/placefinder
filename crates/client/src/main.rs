@@ -119,6 +119,7 @@ fn main() {
     }
     // After `LogPlugin`, so a broken settings file is logged.
     let settings = settings::read();
+    app.insert_resource(history::History::read());
     app.insert_resource(settings.panels);
     app.insert_resource(settings.keybinds);
     app.insert_resource(settings.saving);

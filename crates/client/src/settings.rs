@@ -79,12 +79,15 @@ fn write(path: &Path, field: &str, value: &str) -> Result<(), String> {
     parse(path, &old)?;
     let new = with_field(&old, field, value);
     parse(path, &new)?;
-    let folder = path.parent().expect("a file is in a folder");
-    let written = path.with_extension("con.new");
-    std::fs::create_dir_all(folder)
-        .and_then(|()| std::fs::write(&written, new))
-        .and_then(|()| std::fs::rename(&written, path))
-        .map_err(|e| e.to_string())
+    replace(path, &new).map_err(|e| e.to_string())
+}
+
+/// Writes a file in one step, so it's never left half written.
+pub fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    let written = path.with_added_extension("new");
+    std::fs::create_dir_all(path.parent().expect("a file is in a folder"))?;
+    std::fs::write(&written, text)?;
+    std::fs::rename(&written, path)
 }
 
 /// `text` with the field's value replaced on its line, or with a line for it added.

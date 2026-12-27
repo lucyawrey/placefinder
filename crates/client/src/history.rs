@@ -1,9 +1,12 @@
+use std::path::PathBuf;
+
 use bevy::prelude::*;
 use place::Address;
 
 use crate::places::{Arrived, Status, Traveling};
 use crate::player::{Arriving, Player};
 use crate::portals::{Crossing, Pose};
+use crate::settings::replace;
 
 /// Keeps the Places the player has been to, for going back and forward through them.
 pub struct HistoryPlugin;
@@ -21,11 +24,21 @@ pub struct History {
     entries: Vec<Entry>,
     /// The current Place's entry.
     at: usize,
+    recent: Vec<Recent>,
+    /// Where the recent Places are kept. `None` keeps them only until the app closes.
+    file: Option<PathBuf>,
 }
+
+pub struct Recent {
+    /// Without a fragment.
+    pub address: Address,
+    pub name: String,
+}
+
+const MOST_RECENT: usize = 20;
 
 pub struct Entry {
     pub address: Address,
-    pub name: String,
     /// Where the player was when they last left, if they've left.
     pub left: Option<Pose>,
 }
@@ -43,15 +56,50 @@ impl History {
         (self.at + 1 < self.entries.len()).then_some(self.at + 1)
     }
 
-    /// The Places been to, latest first, each once.
-    pub fn recent(&self) -> Vec<&Entry> {
-        let mut recent: Vec<&Entry> = Vec::new();
-        for entry in self.entries.iter().rev() {
-            if recent.iter().all(|r| r.address != entry.address) {
-                recent.push(entry);
-            }
+    /// With the recent Places from the last time the app was open.
+    pub fn read() -> Self {
+        let file = crate::folders::config().map(|folder| folder.join("recent.txt"));
+        Self::read_from(file)
+    }
+
+    fn read_from(file: Option<PathBuf>) -> Self {
+        let text = file.as_ref().map(std::fs::read_to_string);
+        let text = text.and_then(Result::ok).unwrap_or_default();
+        let recent = (text.lines())
+            .filter_map(|line| {
+                let (address, name) = line.split_once('\t')?;
+                Some(Recent {
+                    address: Address::parse(address).ok()?,
+                    name: name.into(),
+                })
+            })
+            .collect();
+        History {
+            recent,
+            file,
+            ..default()
         }
-        recent
+    }
+
+    /// The Places been to, latest first, each once.
+    pub fn recent(&self) -> &[Recent] {
+        &self.recent
+    }
+
+    fn visit(&mut self, address: &Address, name: &str) {
+        let address = address.without_fragment();
+        self.recent.retain(|r| r.address != address);
+        // Each has one line in the file, with a tab after its address.
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.recent.insert(0, Recent { address, name });
+        self.recent.truncate(MOST_RECENT);
+        let Some(file) = &self.file else { return };
+        let text: String = (self.recent.iter())
+            .map(|r| format!("{}\t{}\n", r.address, r.name))
+            .collect();
+        if let Err(e) = replace(file, &text) {
+            error!("couldn't write {}: {e}", file.display());
+        }
     }
 
     /// Notes a walk through a Portal to somewhere else in the current Place, which isn't a new
@@ -64,7 +112,7 @@ impl History {
     }
 
     /// Notes an arrival, at an entry the player went back or forward to, or else a new one.
-    fn arrive(&mut self, address: &Address, name: &str, entry: Option<usize>, left: Pose) {
+    fn arrive(&mut self, address: &Address, entry: Option<usize>, left: Pose) {
         let current = self.entries.get_mut(self.at);
         if entry.is_none() && current.as_ref().is_some_and(|c| c.address == *address) {
             return;
@@ -79,7 +127,6 @@ impl History {
         self.entries.truncate(self.at + 1);
         self.entries.push(Entry {
             address: address.clone(),
-            name: name.into(),
             left: None,
         });
         self.at = self.entries.len() - 1;
@@ -103,8 +150,8 @@ fn record(
     }
     let (transform, player) = *player;
     let left = left(transform.translation, player.yaw(), arrived.crossing);
-    let name = &arrived.manifest.name;
-    history.arrive(&current.address, name, arrived.entry, left);
+    history.visit(&current.address, &arrived.manifest.name);
+    history.arrive(&current.address, arrived.entry, left);
 }
 
 /// Where the player left from: where they stood, or in front of the Portal they stepped into, on
@@ -229,6 +276,32 @@ mod tests {
         assert_eq!(app.world().resource::<Status>().loading, None);
         assert_eq!(current(&app), example(""));
         assert_eq!(app.world().resource::<History>().entries.len(), 1);
+    }
+
+    #[test]
+    fn recent_places_are_there_the_next_time_latest_first() {
+        let folder =
+            std::env::temp_dir().join(format!("placefinder-recent-{}", std::process::id()));
+        let file = Some(folder.join("recent.txt"));
+        let mut history = History::read_from(file.clone());
+        for (address, name) in [
+            ("place://a.com/x", "X"),
+            ("place://a.com/y", "Two\tY"),
+            ("place://a.com/x#door", "X"),
+        ] {
+            history.visit(&Address::parse(address).unwrap(), name);
+        }
+        let again = History::read_from(file);
+        std::fs::remove_dir_all(folder).unwrap();
+        let recent = again
+            .recent()
+            .iter()
+            .map(|r| (r.address.to_string(), &*r.name));
+        let expected = [("place://a.com/x", "X"), ("place://a.com/y", "Two Y")];
+        assert_eq!(
+            recent.collect::<Vec<_>>(),
+            expected.map(|(address, name)| (address.into(), name))
+        );
     }
 
     #[test]

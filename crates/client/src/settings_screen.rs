@@ -150,7 +150,7 @@ fn hear_key(
 /// The Places to offer for Home: the current one, then recent ones, without the one it is.
 fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
     let current = (status.current.iter()).map(|c| (&c.manifest.name, &c.address, IconName::Locate));
-    let recent = (history.recent().into_iter()).map(|e| (&e.name, &e.address, IconName::Clock));
+    let recent = (history.recent().iter()).map(|e| (&e.name, &e.address, IconName::Clock));
     let mut found: Vec<Suggestion> = Vec::new();
     for (name, address, icon) in current.chain(recent) {
         let address = address.without_fragment().to_string();
