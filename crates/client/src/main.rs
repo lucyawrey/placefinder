@@ -18,6 +18,7 @@ mod player;
 mod portals;
 mod ready;
 mod settings;
+mod settings_screen;
 mod sky;
 mod source;
 mod theme;
@@ -103,6 +104,7 @@ fn main() {
         labels::LabelsPlugin,
         sky::SkyPlugin,
         top_bar::TopBarPlugin,
+        settings_screen::SettingsScreenPlugin,
         frame::FramePlugin,
         mouse_capture::MouseCapturePlugin,
         ui::UiPlugin,
@@ -117,6 +119,7 @@ fn main() {
     let settings = settings::read();
     app.insert_resource(settings.panels);
     app.insert_resource(settings.fly_keys);
+    app.insert_resource(settings.saving);
     let target = address.unwrap_or_else(|| settings.home.clone());
     app.insert_resource(settings::Home(settings.home));
     app.world_mut().write_message(places::Travel::to(target));

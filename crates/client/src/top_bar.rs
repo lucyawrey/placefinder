@@ -16,6 +16,7 @@ use crate::places::{Status, Stop, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::PlaceNames;
 use crate::settings::Home;
+use crate::settings_screen::SettingsOpen;
 use crate::theme::{ThemeFonts, green_islands};
 
 /// The floating bar over the Place, drawn by the UI system from `top_bar.cml`.
@@ -25,6 +26,7 @@ impl Plugin for TopBarPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ThemeFonts>()
             .init_resource::<Home>()
+            .init_resource::<SettingsOpen>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
@@ -41,7 +43,7 @@ pub const BOTTOM: f32 = 56.0;
 
 /// The pieces of a root that float over the Place, which clicks on don't reach.
 #[derive(Component)]
-pub struct Pieces(Vec<Id>);
+pub struct Pieces(pub Vec<Id>);
 
 #[derive(Component)]
 pub struct TopBar {
@@ -74,19 +76,22 @@ struct Row {
 
 /// Lighter than `Muted`, which is hard to read in the addresses' small, thin letters.
 const ADDRESS: Token = Token::Rgb(203, 208, 196);
+/// The address's piece, in logical pixels, and the most that the pieces beside it take.
+const ADDRESS_WIDTH: f32 = 560.0;
+const BESIDE_ADDRESS: f32 = 420.0;
 const MOST_SUGGESTED: usize = 5;
 /// A longer name of a Place is cut short, in characters.
 const LONGEST_NAME: usize = 28;
 /// How many of the address's characters fit in a suggestion without a name.
 const LONGEST_ADDRESS: usize = 60;
 
-fn find(tree: &Tree, id: &str) -> Id {
+pub fn find(tree: &Tree, id: &str) -> Id {
     tree.find(id)
-        .unwrap_or_else(|| panic!("top_bar.cml has no {id}"))
+        .unwrap_or_else(|| panic!("the UI's file has no {id}"))
 }
 
 /// Changes an element, only if that makes a difference, as a changed one is drawn again.
-fn change(tree: &mut Tree, id: Id, change: impl FnOnce(&mut Element)) {
+pub fn change(tree: &mut Tree, id: Id, change: impl FnOnce(&mut Element)) {
     let mut element = tree.element(id).clone();
     change(&mut element);
     if element != *tree.element(id) {
@@ -102,6 +107,7 @@ fn read() -> (Tree, TopBar, Pieces) {
         ("forward", Text::forward),
         ("home", Text::home),
         ("why", Text::why_failed),
+        ("settings", Text::settings),
         ("minimize", Text::minimize_window),
         ("maximize", Text::maximize_window),
         ("close", Text::close_window),
@@ -190,6 +196,8 @@ fn spawn(mut commands: Commands) {
             width: percent(100),
             ..default()
         },
+        // Over the settings.
+        GlobalZIndex(2),
         // Clicks between its pieces reach the Place.
         Pickable::IGNORE,
         UiRoot {
@@ -206,7 +214,7 @@ fn spawn(mut commands: Commands) {
 }
 
 /// Does what's pressed or typed asks for.
-fn act(
+pub fn act(
     mut events: MessageReader<Event>,
     bar: Single<(Entity, &UiRoot, &Drawn, &mut TopBar)>,
     mut status: ResMut<Status>,
@@ -214,6 +222,7 @@ fn act(
     home: Res<Home>,
     keys: Res<ButtonInput<KeyCode>>,
     mut focus: ResMut<InputFocus>,
+    mut settings: ResMut<SettingsOpen>,
     mut player: Option<Single<&mut Player>>,
     mut window: Option<Single<&mut Window, With<PrimaryWindow>>>,
     mut maximize: MessageWriter<Maximize>,
@@ -256,6 +265,7 @@ fn act(
                         }
                     }
                 }
+                "settings" => settings.0 = !settings.0,
                 "minimize" => {
                     if let Some(window) = &mut window {
                         window.set_minimized(true);
@@ -324,7 +334,7 @@ fn picks_first(typed: &str) -> bool {
 
 impl TopBar {
     /// Whether the address or a suggestion has focus.
-    fn focused(&self, ui: &UiRoot, drawn: &Drawn, focus: &InputFocus) -> bool {
+    pub fn focused(&self, ui: &UiRoot, drawn: &Drawn, focus: &InputFocus) -> bool {
         let address = find(&ui.tree, "address");
         focus.get().is_some_and(|focused| {
             self.rows
@@ -398,7 +408,9 @@ fn show(
     names: Res<PlaceNames>,
     player: Option<Single<&Player>>,
     lights: Res<Lights>,
+    settings: Res<SettingsOpen>,
     focus: Res<InputFocus>,
+    window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let (mut ui, drawn, mut bar) = bar.into_inner();
     let focused = bar.focused(&ui, drawn, &focus);
@@ -424,6 +436,8 @@ fn show(
         let id = find(tree, id);
         change(tree, id, to);
     };
+    let width = (window.width() - BESIDE_ADDRESS).clamp(0.0, ADDRESS_WIDTH);
+    set("middle", &|e| e.width = Some(ui::Length::Px(width)));
     set("window_buttons_space", &|e| e.hidden = !lights.0);
     for (button, icon, entry) in [
         ("back", "back_icon", history.back()),
@@ -484,8 +498,8 @@ fn show(
     });
 
     let noclip = mode == Mode::Noclip;
+    set("flying_room", &|e| e.hidden = mode == Mode::Walking);
     set("flying", &|e| {
-        e.hidden = mode == Mode::Walking;
         let text = match noclip {
             true => Text::stop_noclip,
             false => Text::stop_flying,
@@ -501,8 +515,12 @@ fn show(
     set("flying_text", &|e| {
         e.text = if noclip { "Noclip" } else { "Flying" }.into();
     });
-    let mac = cfg!(target_os = "macos");
-    set("right", &|e| e.hidden = mac && mode == Mode::Walking);
+    set("settings", &|e| {
+        e.background = settings.0.then_some(Token::Raised);
+    });
+    set("settings_icon", &|e| {
+        e.color = settings.0.then_some(Token::Accent);
+    });
 
     set("suggestions", &|e| e.hidden = suggested.is_empty());
     for (at, row) in bar.rows.iter().enumerate() {
@@ -583,7 +601,7 @@ fn move_line(
 }
 
 /// Starts each Place's page below the bar, with the page's background behind the bar.
-fn make_room(mut pages: Query<&mut Node, (With<UiRoot>, Without<TopBar>)>) {
+fn make_room(mut pages: Query<&mut Node, (With<UiRoot>, Without<Pieces>)>) {
     for mut page in &mut pages {
         if page.padding.top != px(HEIGHT) {
             page.padding.top = px(HEIGHT);

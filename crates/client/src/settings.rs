@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bevy::log::error;
 use bevy::prelude::{KeyCode, Resource};
@@ -37,6 +37,88 @@ pub struct Settings {
     pub home: String,
     pub panels: PanelSizes,
     pub fly_keys: FlyKeys,
+    pub saving: Saving,
+}
+
+/// Writes changed settings to `settings.con`.
+#[derive(Resource, Default)]
+pub struct Saving {
+    /// `None` saves nothing.
+    path: Option<PathBuf>,
+    /// Why the file couldn't be read or written last.
+    pub problem: Option<String>,
+}
+
+impl Saving {
+    pub fn text(&mut self, field: &str, value: &str) {
+        let value = value.replace('\\', "\\\\").replace('"', "\\\"");
+        self.save(field, &format!("\"{value}\""));
+    }
+
+    /// Keeps one decimal.
+    pub fn number(&mut self, field: &str, value: f32) {
+        self.save(field, &format!("{value:.1}"));
+    }
+
+    fn save(&mut self, field: &str, value: &str) {
+        if let Some(path) = &self.path {
+            self.problem = write(path, field, value).err();
+        }
+    }
+}
+
+/// Changes one field, and leaves the file alone if it's broken or would be.
+fn write(path: &Path, field: &str, value: &str) -> Result<(), String> {
+    // Renaming onto a link would replace the link instead of the file it leads to.
+    let path = &path.canonicalize().unwrap_or_else(|_| path.into());
+    let old = read_text(path)?;
+    parse(path, &old)?;
+    let new = with_field(&old, field, value);
+    parse(path, &new)?;
+    let folder = path.parent().expect("a file is in a folder");
+    let written = path.with_extension("con.new");
+    std::fs::create_dir_all(folder)
+        .and_then(|()| std::fs::write(&written, new))
+        .and_then(|()| std::fs::rename(&written, path))
+        .map_err(|e| e.to_string())
+}
+
+/// `text` with the field's value replaced on its line, or with a line for it added.
+fn with_field(text: &str, field: &str, value: &str) -> String {
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let old = (line.trim_start().strip_prefix(field))
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+            .map(str::trim_start);
+        if let Some(old) = old {
+            let at = start + line.len() - old.len();
+            return format!("{}{value}{}", &text[..at], &old[value_end(old)..])
+                + &text[start + line.len()..];
+        }
+        start += line.len();
+    }
+    let gap = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{text}{gap}{field} = {value}\n")
+}
+
+/// Where a string or number at the start of `text` ends.
+fn value_end(text: &str) -> usize {
+    let Some(string) = text.strip_prefix('"') else {
+        return text
+            .find(|c: char| c.is_whitespace() || c == ',' || c == '/')
+            .unwrap_or(text.len());
+    };
+    let mut escaped = false;
+    let end = string.find(|c| {
+        let ends = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        ends
+    });
+    end.map_or(text.len(), |end| end + 2)
 }
 
 /// The VR panel's size and distance from the head: the menu panel in Places with a scene, and
@@ -95,36 +177,44 @@ pub fn read() -> Settings {
 }
 
 fn read_from(path: &Path) -> Settings {
-    let file = match std::fs::read_to_string(path) {
-        Ok(text) => parse(path, &text),
-        Err(e) if e.kind() == ErrorKind::NotFound => File::default(),
+    let (file, problem) = match read_text(path).and_then(|text| parse(path, &text)) {
+        Ok(file) => (file, None),
         Err(e) => {
             error!("couldn't read {}: {e}", path.display());
-            File::default()
+            (File::default(), Some(e))
         }
     };
-    from_file(file, path)
+    let mut settings = from_file(file, path);
+    settings.saving = Saving {
+        path: Some(path.into()),
+        problem,
+    };
+    settings
 }
 
-fn parse(path: &Path, text: &str) -> File {
+/// The file's text, empty if there's no file.
+fn read_text(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        read => read.map_err(|e| e.to_string()),
+    }
+}
+
+fn parse(path: &Path, text: &str) -> Result<File, String> {
     let files = MemFiles(HashMap::from([(
         "settings/settings.check".into(),
         CLASS.into(),
     )]));
-    match check_serde::from_str_with_class::<File>(
+    check_serde::from_str_with_class::<File>(
         &files,
         "settings/",
         "settings",
         &path.display().to_string(),
         text,
         "settings.Settings",
-    ) {
-        Ok((file, _)) => file,
-        Err(e) => {
-            error!("invalid {}: {e}", path.display());
-            File::default()
-        }
-    }
+    )
+    .map(|(file, _)| file)
+    .map_err(|e| e.to_string())
 }
 
 fn from_file(file: File, path: &Path) -> Settings {
@@ -151,6 +241,7 @@ fn from_file(file: File, path: &Path) -> Settings {
     };
     Settings {
         home,
+        saving: Saving::default(),
         fly_keys: fly_keys(file.fly_key, file.noclip_key, path),
         panels: PanelSizes {
             menu: size(
@@ -192,8 +283,13 @@ fn fly_keys(fly: Option<String>, noclip: Option<String>, path: &Path) -> FlyKeys
     keys
 }
 
+/// The letter on a key, as `settings.con` has it.
+pub fn letter(key: KeyCode) -> Option<String> {
+    Some(format!("{key:?}").strip_prefix("Key")?.into())
+}
+
 /// The key for a letter that walking doesn't use.
-fn free_key(letter: &str) -> Option<KeyCode> {
+pub fn free_key(letter: &str) -> Option<KeyCode> {
     use KeyCode::*;
     let free = [
         KeyB, KeyC, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ,
@@ -207,7 +303,7 @@ fn free_key(letter: &str) -> Option<KeyCode> {
 mod tests {
     use super::*;
 
-    fn read_text(name: &str, text: Option<&str>) -> Settings {
+    fn settings_from(name: &str, text: Option<&str>) -> Settings {
         let dir = std::env::temp_dir().join(format!("placefinder-settings-test-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -219,7 +315,7 @@ mod tests {
     }
 
     fn home_from(name: &str, text: Option<&str>) -> String {
-        read_text(name, text).home
+        settings_from(name, text).home
     }
 
     #[test]
@@ -246,7 +342,7 @@ mod tests {
     #[test]
     fn flying_uses_the_letters_set_or_its_own_when_they_cant_be_used() {
         let keys = |text: &str| {
-            let keys = read_text("fly-keys", Some(text)).fly_keys;
+            let keys = settings_from("fly-keys", Some(text)).fly_keys;
             (keys.fly, keys.noclip)
         };
         let default = (KeyCode::KeyF, KeyCode::KeyV);
@@ -262,7 +358,7 @@ mod tests {
 
     #[test]
     fn panel_sizes_default_unless_set_above_zero() {
-        let panels = read_text(
+        let panels = settings_from(
             "panels",
             Some("menu_panel_width = 2.0\nui_place_panel_distance = -1.0"),
         )
@@ -271,5 +367,37 @@ mod tests {
         assert_eq!(panels.menu.width, 2.0);
         assert_eq!(panels.menu.distance, default.menu.distance);
         assert_eq!(panels.ui_place, default.ui_place);
+    }
+
+    #[test]
+    fn saving_a_field_keeps_the_rest_of_the_file() {
+        let saved = |name: &str, text: Option<&str>| {
+            let mut saving = settings_from(name, text).saving;
+            saving.text("home", r"C:\a");
+            saving.number("menu_panel_width", 0.9);
+            assert_eq!(saving.problem, None);
+            std::fs::read_to_string(saving.path.unwrap()).unwrap()
+        };
+        let new = "home = \"C:\\\\a\"\nmenu_panel_width = 0.9\n";
+        assert_eq!(saved("save-new", None), new);
+        assert_eq!(
+            saved(
+                "save-old",
+                Some(
+                    "// Mine\nfly_key = \"G\"\n  home = \"place://a.com\" // work\nmenu_panel_width = 2"
+                )
+            ),
+            "// Mine\nfly_key = \"G\"\n  home = \"C:\\\\a\" // work\nmenu_panel_width = 0.9"
+        );
+    }
+
+    #[test]
+    fn a_broken_file_isnt_overwritten() {
+        let mut saving = settings_from("save-broken", Some("home = 3")).saving;
+        assert!(saving.problem.is_some());
+        saving.text("fly_key", "G");
+        assert!(saving.problem.is_some());
+        let text = std::fs::read_to_string(saving.path.unwrap()).unwrap();
+        assert_eq!(text, "home = 3");
     }
 }

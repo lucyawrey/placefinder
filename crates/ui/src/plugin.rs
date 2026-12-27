@@ -64,6 +64,7 @@ impl Plugin for UiPlugin {
             .add_observer(submit)
             .add_observer(toggle)
             .add_observer(slide)
+            .add_observer(slider_released)
             .add_observer(open_select);
     }
 }
@@ -126,6 +127,8 @@ pub enum EventKind {
     Activate,
     /// A control's value changed: typing in a text input, or using a toggle, select or slider.
     Change(Value),
+    /// A slider was let go, or moved without dragging, at this value.
+    Settle(f32),
     /// Enter was pressed in a text input, which holds this text.
     Submit(String),
 }
@@ -980,6 +983,7 @@ fn node(element: &Element, theme: &Theme) -> Node {
         _ => (None, None),
     };
     let (default_direction, default_gap, default_align) = match element.kind {
+        Kind::Toggle if element.text.is_empty() => (Direction::Horizontal, None, Align::Center),
         Kind::Toggle => (Direction::Horizontal, Some(Space::S), Align::Center),
         Kind::Select if element.row => (Direction::Horizontal, None, Align::Stretch),
         _ => (Direction::Vertical, None, Align::Stretch),
@@ -1390,10 +1394,10 @@ fn toggle(
     change: On<ValueChange<bool>>,
     drawn: Query<&Draws>,
     mut roots: Query<&mut UiRoot>,
-    events: MessageWriter<Event>,
+    mut events: MessageWriter<Event>,
 ) {
     let checked = change.value;
-    record(change.source, &drawn, &mut roots, events, |e| {
+    record(change.source, &drawn, &mut roots, &mut events, |e| {
         e.checked = checked;
         Value::Bool(checked)
     });
@@ -1403,10 +1407,10 @@ fn slide(
     change: On<ValueChange<f32>>,
     drawn: Query<&Draws>,
     mut roots: Query<&mut UiRoot>,
-    events: MessageWriter<Event>,
+    mut events: MessageWriter<Event>,
 ) {
     let value = change.value;
-    record(change.source, &drawn, &mut roots, events, |e| {
+    record(change.source, &drawn, &mut roots, &mut events, |e| {
         let snapped = if e.step > 0.0 {
             e.min + ((value - e.min) / e.step).round() * e.step
         } else {
@@ -1415,6 +1419,41 @@ fn slide(
         e.value = Value::Number(snapped.clamp(e.min, e.max));
         e.value.clone()
     });
+    if change.is_final {
+        settle(change.source, &drawn, &roots, events);
+    }
+}
+
+/// A click on a slider's line, without dragging, is never reported as final.
+fn slider_released(
+    released: On<Remove<Pressed>>,
+    drawn: Query<&Draws>,
+    roots: Query<&mut UiRoot>,
+    events: MessageWriter<Event>,
+) {
+    settle(released.entity, &drawn, &roots, events);
+}
+
+fn settle(
+    slider: Entity,
+    drawn: &Query<&Draws>,
+    roots: &Query<&mut UiRoot>,
+    mut events: MessageWriter<Event>,
+) {
+    let Ok(draws) = drawn.get(slider) else {
+        return;
+    };
+    let Ok(ui) = roots.get(draws.root) else {
+        return;
+    };
+    if !ui.tree.contains(draws.id) || ui.tree.element(draws.id).kind != Kind::Slider {
+        return;
+    }
+    events.write(Event {
+        root: draws.root,
+        element: draws.id,
+        kind: EventKind::Settle(slider_value(ui.tree.element(draws.id))),
+    });
 }
 
 /// Applies a control's change to its element and reports the new value.
@@ -1422,7 +1461,7 @@ fn record(
     source: Entity,
     drawn: &Query<&Draws>,
     roots: &mut Query<&mut UiRoot>,
-    mut events: MessageWriter<Event>,
+    events: &mut MessageWriter<Event>,
     change: impl FnOnce(&mut Element) -> Value,
 ) {
     let Ok(draws) = drawn.get(source) else {

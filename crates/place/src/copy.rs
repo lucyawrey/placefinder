@@ -26,6 +26,16 @@ macro_rules! texts {
 }
 
 texts! {
+    settings,
+    close_settings,
+    settings_controls,
+    settings_general,
+    settings_vr,
+    change_key,
+    press_key,
+    key_taken,
+    flying_locked,
+    settings_not_saved,
     empty_address,
     address_without_host,
     bad_port,

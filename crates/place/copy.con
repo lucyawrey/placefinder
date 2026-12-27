@@ -20,6 +20,18 @@ close_window = "[button that closes the window]"
 load_failed = "[title: this Place didn't load]"
 try_again = "[try again]"
 
+// Settings
+settings = "[settings]"
+close_settings = "[button that closes settings]"
+settings_controls = "[controls]"
+settings_general = "[general]"
+settings_vr = "[VR]"
+change_key = "[button that changes a key]"
+press_key = "[press the new key]"
+key_taken = "[that key can't be used, or another control has it]"
+flying_locked = "[reason: this Place locks movement]"
+settings_not_saved = "[settings.con couldn't be read or written, so changes aren't saved: {error}]"
+
 // Loading a Place
 file_outside_place = "[a file path outside the Place: {path}]"
 file_not_found = "[a file that wasn't found: {path}]"

@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use crate::loading::{Loading, loading};
 use crate::panels::{self, Panel};
-use crate::places::Arrived;
+use crate::places::{Arrived, Status};
 use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Showing, Walking};
 use crate::portals::{LastEye, Looks, Pose};
 use crate::settings::PanelSizes;
@@ -66,6 +66,7 @@ impl Plugin for VrPlugin {
                         recenter,
                         point,
                         summon,
+                        resize_panel.run_if(resource_changed::<PanelSizes>),
                         scroll,
                         turn.run_if(not(loading)),
                         walk,
@@ -768,6 +769,23 @@ fn summon(
         panel.close(&mut pointer);
     } else {
         panel.open(&head, &mut transforms);
+    }
+}
+
+/// Shows the open menu panel at the size and distance just set.
+fn resize_panel(
+    sizes: Res<PanelSizes>,
+    status: Res<Status>,
+    head: Single<&GlobalTransform, With<Head>>,
+    mut panel: ResMut<Panel>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let has_scene = (status.current.as_ref()).is_some_and(|c| c.manifest.spawn.is_some());
+    if has_scene {
+        panel.size = sizes.menu;
+        if panel.open {
+            panel.open(&head, &mut transforms);
+        }
     }
 }
 
