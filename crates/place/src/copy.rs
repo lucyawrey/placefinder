@@ -29,6 +29,7 @@ texts! {
     settings,
     close_settings,
     settings_controls,
+    settings_movement,
     settings_general,
     settings_vr,
     change_key,

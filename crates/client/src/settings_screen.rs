@@ -1,6 +1,5 @@
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
-use bevy::ui_widgets::ScrollIntoView;
 use bevy_mod_xr::session::{XrState, session_running};
 use place::{Address, Text};
 use ui::{Color as Token, Drawn, Event, EventKind, Length, Tree, UiRoot, Value};
@@ -37,14 +36,14 @@ impl Plugin for SettingsScreenPlugin {
 pub struct SettingsOpen(pub bool);
 
 /// The sheet's size in a window with room for it, in logical pixels.
-const SHEET: Vec2 = Vec2::new(880.0, 576.0);
+const SHEET: Vec2 = Vec2::new(880.0, 400.0);
 /// The least space beside it.
 const BESIDE: f32 = 16.0;
-const GROUPS: [&str; 3] = ["controls", "general", "vr"];
+const GROUPS: [&str; 4] = ["controls", "movement", "general", "vr"];
 
 #[derive(Component, Default)]
 struct SettingsScreen {
-    /// The index in `GROUPS` of the one last chosen.
+    /// The index in `GROUPS` of the one shown.
     group: usize,
     /// The field in `settings.con` that the next key pressed is for.
     hearing: Option<&'static str>,
@@ -59,10 +58,17 @@ struct SettingsScreen {
 fn read() -> Tree {
     let mut tree = ui::read("settings_screen.cml", include_str!("settings_screen.cml"))
         .expect("the settings' file reads");
+    let sheet = find(&tree, "sheet");
+    tree.update(sheet, |e| {
+        e.width = Some(Length::Px(SHEET.x));
+        e.height = Some(Length::Px(SHEET.y));
+    });
     for (id, text) in [
         ("title", Text::settings),
         ("controls_name", Text::settings_controls),
         ("controls_title", Text::settings_controls),
+        ("movement_name", Text::settings_movement),
+        ("movement_title", Text::settings_movement),
         ("general_name", Text::settings_general),
         ("general_title", Text::settings_general),
         ("vr_name", Text::settings_vr),
@@ -161,7 +167,6 @@ fn act(
     mut home: ResMut<Home>,
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
-    mut commands: Commands,
 ) {
     let (root, ui, drawn, mut screen) = screen.into_inner();
     let typed_home = find(&ui.tree, "home");
@@ -191,9 +196,6 @@ fn act(
                         .iter()
                         .position(|g| id.strip_prefix("to_") == Some(g));
                     screen.group = to.unwrap_or(screen.group);
-                    if let Some(entity) = drawn.entity(find(&ui.tree, GROUPS[screen.group])) {
-                        commands.trigger(ScrollIntoView { entity });
-                    }
                 }
             },
             _ => {}
@@ -264,15 +266,19 @@ fn show(
         return;
     }
     let space = computed.size() * computed.inverse_scale_factor();
-    let sheet = SHEET
-        .min(space - 2.0 * Vec2::new(BESIDE, HEIGHT))
-        .max(Vec2::ZERO);
-    set("sheet", &|e| {
-        e.width = Some(Length::Px(sheet.x));
-        e.height = Some(Length::Px(sheet.y));
-    });
+    // It isn't laid out yet in the frame it opens.
+    if space != Vec2::ZERO {
+        let sheet = SHEET
+            .min(space - 2.0 * Vec2::new(BESIDE, HEIGHT))
+            .max(Vec2::ZERO);
+        set("sheet", &|e| {
+            e.width = Some(Length::Px(sheet.x));
+            e.height = Some(Length::Px(sheet.y));
+        });
+    }
     for (at, group) in GROUPS.iter().enumerate() {
         let chosen = at == screen.group;
+        set(group, &|e| e.hidden = !chosen);
         set(&format!("to_{group}"), &|e| {
             e.background = chosen.then_some(Token::Raised);
         });
@@ -319,11 +325,18 @@ fn show(
         let (text, color) = match screen.hearing {
             Some(_) if screen.refused => (Text::key_taken.get(), Token::Danger),
             Some(_) => (Text::press_key.get(), Token::Muted),
-            None if locked => (Text::flying_locked.get(), Token::Muted),
             None => ("", Token::Muted),
         };
         e.text = text.into();
         e.color = Some(color);
+    });
+    set("movement_note", &|e| {
+        e.text = if locked {
+            Text::flying_locked.get()
+        } else {
+            ""
+        }
+        .into();
     });
 
     set("home", &|e| {
@@ -434,6 +447,22 @@ mod tests {
         assert_eq!(fly(&app), KeyCode::KeyG);
         tap(&mut app, KeyCode::Escape);
         assert!(!app.world().resource::<SettingsOpen>().0);
+    }
+
+    #[test]
+    fn choosing_a_group_shows_only_its_settings() {
+        let mut app = opened("");
+        for chosen in GROUPS {
+            send(&mut app, &format!("to_{chosen}"), EventKind::Activate);
+            let mut screens = app
+                .world_mut()
+                .query_filtered::<&UiRoot, With<SettingsScreen>>();
+            let tree = &screens.single(app.world()).unwrap().tree;
+            for group in GROUPS {
+                let hidden = tree.element(find(tree, group)).hidden;
+                assert_eq!(hidden, group != chosen, "{group} with {chosen} chosen");
+            }
+        }
     }
 
     #[test]

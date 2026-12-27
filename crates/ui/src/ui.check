@@ -92,6 +92,7 @@ enum IconName {
   Clock
   Ghost
   House
+  Keyboard
   Locate
   Maximize
   Menu
