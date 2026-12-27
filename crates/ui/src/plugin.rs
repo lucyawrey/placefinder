@@ -543,11 +543,12 @@ fn draw_element(
     }
     match kind {
         Kind::TextInput => {
+            let [red, green, blue] = theme.selection;
             entity.insert((
                 Editable,
                 TextCursorStyle {
                     color: theme.color(element::Color::Foreground),
-                    selection_color: theme.color(element::Color::Accent),
+                    selection_color: Color::srgb_u8(red, green, blue),
                     ..default()
                 },
             ));

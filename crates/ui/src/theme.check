@@ -10,6 +10,7 @@ class Theme(
   muted: Int[]
   accent: Int[]
   danger: Int[]
+  selection: Int[]
   spaces: Float[]
   text_sizes: Float[]
   button_text: Int[]? = None

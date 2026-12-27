@@ -22,6 +22,8 @@ pub struct Theme {
     pub muted: [u8; 3],
     pub accent: [u8; 3],
     pub danger: [u8; 3],
+    /// Behind selected text.
+    pub selection: [u8; 3],
     /// `Xxs` to `Xxl`, in pixels.
     pub spaces: [f32; 7],
     /// `S` to `Xl`, in pixels.
@@ -51,6 +53,7 @@ impl Default for Theme {
             muted: [150, 150, 160],
             accent: [90, 140, 240],
             danger: [240, 100, 100],
+            selection: [90, 140, 240],
             spaces: [2.0, 4.0, 8.0, 12.0, 16.0, 24.0, 32.0],
             text_sizes: [13.0, 16.0, 22.0, 32.0],
             button_text: None,
