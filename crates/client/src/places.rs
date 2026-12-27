@@ -1289,6 +1289,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn noclip_goes_back_to_what_it_was_turned_on_from() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        ticks(&mut app, 1);
+        for before in [Mode::Walking, Mode::Flying] {
+            put(&mut app, Vec3::new(0.0, 0.1, 4.0), before);
+            tap(&mut app, KeyCode::KeyV);
+            assert_eq!(player(&mut app).0, Mode::Noclip);
+            tap(&mut app, KeyCode::KeyV);
+            assert_eq!(player(&mut app).0, before);
+        }
+    }
+
+    #[test]
     fn walls_stop_a_flying_player_unless_in_noclip() {
         let mut app = walking_app();
         travel(&mut app, &example(""));
@@ -1303,8 +1317,8 @@ pub(crate) mod tests {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .release(KeyCode::KeyA);
-        put(&mut app, Vec3::new(-2.4, 0.1, -3.0), Mode::Noclip);
-        tap(&mut app, KeyCode::KeyV);
+        put(&mut app, Vec3::new(-2.4, 0.1, -3.0), Mode::Flying);
+        (0..2).for_each(|_| tap(&mut app, KeyCode::KeyV));
         assert_eq!(player(&mut app).0, Mode::Flying);
         assert_eq!(ticks(&mut app, 2)[1].x, -2.4);
         tap(&mut app, KeyCode::KeyF);

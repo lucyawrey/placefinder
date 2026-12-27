@@ -58,6 +58,8 @@ pub struct Player {
     input: Input,
     reach: f32,
     mode: Mode,
+    /// Whether noclip was turned on while flying.
+    flew: bool,
 }
 
 /// How the player moves.
@@ -139,13 +141,17 @@ impl Player {
         eye.rotation = Quat::from_rotation_x(self.pitch);
     }
 
-    /// Turns noclip on, or off to go on flying.
+    /// Turns noclip on, or off to go back to walking or flying, whichever it was turned on from.
     pub fn noclip(&mut self, on: bool) {
-        self.mode = match (self.mode, on) {
-            (_, true) => Mode::Noclip,
-            (Mode::Noclip, false) => Mode::Flying,
-            (mode, _) => mode,
-        };
+        match (self.mode, on) {
+            (Mode::Walking | Mode::Flying, true) => {
+                self.flew = self.mode == Mode::Flying;
+                self.mode = Mode::Noclip;
+            }
+            (Mode::Noclip, false) if self.flew => self.mode = Mode::Flying,
+            (Mode::Noclip, false) => self.fly(false),
+            _ => {}
+        }
     }
 
     pub fn standing(&self) -> bool {
@@ -255,6 +261,7 @@ fn spawn(mut commands: Commands) {
                 input: Input::default(),
                 reach: 0.0,
                 mode: Mode::default(),
+                flew: false,
             },
             Transform::default(),
             Visibility::default(),

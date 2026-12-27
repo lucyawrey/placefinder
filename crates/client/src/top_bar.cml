@@ -31,16 +31,12 @@
     </Box>
   </Box>
   <Box grow=true direction=Horizontal justify=End>
-    <Box id="right" direction=Horizontal align=Center height=Px(44.0) padding=Px(5.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true gap=Xs>
-      <Box id="flying" pressable=true focusable=true height=Px(32.0) direction=Horizontal gap=S align=Center background=Accent radius=Px(16.0) color=Background><Box width=Px(4.0)/><Icon id="flying_icon" icon=Navigation font_size=Px(16.0)/><Text id="flying_text" bold=true font_size=S/><Box width=Px(4.0)/></Box>
-      <Box id="window_buttons" direction=Horizontal gap=Xs align=Center>
-        <Box width=Px(3.0)/>
-        <Box direction=Horizontal gap=M>
-          <Box id="minimize" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=Minus font_size=Px(14.0)/></Box>
-          <Box id="maximize" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=Square font_size=Px(12.0)/></Box>
-          <Box id="close" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=X font_size=Px(14.0)/></Box>
-        </Box>
-        <Box width=Px(3.0)/>
+    <Box id="right" direction=Horizontal align=Center height=Px(44.0) padding=Px(9.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true gap=S>
+      <Box id="flying" pressable=true focusable=true height=Px(24.0) direction=Horizontal gap=Xs align=Center background=Accent radius=Px(12.0) color=Background><Box width=Px(4.0)/><Icon id="flying_icon" icon=Navigation font_size=Px(14.0)/><Text id="flying_text" bold=true font_size=S/><Box width=Px(5.0)/></Box>
+      <Box id="window_buttons" direction=Horizontal gap=S align=Center>
+        <Box id="minimize" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=Minus font_size=Px(14.0)/></Box>
+        <Box id="maximize" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=Square font_size=Px(12.0)/></Box>
+        <Box id="close" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=X font_size=Px(14.0)/></Box>
       </Box>
     </Box>
   </Box>
