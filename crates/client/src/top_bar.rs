@@ -144,9 +144,9 @@ fn add_row(tree: &mut Tree, list: Id) -> Row {
             direction: Some(Direction::Horizontal),
             align: Some(Align::Center),
             gap: Some(Space::M),
-            padding: Some(Space::M),
+            padding: Some(Space::S),
             height: Some(Length::Px(44.0)),
-            radius: Some(Space::M),
+            radius: Some(Space::Px(14.0)),
             ..Element::new(Kind::Box)
         },
     );
@@ -454,6 +454,8 @@ fn show(
     });
     set("ring", &|e| {
         e.border_color = match (focused, failed) {
+            // The suggestions' outline goes around the address too.
+            (true, _) if !suggested.is_empty() => None,
             (true, _) => Some(Token::Accent),
             (false, true) => Some(Token::Danger),
             (false, false) => None,
@@ -671,11 +673,11 @@ mod tests {
         };
         let (up, down) = (Key::ArrowUp, Key::ArrowDown);
         assert_eq!(after("e", &[]), Some(0));
-        assert_eq!(after("me", &[down.clone()]), Some(1));
+        assert_eq!(after("me", std::slice::from_ref(&down)), Some(1));
         assert_eq!(after("e", &[down.clone(), down.clone()]), Some(0));
-        assert_eq!(after("me", &[up.clone()]), Some(1));
+        assert_eq!(after("me", std::slice::from_ref(&up)), Some(1));
         assert_eq!(after("/", &[]), None);
-        assert_eq!(after("places/", &[up.clone()]), Some(1));
+        assert_eq!(after("places/", std::slice::from_ref(&up)), Some(1));
         assert_eq!(after("/", &[down, up]), None);
     }
 
