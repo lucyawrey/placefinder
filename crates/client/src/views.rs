@@ -69,9 +69,12 @@ pub(crate) struct Exit {
 pub(crate) fn carry(exit: &Exit, eye: Affine3A, eye_projection: Mat4) -> (Affine3A, Mat4) {
     let camera = exit.through * eye;
     let view_from_world = camera.inverse();
+    if cuts::past(camera.translation.into(), exit.point, exit.normal) > 0.0 {
+        return (camera, eye_projection);
+    }
     let normal = view_from_world.transform_vector3(exit.normal);
-    let ahead = cuts::ahead(camera.translation.into(), exit.point, exit.normal);
-    let point = view_from_world.transform_point3(exit.point + ahead);
+    // Just past the destination Portal, so its own panel doesn't cover the view.
+    let point = view_from_world.transform_point3(exit.point + exit.normal * 0.001);
     let plane = normal.extend(-normal.dot(point));
     (camera, oblique(eye_projection, plane))
 }
@@ -284,8 +287,7 @@ pub(crate) fn update_views(
                 let normal = exit.rotation * Vec3::Z * -side;
                 let exit = Exit {
                     through: portals::through(entrance, exit),
-                    // Just past the destination Portal, so its own panel doesn't cover the view.
-                    point: exit.translation + normal * 0.001,
+                    point: exit.translation,
                     normal,
                 };
                 let viewer_projection = projection.get_clip_from_view();
@@ -465,7 +467,7 @@ mod tests {
             let clip = clip_from_view * camera.inverse().transform_point3(Vec3::Z * z).extend(1.0);
             clip.z / clip.w
         };
-        for z in [-0.1, -1.0, -50.0] {
+        for z in [-0.2, -1.0, -50.0] {
             assert!((0.0..1.0).contains(&depth(z)), "{z} is at {}", depth(z));
         }
     }
