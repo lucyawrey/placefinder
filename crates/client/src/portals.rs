@@ -12,7 +12,7 @@ use crate::loading::Loading;
 use crate::places::{
     Arrived, Failed, Place, Prefetching, Spawned, Status, Travel, Traveling, Unseen,
 };
-use crate::player::{Collision, Eye, Movement, Placing, Player, Walking};
+use crate::player::{Collision, Eye, Movement, Placing, Player, Showing, Walking};
 use crate::ready::Ready;
 use crate::settings::PortalDistances;
 
@@ -32,9 +32,8 @@ impl Plugin for PortalsPlugin {
                 Update,
                 (
                     enter.after(Placing).before(spawn_portals).before(Traveling),
-                    (spawn_portals, forget_eye, glow)
-                        .after(Traveling)
-                        .before(Prefetching),
+                    (spawn_portals, glow).after(Traveling).before(Prefetching),
+                    arrive_eye.after(Showing),
                     look.after(Prefetching),
                     fetch_names.before(Prefetching),
                 ),
@@ -118,6 +117,8 @@ pub struct LastEye(pub Option<Vec3>);
 /// in metres. Anything more is a jump, such as a respawn or a headset finding its place again, and
 /// doesn't cross Portals on its way.
 const LONGEST_STEP: f32 = 0.5;
+/// The least a crossing goes past the Portal, in metres.
+const BARELY: f32 = 1e-4;
 
 /// The player's feet, facing and velocity in the frame of the Portal they stepped into.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -581,10 +582,17 @@ fn spawn_portals(mut spawned: MessageReader<Spawned>, mut builder: Builder) {
     }
 }
 
-/// An arrival moves the eye without walking there.
-fn forget_eye(mut arrived: MessageReader<Arrived>, mut last: ResMut<LastEye>) {
-    if arrived.read().last().is_some() {
-        last.0 = None;
+/// An arrival moves the eye without walking there. After a crossing it's just past the Portal,
+/// and the slightest move back in the next frame has to cross again.
+fn arrive_eye(
+    mut arrived: MessageReader<Arrived>,
+    player: Single<&Transform, With<Player>>,
+    eye: Single<&Transform, With<Eye>>,
+    mut last: ResMut<LastEye>,
+) {
+    if let Some(arrived) = arrived.read().last() {
+        let eye = player.transform_point(eye.translation);
+        last.0 = arrived.crossing.map(|_| eye);
     }
 }
 
@@ -777,12 +785,15 @@ fn enter(
             let (yaw, velocity) = (player.yaw(), player.velocity());
             // A head in a headset can lean away from the body, which would be left behind.
             let feet = eye.with_y(feet.y);
+            let mut crossing = crossing(&entrance, portal.half_size, feet, yaw, velocity);
+            // Rounding mustn't leave an eye that barely crossed on the side it came from.
+            crossing.offset.z = crossing.offset.z.abs().max(BARELY) * -side(&entrance, last);
             travel.write(Travel {
                 from_portal: true,
                 crossing: Some(Crossing {
                     out: portal.out,
                     seen_through: (gate == Gate::Open).then_some(entity),
-                    ..crossing(&entrance, portal.half_size, feet, yaw, velocity)
+                    ..crossing
                 }),
                 ..Travel::to(portal.target.clone())
             });

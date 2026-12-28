@@ -1139,6 +1139,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_slightest_step_back_through_a_portal_crosses_again() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        // Home's Portal to Clearcoat is at -8 and faces +X.
+        let [before, at] = [-7.9, -8.0].map(|x| Vec3::new(x, 0.0, -1.0));
+        run_until(&mut app, before, |app| {
+            loaded(app, "materials/clearcoat").is_some()
+        });
+        for feet in [before, at] {
+            stand(&mut app, feet);
+            app.update();
+        }
+        assert!(current(&app).ends_with("clearcoat#home"));
+        // Clearcoat's own is at 19.78 and faces -Z.
+        let arrived = player(&mut app).1;
+        assert!(arrived.z < 19.78, "{arrived}");
+        stand(&mut app, arrived.with_z(19.781));
+        app.update();
+        assert!(
+            !current(&app).contains("clearcoat#home"),
+            "{}",
+            current(&app)
+        );
+    }
+
+    #[test]
     fn a_leaning_head_brings_the_body_through_a_portal() {
         let mut app = walking_app();
         travel(&mut app, &example(""));
