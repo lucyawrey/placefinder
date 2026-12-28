@@ -5,8 +5,9 @@ use bevy::prelude::*;
 use bevy::text::EditableText;
 use bevy_mod_xr::session::{XrState, session_running};
 
-use crate::places::Travel;
-use crate::settings::{Home, Immersive, Saving};
+use crate::added_portals::OpenPortal;
+use crate::places::{Status, Travel};
+use crate::settings::{EnterOpens, Home, Immersive, Saving};
 use crate::settings_screen::SettingsOpen;
 
 /// A key, pressed while holding exactly these modifiers.
@@ -266,12 +267,15 @@ pub fn shortcuts(
     binds: Res<Keybinds>,
     inputs: Query<(), With<EditableText>>,
     home: Res<Home>,
+    enter: Res<EnterOpens>,
+    status: Res<Status>,
     headset: Option<Res<XrState>>,
     mut immersive: ResMut<Immersive>,
     mut saving: ResMut<Saving>,
     mut focus: ResMut<InputFocus>,
     mut open: ResMut<SettingsOpen>,
     mut travel: MessageWriter<Travel>,
+    mut portal: MessageWriter<OpenPortal>,
 ) {
     let typing = focus.get().is_some_and(|f| inputs.contains(f));
     let pressed = |action| {
@@ -283,7 +287,10 @@ pub fn shortcuts(
         focus.clear();
     }
     if pressed(Action::Home) {
-        travel.write(Travel::to(&home.0));
+        match enter.opens_home(&status, &home) {
+            true => _ = portal.write(OpenPortal(home.0.clone())),
+            false => _ = travel.write(Travel::to(&home.0)),
+        }
         focus.clear();
     }
     if pressed(Action::Immersive) && !session_running(headset) {

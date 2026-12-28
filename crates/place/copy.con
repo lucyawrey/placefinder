@@ -25,6 +25,7 @@ try_again = "[try again]"
 no_room = "[title: there's no room here for a Portal]"
 go_there = "[go there]"
 open_portal = "[open a Portal]"
+portals_or_go = "[button that switches between opening Portals and going straight there]"
 
 // Immersive mode and its menu
 browser_mode = "[browser mode]"
@@ -44,6 +45,7 @@ change_key = "[button that changes a key]"
 press_key = "[press the new key]"
 key_taken = "[that key can't be used, or another control has it]"
 what_enter_does = "[what Enter does]"
+window_modes = "[what the choice between browser and immersive is called]"
 flying_locked = "[reason: this Place locks movement]"
 settings_not_saved = "[settings.con couldn't be read or written, so changes aren't saved: {error}]"
 

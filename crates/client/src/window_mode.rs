@@ -12,7 +12,7 @@ use crate::menu::{CloseMenu, MenuOpen, MenuPlugin};
 use crate::nav::{self, change, find, read, set_tooltips};
 use crate::places::{Arrived, Status};
 use crate::player::{Mode, Player};
-use crate::settings::{Immersive, Saving};
+use crate::settings::{EnterOpens, Immersive, Saving};
 use crate::settings_screen::SettingsOpen;
 use crate::theme::green_islands;
 use crate::top_bar::Pieces;
@@ -28,6 +28,7 @@ impl Plugin for WindowModePlugin {
             .add_message::<Fullscreen>()
             .add_message::<AppExit>()
             .init_resource::<Immersive>()
+            .init_resource::<EnterOpens>()
             .init_resource::<Lights>()
             .init_resource::<Saving>()
             .init_resource::<SettingsOpen>()
@@ -91,6 +92,7 @@ fn spawn(mut commands: Commands) {
         &mut tree,
         &[
             ("menu", Text::menu),
+            ("portals", Text::portals_or_go),
             ("settings", Text::settings),
             ("mode", Text::browser_mode),
         ],
@@ -128,6 +130,7 @@ pub fn act(
     roots: Query<&UiRoot, With<Pieces>>,
     keys: Res<ButtonInput<KeyCode>>,
     mut immersive: ResMut<Immersive>,
+    mut enter: ResMut<EnterOpens>,
     mut menu: ResMut<MenuOpen>,
     mut settings: ResMut<SettingsOpen>,
     mut saving: ResMut<Saving>,
@@ -167,6 +170,10 @@ pub fn act(
             "menu" => menu.0 = true,
             "back_to_place" => _ = close_menu.write(CloseMenu),
             "settings" => settings.0 = !settings.0,
+            "portals" => {
+                let on = !enter.0;
+                enter.turn(on, &mut saving);
+            }
             "minimize" => {
                 if let Some(window) = &mut window {
                     window.set_minimized(true);
@@ -178,6 +185,14 @@ pub fn act(
             _ => {}
         }
     }
+}
+
+/// Shows whether what a button turns on is on.
+pub fn show_on(tree: &mut Tree, button: &str, on: bool) {
+    let icon = find(tree, &format!("{button}_icon"));
+    let button = find(tree, button);
+    change(tree, button, |e| e.background = on.then_some(Token::Raised));
+    change(tree, icon, |e| e.color = on.then_some(Token::Accent));
 }
 
 /// Whether the window fills the screen, with nothing of the system's around it.
@@ -228,6 +243,7 @@ fn show(
     immersive: IsImmersive,
     menu: Res<MenuOpen>,
     settings: Res<SettingsOpen>,
+    enter: Res<EnterOpens>,
     status: Res<Status>,
 ) {
     let (mut ui, mut node) = corner.into_inner();
@@ -248,16 +264,14 @@ fn show(
         e.hidden = !screen && status.captures_mouse();
     });
     set("menu", &|e| e.hidden = screen);
-    set("settings", &|e| {
-        e.hidden = !screen;
-        e.background = settings.0.then_some(Token::Raised);
-    });
-    set("settings_icon", &|e| {
-        e.color = settings.0.then_some(Token::Accent);
-    });
+    for id in ["portals", "settings"] {
+        set(id, &|e| e.hidden = !screen);
+    }
     // Beside the system's own buttons on macOS, unless it's in the top bar's place.
     let beside_lights = cfg!(target_os = "macos") && !screen;
     set("lights_room", &|e| e.hidden = !beside_lights);
+    show_on(tree, "settings", settings.0);
+    show_on(tree, "portals", enter.0);
     let all = tree.root();
     change(tree, all, |e| {
         e.justify = Some(match beside_lights {

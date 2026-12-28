@@ -188,6 +188,11 @@ impl EnterOpens {
             false => [Ask::Go, Ask::Open],
         }
     }
+
+    /// Whether going Home opens a Portal to it. When the player is there, it loads Home again.
+    pub fn opens_home(self, status: &Status, home: &Home) -> bool {
+        self.0 && can_open(status) && !is_here(status, &home.0)
+    }
 }
 
 /// Whether Portals can be opened in the current Place: only in one with a scene.
@@ -263,7 +268,8 @@ pub fn act(
             EventKind::Activate => match id {
                 "back" => go = step(history.back()),
                 "forward" => go = step(history.forward()),
-                "home" => go = Some(Travel::to(&home.0)),
+                "home" if is_here(&status, &home.0) => go = Some(Travel::to(&home.0)),
+                "home" => entered = Some((home.0.clone(), None)),
                 "reload" if status.loading.is_some() => _ = stop.write(Stop),
                 "again" if status.no_room.is_some() => portal = status.no_room.clone(),
                 "reload" | "again" => {
@@ -719,7 +725,7 @@ mod tests {
         world.get::<UiGlobalTransform>(entity).unwrap().translation * scale
     }
 
-    fn click(app: &mut App, at: Vec2, button: PointerButton) {
+    fn point(app: &mut App, at: Vec2, action: PointerAction) {
         let mut windows = app
             .world_mut()
             .query_filtered::<Entity, With<PrimaryWindow>>();
@@ -730,14 +736,18 @@ mod tests {
             ),
             position: at,
         };
+        let input = PointerInput::new(PointerId::Mouse, location, action);
+        app.world_mut().write_message(input);
+        (0..2).for_each(|_| app.update());
+    }
+
+    fn click(app: &mut App, at: Vec2, button: PointerButton) {
         for action in [
             PointerAction::Move { delta: Vec2::ZERO },
             PointerAction::Press(button),
             PointerAction::Release(button),
         ] {
-            let input = PointerInput::new(PointerId::Mouse, location.clone(), action);
-            app.world_mut().write_message(input);
-            (0..2).for_each(|_| app.update());
+            point(app, at, action);
         }
     }
 
@@ -757,6 +767,35 @@ mod tests {
             click(&mut app, at, PointerButton::Primary);
             assert_eq!(*app.world().resource::<Asked>(), asks, "{choice}");
         }
+    }
+
+    #[test]
+    fn home_does_what_enter_does_but_reloads_when_already_there() {
+        let (mut app, port) = asking_app();
+        app.insert_resource(Home(crate::places::tests::example("")));
+        for (place, swapped, asks) in [
+            ("meadow", false, GO),
+            ("meadow", true, OPEN),
+            ("", true, GO),
+        ] {
+            load(&mut app, port, place);
+            app.insert_resource(EnterOpens(swapped));
+            app.insert_resource(NEITHER);
+            let at = middle(&mut app, |tree| find(tree, "home"));
+            click(&mut app, at, PointerButton::Primary);
+            assert_eq!(*app.world().resource::<Asked>(), asks, "{place:?}");
+        }
+    }
+
+    #[test]
+    fn hovering_a_button_for_a_moment_says_what_it_does() {
+        let (mut app, _) = mcp_app();
+        (0..3).for_each(|_| app.update());
+        let at = middle(&mut app, |tree| find(tree, "home"));
+        point(&mut app, at, PointerAction::Move { delta: Vec2::ZERO });
+        (0..60).for_each(|_| app.update());
+        let mut words = app.world_mut().query::<&bevy::prelude::Text>();
+        assert!(words.iter(app.world()).any(|t| t.0 == Text::home.get()));
     }
 
     #[test]

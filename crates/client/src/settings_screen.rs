@@ -92,6 +92,7 @@ fn read() -> Tree {
         tree.update(id, |e| e.tooltip = text.get().into());
     }
     for (id, text) in [
+        ("mode_name", Text::window_modes),
         ("enter_name", Text::what_enter_does),
         ("enter_goes", Text::go_there),
         ("enter_opens", Text::open_portal),
@@ -210,16 +211,15 @@ fn act(
         match &event.kind {
             EventKind::Change(Value::Bool(on)) if id == "fly" => player.fly(*on),
             EventKind::Change(Value::Bool(on)) if id == "noclip" => player.noclip(*on),
-            EventKind::Change(Value::Bool(on)) if id == "immersive" => {
-                immersive.turn(*on, &mut saving);
+            EventKind::Change(value) if id == "immersive" => {
+                immersive.turn(value.text() == "immersive", &mut saving);
             }
             EventKind::Change(Value::Bool(on)) => {
                 last.turn(*on);
                 saving.flag(id, *on);
             }
             EventKind::Change(value) if id == "enter" => {
-                enter.0 = value.text() == "open";
-                saving.flag("enter_opens_portals", enter.0);
+                enter.turn(value.text() == "open", &mut saving);
             }
             EventKind::Change(_) if id == "home" => screen.bad_home = None,
             EventKind::Submit(text) => {
@@ -389,9 +389,12 @@ fn show(
     }
 
     set("immersive", &|e| {
-        e.checked = immersive.0;
-        e.disabled = in_headset;
+        let mode = if immersive.0 { "immersive" } else { "browser" };
+        e.value = Value::Text(mode.into());
     });
+    for id in ["immersive", "mode_browser", "mode_immersive"] {
+        set(id, &|e| e.disabled = in_headset);
+    }
     set("start_at_last_place", &|e| e.checked = last.on);
     set("enter", &|e| {
         let does = if enter.0 { "open" } else { "go" };
@@ -538,7 +541,8 @@ mod tests {
         let mut app = opened("");
         let on = |app: &App| app.world().resource::<Immersive>().0;
         for wanted in [true, false] {
-            let kind = EventKind::Change(Value::Bool(wanted));
+            let mode = if wanted { "immersive" } else { "browser" };
+            let kind = EventKind::Change(Value::Text(mode.into()));
             send(&mut app, "immersive", kind);
             assert_eq!(on(&app), wanted);
         }

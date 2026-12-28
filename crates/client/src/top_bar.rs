@@ -3,13 +3,14 @@ use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use bevy::window::PrimaryWindow;
 use place::Text;
-use ui::{Color as Token, Drawn, Element, IconName, Id, Kind, UiRoot};
+use ui::{Drawn, Element, IconName, Id, Kind, UiRoot};
 
 use crate::nav::{Nav, NavPlugin, change, find, read, set_tooltips};
 use crate::player::{Mode, Player};
+use crate::settings::EnterOpens;
 use crate::settings_screen::SettingsOpen;
 use crate::theme::{ThemeFonts, green_islands};
-use crate::window_mode::{Buttons, IsImmersive, WindowModePlugin};
+use crate::window_mode::{Buttons, IsImmersive, WindowModePlugin, show_on};
 
 /// The floating bar over the Place, drawn by the UI system from `top_bar.cml`.
 pub struct TopBarPlugin;
@@ -45,7 +46,7 @@ pub struct TopBar;
 /// The address's piece, in logical pixels, the most that the pieces beside it take, and what the
 /// flying badge adds to that.
 const ADDRESS_WIDTH: f32 = 560.0;
-const BESIDE_ADDRESS: f32 = 404.0;
+const BESIDE_ADDRESS: f32 = 436.0;
 const BADGE: f32 = 90.0;
 /// A recent Place's card under the address, in logical pixels.
 const CARD: f32 = 158.0;
@@ -56,7 +57,11 @@ fn spawn(mut commands: Commands) {
     let buttons = Buttons::add(&mut tree);
     set_tooltips(
         &mut tree,
-        &[("settings", Text::settings), ("mode", Text::immersive_mode)],
+        &[
+            ("portals", Text::portals_or_go),
+            ("settings", Text::settings),
+            ("mode", Text::immersive_mode),
+        ],
     );
     let pieces = [
         "left",
@@ -98,6 +103,7 @@ fn show(
     immersive: IsImmersive,
     player: Option<Single<&Player>>,
     settings: Res<SettingsOpen>,
+    enter: Res<EnterOpens>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let (mut ui, mut node) = bar.into_inner();
@@ -140,12 +146,8 @@ fn show(
     set("flying_text", &|e| {
         e.text = if noclip { "Noclip" } else { "Flying" }.into();
     });
-    set("settings", &|e| {
-        e.background = settings.0.then_some(Token::Raised);
-    });
-    set("settings_icon", &|e| {
-        e.color = settings.0.then_some(Token::Accent);
-    });
+    show_on(tree, "settings", settings.0);
+    show_on(tree, "portals", enter.0);
 }
 
 /// Moves text and icons down by the screen pixels that rounding leaves them too high by, which shows

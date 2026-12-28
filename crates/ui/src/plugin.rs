@@ -44,7 +44,7 @@ impl Plugin for UiPlugin {
         }
         app.add_message::<FollowLink>()
             .add_message::<Event>()
-            .init_resource::<NotPressed>()
+            .init_resource::<LastPress>()
             .add_systems(Startup, icon::load)
             .add_systems(
                 PostUpdate,
@@ -64,7 +64,9 @@ impl Plugin for UiPlugin {
                     .before(VisibilitySystems::VisibilityPropagate),
             )
             .add_systems(PostUpdate, select_from_end.before(EditableTextSystems))
-            .add_observer(click)
+            .add_observer(note_press)
+            .add_observer(undo_press)
+            .add_observer(right_click)
             .add_observer(activate)
             .add_observer(show_start)
             .add_observer(submit)
@@ -700,7 +702,8 @@ fn draw_element(
         || matches!(kind, Kind::Toggle | Kind::Item)
         || !element.tooltip.is_empty()
     {
-        entity.insert(Hovered::default());
+        // Resetting it would redraw a hovered element every frame.
+        entity.insert_if_new(Hovered::default());
     } else {
         entity.remove::<Hovered>();
     }
@@ -1356,24 +1359,37 @@ fn scroll_to_focus(focus: Res<InputFocus>, mut commands: Commands) {
     }
 }
 
-/// The button that another mouse button than the main one just clicked, which Bevy presses too.
+/// The mouse button pressed last.
 #[derive(Resource, Default)]
-struct NotPressed(Option<Entity>);
+struct LastPress(Option<PointerButton>);
 
-fn click(
+fn note_press(press: On<PointerPress>, mut last: ResMut<LastPress>) {
+    last.0 = Some(press.button);
+}
+
+/// Bevy presses buttons with any mouse button. Undone right away, it neither shows nor activates.
+fn undo_press(
+    pressed: On<Add<Pressed>>,
+    last: Res<LastPress>,
+    drawn: Query<(), With<Draws>>,
+    mut commands: Commands,
+) {
+    let other = last
+        .0
+        .is_some_and(|button| button != PointerButton::Primary);
+    if other && drawn.contains(pressed.entity) {
+        commands.entity(pressed.entity).remove::<Pressed>();
+    }
+}
+
+fn right_click(
     click: On<PointerClick>,
-    pressed: Query<&Draws, (With<Pressed>, Without<InteractionDisabled>)>,
-    mut not_pressed: ResMut<NotPressed>,
+    buttons: Query<&Draws, (With<Pressable>, Without<InteractionDisabled>)>,
     mut events: MessageWriter<Event>,
 ) {
-    let Ok(draws) = pressed.get(click.entity) else {
-        return;
-    };
-    if click.button == PointerButton::Primary {
-        return;
-    }
-    not_pressed.0 = Some(click.entity);
-    if click.button == PointerButton::Secondary {
+    if let Ok(draws) = buttons.get(click.entity)
+        && click.button == PointerButton::Secondary
+    {
         events.write(Event {
             root: draws.root,
             element: draws.id,
@@ -1384,15 +1400,11 @@ fn click(
 
 fn activate(
     activate: On<Activate>,
-    mut not_pressed: ResMut<NotPressed>,
     drawn: Query<&Draws>,
     mut roots: Query<&mut UiRoot>,
     mut follow: MessageWriter<FollowLink>,
     mut events: MessageWriter<Event>,
 ) {
-    if not_pressed.0.take() == Some(activate.entity) {
-        return;
-    }
     let Ok(draws) = drawn.get(activate.entity) else {
         return;
     };

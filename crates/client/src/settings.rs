@@ -45,6 +45,13 @@ impl Default for Home {
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct EnterOpens(pub bool);
 
+impl EnterOpens {
+    pub fn turn(&mut self, on: bool, saving: &mut Saving) {
+        self.0 = on;
+        saving.flag("enter_opens_portals", on);
+    }
+}
+
 /// Whether the window shows only the Place, without the top bar.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct Immersive(pub bool);
