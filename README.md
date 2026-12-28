@@ -47,7 +47,7 @@ Serve a folder of Places on a small HTTP server, then open one over HTTP:
 
 ```
 cargo run -p server -- places 8080
-cargo run -p client -- open place://localhost:8080
+cargo run --release -p client -- open place://localhost:8080
 ```
 
 In the client, click the scene to look around, move with WASD, and press Esc to release the mouse. In a Place that doesn't lock movement, F starts and stops flying, and V does the same for flying through walls. Ctrl+, opens the settings, Alt+Home goes Home, and Ctrl+Shift+F switches to immersive mode and back (Cmd+, Cmd+Shift+H and Cmd+Shift+F on macOS). All five can be changed in the settings. The button beside the settings also switches to immersive mode, which hides the bar at the top; Esc then opens a menu. F11 switches fullscreen on Windows and Linux. Type an address in the bar at the top and press Enter to go there, or Shift+Enter to open a Portal to it in front of the player.
@@ -57,7 +57,7 @@ In the client, click the scene to look around, move with WASD, and press Esc to 
 `--mcp` serves an MCP server on `127.0.0.1` (port 7414, or the one given after `--mcp`) with tools to load a Place, read the client's logs, inspect the current Place and take a screenshot. An agent can also move the player to a point or walk them there or through a Portal, and list, press, scroll and type in the UI:
 
 ```
-cargo run -p client -- --mcp open places
+cargo run --release -p client -- --mcp open places
 claude mcp add --transport http placefinder http://127.0.0.1:7414/mcp
 ```
 

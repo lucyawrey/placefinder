@@ -238,7 +238,7 @@ struct SceneSpawned;
 
 /// On a Place's root: its collision world, kept while it's loaded.
 #[derive(Component)]
-struct Solids(Arc<motor::World>);
+pub struct Solids(Arc<motor::World>);
 
 #[derive(Component)]
 pub struct Eye;
@@ -601,7 +601,7 @@ fn show(time: Res<Time<Fixed>>, mut player: Single<(&mut Transform, &Player)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::places::tests::{app_with, example, travel};
+    use crate::places::tests::{app_with, example, run_until_solid, travel};
 
     /// Where a body dropped at `x`, `z` from above comes to rest.
     fn rest_height(world: &motor::World, x: f32, z: f32) -> f32 {
@@ -617,13 +617,7 @@ mod tests {
     fn builds_collision_from_the_scene_in_world_space() {
         let mut app = app_with(|app| _ = app.add_plugins(PlayerPlugin));
         travel(&mut app, &example("collision-test"));
-        for _ in 0..100 {
-            if matches!(app.world().resource::<Collision>(), Collision::Built(_)) {
-                break;
-            }
-            app.update();
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        run_until_solid(&mut app);
         let Collision::Built(world) = app.world().resource::<Collision>() else {
             panic!("no collision world");
         };

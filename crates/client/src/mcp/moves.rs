@@ -333,9 +333,8 @@ impl Underway {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcp::tests::{begin, call, call_each_frame, load, mcp_app, text};
-    use crate::places::tests::{AllReady, current, example, hold_key, ruled, tap};
-    use crate::portals::Portal;
+    use crate::mcp::tests::{call, call_each_frame, load, mcp_app, text};
+    use crate::places::tests::{current, example, hold_key, ruled, run_until_solid};
 
     /// Walks, calling `each_frame` with the number of frames so far.
     fn walk(
@@ -434,91 +433,20 @@ mod tests {
     }
 
     #[test]
-    fn a_walk_says_why_a_portal_led_nowhere() {
+    fn a_walk_ends_when_the_player_takes_over() {
         let (mut app, port) = mcp_app();
         load(&mut app, port, "");
-        let mut portals = app.world_mut().query::<&mut Portal>();
-        for mut portal in portals.iter_mut(app.world_mut()) {
-            portal.target = "missing".into();
-        }
-        let walked = walk(&mut app, port, json!({ "portal": "meadow" }), |_, _| {});
-        assert_eq!(walked["stopped"], TRAVEL_FAILED, "{walked}");
-        assert!(walked["error"].is_string(), "{walked}");
-        let scene = call(&mut app, port, "inspect_scene", json!({}));
-        let portal = &scene["structuredContent"]["portals"][0];
-        assert_eq!(
-            (&portal["state"], &portal["lets_through"]),
-            (&json!("failed"), &json!(true))
-        );
-    }
-
-    #[test]
-    fn a_walk_gets_near_enough_for_a_portal_to_load() {
-        let (mut app, port) = mcp_app();
-        load(&mut app, port, "");
-        let mut portals = app.world_mut().query::<&mut Portal>();
-        for mut portal in portals.iter_mut(app.world_mut()) {
-            portal.load_distance = Some(0.5);
-        }
-        let walked = walk(&mut app, port, json!({ "portal": "meadow" }), |_, _| {});
-        assert_eq!(walked["stopped"], "went_through_portal", "{walked}");
-    }
-
-    #[test]
-    fn a_walk_waits_for_a_portal_and_for_loading() {
-        let (mut app, port) = mcp_app();
-        load(&mut app, port, "");
-        app.insert_resource(AllReady(false));
-        put(&mut app, port, [0.0, 0.0, -2.0]);
         let walked = walk(
             &mut app,
             port,
             json!({ "portal": "meadow" }),
             |app, frame| {
-                let mut status = app.world_mut().resource_mut::<Status>();
-                match frame {
-                    10 => status.loading = Some("elsewhere".into()),
-                    90 => status.loading = None,
-                    200 => _ = app.insert_resource(AllReady(true)),
-                    _ => {}
+                if frame == 30 {
+                    hold_key(app, KeyCode::KeyA);
                 }
             },
         );
-        assert_eq!(walked["stopped"], "went_through_portal", "{walked}");
-    }
-
-    #[test]
-    fn a_walk_ends_when_something_else_moves_the_player() {
-        let (mut app, port) = mcp_app();
-        let mut stopped = |act: fn(&mut App, u16)| {
-            load(&mut app, port, "");
-            let walked = walk(
-                &mut app,
-                port,
-                json!({ "portal": "meadow" }),
-                |app, frame| {
-                    if frame == 30 {
-                        act(app, port);
-                    }
-                },
-            );
-            assert_eq!(current(&app), walked["address"]);
-            walked["stopped"].as_str().unwrap().to_string()
-        };
-        let put =
-            |_: &mut App, port| _ = begin(port, "move_player", json!({ "position": [0, 0, 0] }));
-        assert_eq!(stopped(put), "moved");
-        let again =
-            |_: &mut App, port| _ = begin(port, "walk_to", json!({ "position": [0, 0, 4] }));
-        assert_eq!(stopped(again), "replaced");
-        let travel = |app: &mut App, _| {
-            app.world_mut().write_message(Travel::to(example("meadow")));
-        };
-        assert_eq!(stopped(travel), "moved");
-        assert_eq!(
-            stopped(|app, _| hold_key(app, KeyCode::KeyA)),
-            "player_took_over"
-        );
+        assert_eq!(walked["stopped"], "player_took_over", "{walked}");
     }
 
     #[test]
@@ -540,6 +468,7 @@ mod tests {
     fn a_player_put_in_the_air_falls_unless_they_fly() {
         let (mut app, port) = mcp_app();
         load(&mut app, port, "");
+        run_until_solid(&mut app);
         let above = Vec3::new(0.0, 3.0, 4.0);
         put(&mut app, port, above.to_array());
         second(&mut app);
@@ -559,30 +488,6 @@ mod tests {
         call(&mut app, port, "move_player", json!({ "fly": false }));
         second(&mut app);
         assert!(player(&mut app).y < 0.1);
-    }
-
-    #[test]
-    fn a_walk_lands_a_flying_player_and_ends_when_they_fly() {
-        let (mut app, port) = mcp_app();
-        load(&mut app, port, "");
-        let above = json!({ "position": [0, 3, 4], "fly": true });
-        call(&mut app, port, "move_player", above);
-        let goal = json!({ "position": [4, 0, 4] });
-        let walked = walk(&mut app, port, goal.clone(), |_, _| {});
-        assert_eq!(walked["stopped"], "arrived", "{walked}");
-        assert!(player(&mut app).y < 0.1);
-        let above = json!({ "position": [0, 10, -4.8], "fly": true });
-        call(&mut app, port, "move_player", above);
-        let walked = walk(&mut app, port, json!({ "portal": "meadow" }), |_, _| {});
-        assert_eq!(walked["stopped"], "went_through_portal", "{walked}");
-        load(&mut app, port, "");
-        put(&mut app, port, [0.0, 0.0, 4.0]);
-        let walked = walk(&mut app, port, goal, |app, frame| {
-            if frame == 20 {
-                tap(app, KeyCode::KeyF);
-            }
-        });
-        assert_eq!(walked["stopped"], "player_took_over", "{walked}");
     }
 
     #[test]

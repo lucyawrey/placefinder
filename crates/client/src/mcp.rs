@@ -584,7 +584,7 @@ pub(crate) mod tests {
     }
 
     /// Calls a tool without running the app for its answer.
-    pub(crate) fn begin(port: u16, tool: &str, arguments: Value) -> JoinHandle<String> {
+    fn begin(port: u16, tool: &str, arguments: Value) -> JoinHandle<String> {
         let message = json!({
             "jsonrpc": "2.0",
             "id": 1,

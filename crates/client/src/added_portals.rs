@@ -268,11 +268,13 @@ mod tests {
         })
     }
 
-    /// Runs the app for a while, standing the player at `feet`.
+    /// Runs the app until a while after its Place is solid, standing the player at `feet`.
     fn wait(app: &mut App, feet: Vec3) {
         let mut frames = 0;
-        run_until(app, feet, |_| {
-            frames += 1;
+        run_until(app, feet, |app| {
+            if matches!(app.world().resource::<Collision>(), Collision::Built(_)) {
+                frames += 1;
+            }
             frames > 20
         });
     }
