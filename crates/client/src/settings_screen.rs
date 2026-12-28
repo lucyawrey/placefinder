@@ -62,7 +62,7 @@ const GROUPS: [(&str, Text); 4] = [
 ];
 
 #[derive(Component, Default)]
-struct SettingsScreen {
+pub struct SettingsScreen {
     /// The index in `GROUPS` of the one shown.
     group: usize,
     /// The action that the next key pressed is for.
@@ -304,6 +304,7 @@ fn show(
         &mut BackgroundColor,
         &mut SettingsScreen,
         &mut Suggestions,
+        Has<UiTargetCamera>,
     )>,
     open: Res<SettingsOpen>,
     status: Res<Status>,
@@ -319,7 +320,7 @@ fn show(
     saving: Res<Saving>,
     headset: Option<Res<XrState>>,
 ) {
-    let (mut ui, mut node, computed, mut dim, mut screen, mut list) = screen.into_inner();
+    let (mut ui, mut node, computed, mut dim, mut screen, mut list, on_panel) = screen.into_inner();
     let tree = &mut ui.tree;
     let mut set = |id: &str, to: &dyn Fn(&mut ui::Element)| {
         let id = find(tree, id);
@@ -331,7 +332,6 @@ fn show(
             true => Display::Flex,
             false => Display::None,
         };
-        dim.0 = self::dim();
         // Dragging changes them on the sheet before they apply.
         set("portal_load_distance", &|e| {
             e.value = Value::Number(distances.load)
@@ -347,11 +347,17 @@ fn show(
     if !open.0 {
         return;
     }
+    // Nothing is behind it on the headset's panel, which has no bar either.
+    let (behind, bar) = match on_panel {
+        true => (Color::NONE, BESIDE),
+        false => (self::dim(), HEIGHT),
+    };
+    dim.set_if_neq(BackgroundColor(behind));
     let space = computed.size() * computed.inverse_scale_factor();
     // It isn't laid out yet in the frame it opens.
     if space != Vec2::ZERO {
         let sheet = SHEET
-            .min(space - 2.0 * Vec2::new(BESIDE, HEIGHT))
+            .min(space - 2.0 * Vec2::new(BESIDE, bar))
             .max(Vec2::ZERO);
         set("sheet", &|e| {
             e.width = Some(Length::Px(sheet.x));
@@ -469,16 +475,18 @@ pub fn dim() -> Color {
     Color::srgba_u8(21, 23, 20, 227)
 }
 
-/// Portal labels are too bright to leave over the dimmed Place.
+/// Portal labels are too bright to leave over the dimmed Place. A headset's view never dims.
 fn hide_labels(
     open: Res<SettingsOpen>,
     menu: Res<MenuOpen>,
+    headset: Option<Res<XrState>>,
     portals: Query<&Children, With<Portal>>,
     mut labels: Query<&mut Visibility, With<WorldText>>,
 ) {
+    let dimmed = (open.0 || menu.0) && !session_running(headset);
     for &child in portals.iter().flatten() {
         if let Ok(mut label) = labels.get_mut(child) {
-            label.set_if_neq(match open.0 || menu.0 {
+            label.set_if_neq(match dimmed {
                 true => Visibility::Hidden,
                 false => Visibility::Inherited,
             });

@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use bevy::window::PrimaryWindow;
 use place::Text;
-use ui::{Drawn, Element, IconName, Id, Kind, UiRoot};
+use ui::{Drawn, Element, IconName, Id, Kind, Tree, UiRoot};
 
 use crate::frame::edge;
 use crate::nav::{Nav, NavPlugin, change, find, read, set_tooltips};
@@ -11,6 +11,7 @@ use crate::player::{Mode, Player};
 use crate::settings::EnterOpens;
 use crate::settings_screen::SettingsOpen;
 use crate::theme::{ThemeFonts, green_islands};
+use crate::vr_ui::PanelMenu;
 use crate::window_mode::{Buttons, IsImmersive, WindowModePlugin, show_on};
 
 /// The floating bar over the Place, drawn by the UI system from `top_bar.cml`.
@@ -37,7 +38,8 @@ pub const HEIGHT: f32 = 68.0;
 /// bar, though the Place shows between its pieces.
 pub const BOTTOM: f32 = 56.0;
 
-/// The pieces of a root that float over the Place, which clicks on don't reach.
+/// The pieces of a root that float over the Place, which clicks on don't reach. Every root of the
+/// app's own has it, and Places' pages don't.
 #[derive(Component)]
 pub struct Pieces(pub Vec<Id>);
 
@@ -54,7 +56,7 @@ const CARD: f32 = 134.0;
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("top_bar.cml", include_str!("top_bar.cml"));
-    let nav = Nav::add(&mut tree, "recent_cards", CARD, true, 50);
+    let nav = Nav::add(&mut tree, "recent_cards", CARD, true, true, 50);
     let buttons = Buttons::add(&mut tree);
     set_tooltips(
         &mut tree,
@@ -124,10 +126,6 @@ fn show(
     let badge = if mode == Mode::Walking { 0.0 } else { BADGE };
     let width = (window.width() - BESIDE_ADDRESS - badge).clamp(0.0, ADDRESS_WIDTH);
     set("middle", &|e| e.width = Some(ui::Length::Px(width)));
-    // On the headset's panel they'd do nothing that shows.
-    let in_headset = immersive.in_headset();
-    set("mode", &|e| e.hidden = in_headset);
-    set("fullscreen", &|e| e.hidden = in_headset);
     let noclip = mode == Mode::Noclip;
     set("flying_room", &|e| e.hidden = mode == Mode::Walking);
     set("settings_room", &|e| e.hidden = mode != Mode::Walking);
@@ -155,7 +153,7 @@ fn show(
 /// in short pieces like the bar's. Bevy rounds a line's baseline up to a whole pixel, and layout rounds
 /// again when the bar's edge falls between pixels.
 fn lower_words(
-    mut roots: Query<&mut UiRoot, Or<(With<Nav>, With<Buttons>)>>,
+    mut roots: Query<&mut UiRoot, (Or<(With<Nav>, With<Buttons>)>, Without<PanelMenu>)>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut lowered_for: Local<f32>,
 ) {
@@ -164,33 +162,39 @@ fn lower_words(
         return;
     }
     *lowered_for = scale;
+    for mut ui in &mut roots {
+        lower(&mut ui.tree, scale);
+    }
+}
+
+/// The same for one tree, drawn at `scale`.
+pub fn lower(tree: &mut Tree, scale: f32) {
     let layout = if (BOTTOM * scale).fract() == 0.0 {
         0.0
     } else {
         1.0
     };
-    for mut ui in &mut roots {
-        let tree = &mut ui.tree;
-        let mut ids = vec![tree.root()];
-        while let Some(id) = ids.pop() {
-            ids.extend(tree.children(id));
-            let baseline = match tree.element(id).kind {
-                Kind::Text | Kind::TextInput => 1.0,
-                // An icon's line is as tall as its size.
-                Kind::Icon => 0.0,
-                _ => continue,
-            };
-            let top = Some(ui::Length::Px((baseline + layout) / scale));
-            change(tree, id, |e| e.top = top);
-        }
+    let mut ids = vec![tree.root()];
+    while let Some(id) = ids.pop() {
+        ids.extend(tree.children(id));
+        let baseline = match tree.element(id).kind {
+            Kind::Text | Kind::TextInput => 1.0,
+            // An icon's line is as tall as its size.
+            Kind::Icon => 0.0,
+            _ => continue,
+        };
+        let top = Some(ui::Length::Px((baseline + layout) / scale));
+        change(tree, id, |e| e.top = top);
     }
 }
 
-/// Starts each Place's page below the bar, with the page's background behind the bar.
-fn make_room(mut pages: Query<&mut Node, (With<UiRoot>, Without<Pieces>)>) {
+/// Starts each Place's page below the bar, with the page's background behind the bar. The headset's
+/// panel has no bar.
+fn make_room(mut pages: Query<&mut Node, (With<UiRoot>, Without<Pieces>)>, immersive: IsImmersive) {
+    let top = px(if immersive.in_headset() { 0.0 } else { HEIGHT });
     for mut page in &mut pages {
-        if page.padding.top != px(HEIGHT) {
-            page.padding.top = px(HEIGHT);
+        if page.padding.top != top {
+            page.padding.top = top;
         }
     }
 }
@@ -198,7 +202,9 @@ fn make_room(mut pages: Query<&mut Node, (With<UiRoot>, Without<Pieces>)>) {
 /// Tells whether a point is on one of the UI's floating pieces.
 #[derive(SystemParam)]
 pub struct Over<'w, 's> {
-    roots: Query<'w, 's, (&'static UiRoot, &'static Drawn, &'static Pieces)>,
+    // One with a camera of its own is on the headset's panel.
+    roots:
+        Query<'w, 's, (&'static UiRoot, &'static Drawn, &'static Pieces), Without<UiTargetCamera>>,
     nodes: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform)>,
 }
 

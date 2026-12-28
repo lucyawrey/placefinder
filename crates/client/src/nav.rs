@@ -1,7 +1,7 @@
 use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::EditableText;
-use bevy::window::PrimaryWindow;
+use bevy::ui::ComputedUiRenderTargetInfo;
 use place::{Address, Text};
 use ui::{
     Color as Token, Drawn, Element, Event, EventKind, IconName, Id, Length, Tree, UiRoot, Value,
@@ -141,6 +141,7 @@ impl Nav {
         tree: &mut Tree,
         cards: &str,
         width: f32,
+        on_sheet: bool,
         drops_recents: bool,
         longest_address: usize,
     ) -> (Nav, Suggestions, Recents) {
@@ -163,7 +164,7 @@ impl Nav {
         }
         let list = ["address", "suggestions", "suggested"];
         let list = Suggestions::add(tree, list, 44.0);
-        let recents = Recents::add(tree, cards, width, drops_recents);
+        let recents = Recents::add(tree, cards, width, on_sheet);
         let nav = Nav {
             card: false,
             typed: None,
@@ -395,15 +396,15 @@ fn show(
         &mut Nav,
         &mut Suggestions,
         &mut Recents,
+        &ComputedUiRenderTargetInfo,
     )>,
     status: Res<Status>,
     history: Res<History>,
     names: Res<PlaceNames>,
     enter: Res<EnterOpens>,
     focus: Res<InputFocus>,
-    window: Single<&Window, With<PrimaryWindow>>,
 ) {
-    for (mut ui, drawn, mut nav, mut list, mut recents) in &mut navs {
+    for (mut ui, drawn, mut nav, mut list, mut recents, target) in &mut navs {
         let nav = &mut *nav;
         let chooses = ["choose_go", "choose_open"].iter().any(|id| {
             let choice = drawn.entity(find(&ui.tree, id));
@@ -448,7 +449,10 @@ fn show(
         set("choices", &|e| {
             e.hidden = nav.choosing.is_none();
             if let Some(choosing) = &nav.choosing {
-                let at = choosing.at.min(window.size() - CHOICES).max(Vec2::ZERO);
+                let at = choosing
+                    .at
+                    .min(target.logical_size() - CHOICES)
+                    .max(Vec2::ZERO);
                 (e.left, e.top) = (Some(Length::Px(at.x)), Some(Length::Px(at.y)));
             }
         });
@@ -564,6 +568,8 @@ mod tests {
     use bevy::input::keyboard::{Key, KeyboardInput};
     use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
     use bevy::window::WindowRef;
+
+    use bevy::window::PrimaryWindow;
 
     use super::*;
     use crate::mcp::tests::{call, load, mcp_app};

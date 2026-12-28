@@ -2,7 +2,7 @@ use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use place::Text;
-use ui::{Drawn, Element, UiRoot};
+use ui::{Drawn, Element, Tree, UiRoot};
 
 use crate::added_portals::Opened;
 use crate::loading::Loading;
@@ -25,7 +25,10 @@ impl Plugin for MenuPlugin {
             .init_resource::<MenuOpen>()
             .init_resource::<Loading>()
             .add_systems(Startup, spawn)
-            .add_systems(Update, (keep, show, lift).chain().after(window_mode::act));
+            .add_systems(
+                Update,
+                (keep, show, lift::<Menu>).chain().after(window_mode::act),
+            );
     }
 }
 
@@ -54,21 +57,16 @@ const ROOM_FOR_CARDS: Vec2 = Vec2::new(680.0, 600.0);
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("menu.cml", include_str!("menu.cml"));
-    let nav = Nav::add(&mut tree, "menu_cards", CARD, false, 50);
-    for (id, text) in [
-        ("back_to_place", Text::back_to_place),
-        ("settings", Text::settings),
-        ("mode", Text::browser_mode),
-        ("quit", Text::quit),
-    ] {
-        let id = find(&tree, &format!("{id}_text"));
-        tree.update(id, |e| e.text = text.get().into());
-    }
-    let address = find(&tree, "middle");
-    tree.update(address, |e| {
-        e.background = Some(ui::Color::Background);
-        e.shadow = false;
-    });
+    let nav = Nav::add(&mut tree, "menu_cards", CARD, false, false, 50);
+    fill(
+        &mut tree,
+        &[
+            ("back_to_place", Text::back_to_place),
+            ("settings", Text::settings),
+            ("mode", Text::browser_mode),
+            ("quit", Text::quit),
+        ],
+    );
     let fullscreen = find(&tree, "fullscreen");
     tree.update(fullscreen, |e| e.hidden = cfg!(target_os = "macos"));
     let pieces = [
@@ -103,6 +101,19 @@ fn spawn(mut commands: Commands) {
         nav,
         pieces,
     ));
+}
+
+/// Sets the words under a menu's buttons, and the looks of an address that's on a piece.
+pub fn fill(tree: &mut Tree, buttons: &[(&str, Text)]) {
+    for (id, text) in buttons {
+        let id = find(tree, &format!("{id}_text"));
+        tree.update(id, |e| e.text = text.get().into());
+    }
+    let address = find(tree, "middle");
+    tree.update(address, |e| {
+        e.background = Some(ui::Color::Background);
+        e.shadow = false;
+    });
 }
 
 /// Opens the menu with Escape, and closes it with Escape, a click beside its pieces, or once the
@@ -152,7 +163,7 @@ fn keep(
         focus.clear();
     }
     let free = cursor.grab_mode == CursorGrabMode::None;
-    if status.captures_mouse() && free && !menu.0 && !settings.0 {
+    if status.captures_mouse() && !immersive.in_headset() && free && !menu.0 && !settings.0 {
         match window.focused {
             true => _ = capture.write(Capture),
             false => menu.0 = true,
@@ -200,8 +211,8 @@ fn show(
 
 /// Draws what the address drops down over the recent Places below it, and the menu of a recent Place
 /// over both.
-fn lift(
-    menu: Single<(&UiRoot, &Drawn), With<Menu>>,
+pub fn lift<T: Component>(
+    menu: Single<(&UiRoot, &Drawn), With<T>>,
     mut lifted: Local<bool>,
     mut commands: Commands,
 ) {

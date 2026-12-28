@@ -39,6 +39,8 @@ texts! {
     window_modes,
     flying_locked,
     settings_not_saved,
+    headset_connected,
+    recenter,
     empty_address,
     address_without_host,
     bad_port,

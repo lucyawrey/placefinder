@@ -3,12 +3,16 @@ use bevy::camera::{ImageRenderTarget, NormalizedRenderTarget, RenderTarget};
 use bevy::ecs::query::QueryFilter;
 use bevy::input::mouse::MouseScrollUnit;
 use bevy::input::touch::TouchPhase;
+use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use ui::UiRoot;
 
 use crate::settings::{PanelSize, PanelSizes};
+use crate::settings_screen::SettingsScreen;
+use crate::top_bar::Pieces;
+use crate::vr_ui::PanelMenu;
 
 /// The panel the app's UI is drawn on in VR: a camera drawing the UI roots into an image, shown
 /// on a quad in the world. It's opened in front of the head and stays put until closed.
@@ -18,10 +22,14 @@ pub struct Panel {
     pub image: Handle<Image>,
     pub quad: Entity,
     pub open: bool,
+    /// Whether it shows a Place's page, and not the menu.
+    pub page: bool,
+    /// Whether the settings are open over its menu, and not in the window.
+    pub settings: bool,
     pub size: PanelSize,
     /// The pointer's last position on the image, in pixels, if it's on the panel.
     at: Option<Vec2>,
-    pressed: bool,
+    pressed: Option<PointerButton>,
 }
 
 /// The image's size, in pixels.
@@ -29,7 +37,10 @@ pub const PIXELS: UVec2 = UVec2::new(1280, 800);
 // Placeholders for Lucy to tune by hand.
 /// How far below the eyes the panel's middle sits, in meters.
 const BELOW_EYES: f32 = 0.15;
+/// Behind a Place's page. Nothing is behind the menu but the world.
 const BACKGROUND: Color = Color::srgb(0.12, 0.12, 0.14);
+/// How much larger the menu is drawn than in the window.
+pub const MENU_SCALE: f32 = 1.2;
 /// Scroll speed at a full stick push, in pixels per second.
 const SCROLL: f32 = 900.0;
 
@@ -41,13 +52,28 @@ impl Panel {
         self.size.width * PIXELS.y as f32 / PIXELS.x as f32
     }
 
+    fn target(&self) -> ImageRenderTarget {
+        ImageRenderTarget {
+            handle: self.image.clone(),
+            scale_factor: if self.page { 1.0 } else { MENU_SCALE },
+        }
+    }
+
+    /// `position` is a pixel on the image.
     fn location(&self, position: Vec2) -> Location {
+        let target = self.target();
         Location {
-            target: NormalizedRenderTarget::Image(ImageRenderTarget {
-                handle: self.image.clone(),
-                scale_factor: 1.0,
-            }),
-            position,
+            position: position / target.scale_factor,
+            target: NormalizedRenderTarget::Image(target),
+        }
+    }
+
+    /// Turns to a Place's page, or to the menu.
+    pub fn turn_to(&mut self, page: bool, pointer: &mut MessageWriter<PointerInput>) {
+        if self.page != page {
+            self.release(pointer);
+            self.point(None, pointer);
+            self.page = page;
         }
     }
 
@@ -82,12 +108,12 @@ impl Panel {
     /// While pressed, leaving the panel keeps the last pixel, as a mouse does leaving the window,
     /// so a drag doesn't jump to the edge.
     pub fn point(&mut self, at: Option<Vec2>, pointer: &mut MessageWriter<PointerInput>) {
-        if at == self.at || (at.is_none() && self.pressed) {
+        if at == self.at || (at.is_none() && self.pressed.is_some()) {
             return;
         }
         // Off the panel is outside the image, which ends hovering.
         let off = Vec2::splat(-1.0);
-        let delta = at.unwrap_or(off) - self.at.unwrap_or(off);
+        let delta = (at.unwrap_or(off) - self.at.unwrap_or(off)) / self.target().scale_factor;
         self.at = at;
         pointer.write(PointerInput::new(
             LASER,
@@ -97,31 +123,30 @@ impl Panel {
     }
 
     /// Presses where the laser is. A press only lands on the panel.
-    pub fn press(&mut self, pointer: &mut MessageWriter<PointerInput>) {
-        if self.pressed {
+    pub fn press(&mut self, button: PointerButton, pointer: &mut MessageWriter<PointerInput>) {
+        if self.pressed.is_some() {
             return;
         }
         let Some(at) = self.at.filter(|_| self.open) else {
             return;
         };
-        self.pressed = true;
+        self.pressed = Some(button);
         pointer.write(PointerInput::new(
             LASER,
             self.location(at),
-            PointerAction::Press(PointerButton::Primary),
+            PointerAction::Press(button),
         ));
     }
 
     pub fn release(&mut self, pointer: &mut MessageWriter<PointerInput>) {
-        if !self.pressed {
+        let Some(button) = self.pressed.take() else {
             return;
-        }
-        self.pressed = false;
+        };
         let at = self.at.unwrap_or(Vec2::splat(-1.0));
         pointer.write(PointerInput::new(
             LASER,
             self.location(at),
-            PointerAction::Release(PointerButton::Primary),
+            PointerAction::Release(button),
         ));
     }
 
@@ -193,6 +218,8 @@ pub fn spawn(
     let material = materials.add(StandardMaterial {
         base_color_texture: Some(image.clone()),
         unlit: true,
+        // As the UI blends onto an image with nothing on it.
+        alpha_mode: AlphaMode::Premultiplied,
         ..default()
     });
     let quad = commands
@@ -210,25 +237,55 @@ pub fn spawn(
         image,
         quad,
         open: false,
+        page: false,
+        settings: false,
         size: sizes.menu,
         at: None,
-        pressed: false,
+        pressed: None,
     });
 }
 
-/// Draws the UI roots on the panel instead of the desktop window.
+/// Draws Places' pages on the panel instead of the window, and the settings while they're open
+/// there.
 pub fn take_roots(
     panel: Res<Panel>,
-    roots: Query<Entity, (With<UiRoot>, Without<UiTargetCamera>)>,
+    roots: Query<
+        (
+            Entity,
+            Has<UiTargetCamera>,
+            Has<Pieces>,
+            Has<SettingsScreen>,
+        ),
+        (With<UiRoot>, Without<PanelMenu>),
+    >,
     mut commands: Commands,
 ) {
-    for root in &roots {
-        commands.entity(root).insert(UiTargetCamera(panel.camera));
+    for (root, taken, own, settings) in &roots {
+        let take = !own || (settings && panel.settings);
+        if take && !taken {
+            commands.entity(root).insert(UiTargetCamera(panel.camera));
+        } else if taken && !take {
+            commands.entity(root).remove::<UiTargetCamera>();
+        }
     }
 }
 
-/// Gives the UI roots back to the desktop window.
-pub fn give_back_roots(roots: Query<Entity, With<UiRoot>>, mut commands: Commands) {
+/// Bevy only counts what the mouse is on as hovered, so while the laser is on the panel, this runs
+/// before and after Bevy looks, to have it look at the laser instead.
+pub fn trade_with_mouse(panel: Res<Panel>, mut hovers: ResMut<HoverMap>) {
+    if panel.at.is_none() {
+        return;
+    }
+    let (mouse, laser) = (hovers.remove(&PointerId::Mouse), hovers.remove(&LASER));
+    hovers.extend(laser.map(|laser| (PointerId::Mouse, laser)));
+    hovers.extend(mouse.map(|mouse| (LASER, mouse)));
+}
+
+/// Gives the window back what the panel took.
+pub fn give_back_roots(
+    roots: Query<Entity, (With<UiRoot>, Without<PanelMenu>)>,
+    mut commands: Commands,
+) {
     for root in &roots {
         commands.entity(root).remove::<UiTargetCamera>();
     }
@@ -237,14 +294,23 @@ pub fn give_back_roots(roots: Query<Entity, With<UiRoot>>, mut commands: Command
 /// Shows the panel while it's open, at its size.
 pub fn show(
     panel: Res<Panel>,
-    mut cameras: Query<&mut Camera>,
+    mut cameras: Query<(&mut Camera, &mut RenderTarget, &mut Projection)>,
     mut quads: Query<(&mut Visibility, &mut Transform)>,
 ) {
     if !panel.is_changed() {
         return;
     }
-    if let Ok(mut camera) = cameras.get_mut(panel.camera) {
+    if let Ok((mut camera, mut target, mut projection)) = cameras.get_mut(panel.camera) {
         camera.is_active = panel.open;
+        let behind = if panel.page { BACKGROUND } else { Color::NONE };
+        camera.clear_color = ClearColorConfig::Custom(behind);
+        let wanted = panel.target();
+        let scaled = matches!(&*target, RenderTarget::Image(old) if *old == wanted);
+        if !scaled {
+            *target = RenderTarget::Image(wanted);
+            // Bevy doesn't look at a changed target until something else changes.
+            projection.set_changed();
+        }
     }
     if let Ok((mut visibility, mut transform)) = quads.get_mut(panel.quad) {
         *visibility = if panel.open {
@@ -321,7 +387,7 @@ mod tests {
                 |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
                     panel.open = true;
                     panel.point(Some(PIXELS.as_vec2() / 2.0), &mut pointer);
-                    panel.press(&mut pointer);
+                    panel.press(PointerButton::Primary, &mut pointer);
                 },
             )
             .unwrap();

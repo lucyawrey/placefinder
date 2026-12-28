@@ -1,6 +1,7 @@
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use bevy_mod_xr::session::{XrState, session_running};
 
 use crate::menu::MenuOpen;
 use crate::places::Status;
@@ -32,13 +33,14 @@ fn grab_cursor(
     over: Over,
     settings: Res<SettingsOpen>,
     menu: Res<MenuOpen>,
+    headset: Option<Res<XrState>>,
     mut asked: MessageReader<Capture>,
 ) {
     let (window, mut cursor) = window.into_inner();
     let at = window.cursor_position();
     let clicked = mouse.just_pressed(MouseButton::Left);
     let on_scene = at.is_some_and(|p| over.scene(window, p));
-    let allowed = status.captures_mouse();
+    let allowed = status.captures_mouse() && !session_running(headset);
     let captured = cursor.grab_mode != CursorGrabMode::None;
     let asked = asked.read().count() > 0;
     let away = !window.focused || settings.0 || menu.0;

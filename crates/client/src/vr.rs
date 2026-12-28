@@ -1,4 +1,4 @@
-use bevy::picking::pointer::PointerInput;
+use bevy::picking::pointer::{PointerButton, PointerInput};
 use bevy::prelude::*;
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::view::{ColorGrading, ExtractedView};
@@ -19,6 +19,7 @@ use bevy_mod_xr::session::{
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
+use ui::{Event, EventKind, UiRoot};
 
 use crate::loading::{Loading, loading};
 use crate::panels::{self, Panel};
@@ -28,20 +29,23 @@ use crate::portals::{LastEye, Looks, Pose};
 use crate::settings::PanelSizes;
 use crate::sky;
 use crate::views::{self, Exit, View, Viewer};
+use crate::vr_ui::{VrScreen, VrUiPlugin, has_page};
+use crate::window_mode;
 
 /// Plays in a headset through OpenXR: the headset's floor follows the player's feet and yaw.
 pub struct VrPlugin;
 
 impl Plugin for VrPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Recenter>()
+        app.add_plugins(VrUiPlugin)
+            .init_resource::<Recenter>()
             .init_resource::<SnapTurn>()
             .init_resource::<Room>()
             .add_systems(Startup, unavailable.run_if(not(session_available)))
             .init_resource::<Laser>()
             .add_systems(Startup, create_actions.run_if(session_available))
-            .add_systems(Startup, panels::spawn)
             .add_systems(PostStartup, follow_player)
+            .add_systems(Update, ask_recenter.after(window_mode::act))
             .add_systems(OxrSendActionBindings, suggest_bindings)
             .add_systems(XrSessionCreated, start)
             .add_systems(XrPreDestroySession, (end, panels::give_back_roots))
@@ -77,7 +81,6 @@ impl Plugin for VrPlugin {
                     )
                         .chain()
                         .run_if(openxr_session_running),
-                    panels::show,
                 )
                     .chain()
                     .after(Arriving)
@@ -147,6 +150,20 @@ fn follow_eyes(
 #[derive(Resource, Default)]
 struct Recenter(bool);
 
+/// Recenters from the window's button.
+fn ask_recenter(
+    mut events: MessageReader<Event>,
+    screen: Single<(Entity, &UiRoot), With<VrScreen>>,
+    mut recenter: ResMut<Recenter>,
+) {
+    let (root, ui) = *screen;
+    recenter.0 |= events.read().any(|e| {
+        e.root == root
+            && e.kind == EventKind::Activate
+            && ui.tree.element(e.element).id == "recenter"
+    });
+}
+
 /// The tracking root's offset from the feet, in the player's frame, at the last two ticks.
 #[derive(Resource, Default)]
 struct Room {
@@ -197,6 +214,8 @@ struct Actions {
     menu: Action<bool>,
     /// The triggers.
     select: [Action<bool>; 2],
+    /// The grips' buttons, which are the laser's right button.
+    squeeze: [Action<bool>; 2],
     /// Vive trackpad clicks, which a Vive trackpad needs held to scroll.
     pad_click: [Action<bool>; 2],
     hands: [Path; 2],
@@ -269,6 +288,11 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
             ("right_select", "Right select"),
         ]
         .map(|(name, label)| set.create_action(name, label, &[]).expect("valid action")),
+        squeeze: [
+            ("left_squeeze", "Left squeeze"),
+            ("right_squeeze", "Right squeeze"),
+        ]
+        .map(|(name, label)| set.create_action(name, label, &[]).expect("valid action")),
         pad_click: [
             ("left_pad", "Left pad click"),
             ("right_pad", "Right pad click"),
@@ -287,24 +311,33 @@ const VIVE: &str = "/interaction_profiles/htc/vive_controller";
 fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSuggestActionBinding>) {
     // Vive wands have trackpads where the others have thumbsticks. Index has no menu button, so
     // B opens the panel there. Triggers bind to their value, which the runtime thresholds for a
-    // bool action, since Touch controllers have no trigger click.
-    for (profile, stick, menu) in [
+    // bool action, since Touch controllers have no trigger click. Holding an Index controller
+    // already gives its squeeze a value, so there it's bound to the force.
+    for (profile, stick, menu, squeeze) in [
         (
             "/interaction_profiles/oculus/touch_controller",
             "thumbstick",
             "/user/hand/left/input/menu/click",
+            "value",
         ),
         (
             "/interaction_profiles/valve/index_controller",
             "thumbstick",
             "/user/hand/right/input/b/click",
+            "force",
         ),
         (
             "/interaction_profiles/microsoft/motion_controller",
             "thumbstick",
             "/user/hand/left/input/menu/click",
+            "click",
         ),
-        (VIVE, "trackpad", "/user/hand/left/input/menu/click"),
+        (
+            VIVE,
+            "trackpad",
+            "/user/hand/left/input/menu/click",
+            "click",
+        ),
     ] {
         let mut paths = vec![
             (actions.menu.as_raw(), menu.to_string()),
@@ -317,6 +350,10 @@ fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSugges
             paths.push((
                 actions.select[hand].as_raw(),
                 format!("/user/hand/{side}/input/trigger/value"),
+            ));
+            paths.push((
+                actions.squeeze[hand].as_raw(),
+                format!("/user/hand/{side}/input/squeeze/{squeeze}"),
             ));
             if profile == VIVE {
                 paths.push((
@@ -504,9 +541,11 @@ fn arrive(
         };
         player.arrive(transform, &pose, Vec3::ZERO);
         panel.size = sizes.ui_place;
+        panel.turn_to(true, &mut pointer);
         panel.place(Vec3::Y * EYE, Vec3::NEG_Z, &mut transforms);
     } else {
         panel.size = sizes.menu;
+        panel.turn_to(false, &mut pointer);
         panel.close(&mut pointer);
     }
     // A crossing carries the whole floor through the Portal, so the head already lands right.
@@ -753,11 +792,13 @@ fn held(action: &Action<bool>, session: &OxrSession) -> bool {
         .is_ok_and(|s| s.current_state)
 }
 
-/// The menu button opens the panel in front of the head, or closes it.
+/// The menu button opens the panel in front of the head, or closes it. In a Place that's only a
+/// page, it turns the panel to the menu and back.
 fn summon(
     actions: Res<Actions>,
     session: Res<OxrSession>,
     head: Single<&GlobalTransform, With<Head>>,
+    status: Res<Status>,
     mut panel: ResMut<Panel>,
     mut pointer: MessageWriter<PointerInput>,
     mut transforms: Query<&mut Transform>,
@@ -765,10 +806,15 @@ fn summon(
     if !pressed(&actions.menu, &session) {
         return;
     }
-    if panel.open {
-        panel.close(&mut pointer);
-    } else {
+    let has_page = has_page(&status);
+    if !panel.open {
+        panel.turn_to(has_page, &mut pointer);
         panel.open(&head, &mut transforms);
+    } else if has_page {
+        let page = !panel.page;
+        panel.turn_to(page, &mut pointer);
+    } else {
+        panel.close(&mut pointer);
     }
 }
 
@@ -789,7 +835,8 @@ fn resize_panel(
     }
 }
 
-/// Points the laser from the hand whose trigger was pressed last, and presses with its trigger.
+/// Points the laser from the hand whose trigger was pressed last. Its trigger presses, and its
+/// grip is the right button.
 fn point(
     actions: Res<Actions>,
     session: Res<OxrSession>,
@@ -832,10 +879,12 @@ fn point(
     laser.on_panel = hit.is_some();
     panel.point(hit.map(|(pixel, _)| pixel), &mut pointer);
     // Only a trigger pulled on the panel presses, not one held while sweeping onto it.
-    let select = &actions.select[laser.hand];
+    let (select, squeeze) = (&actions.select[laser.hand], &actions.squeeze[laser.hand]);
     if pressed(select, &session) {
-        panel.press(&mut pointer);
-    } else if !held(select, &session) {
+        panel.press(PointerButton::Primary, &mut pointer);
+    } else if pressed(squeeze, &session) {
+        panel.press(PointerButton::Secondary, &mut pointer);
+    } else if !held(select, &session) && !held(squeeze, &session) {
         panel.release(&mut pointer);
     }
 }

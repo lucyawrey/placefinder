@@ -12,7 +12,7 @@ use crate::menu::{CloseMenu, MenuOpen, MenuPlugin};
 use crate::nav::{self, change, find, read, set_tooltips};
 use crate::places::{Arrived, Status};
 use crate::player::{Mode, Player};
-use crate::settings::{EnterOpens, Immersive, Saving};
+use crate::settings::{EnterOpens, Immersive, ImmersiveInVr, Saving};
 use crate::settings_screen::SettingsOpen;
 use crate::theme::green_islands;
 use crate::top_bar::Pieces;
@@ -28,6 +28,7 @@ impl Plugin for WindowModePlugin {
             .add_message::<Fullscreen>()
             .add_message::<AppExit>()
             .init_resource::<Immersive>()
+            .init_resource::<ImmersiveInVr>()
             .init_resource::<EnterOpens>()
             .init_resource::<Lights>()
             .init_resource::<Saving>()
@@ -41,21 +42,44 @@ impl Plugin for WindowModePlugin {
     }
 }
 
-/// Whether the window is in immersive mode now. In a headset it never is, since the app's UI is
-/// on the panel.
+/// Whether the window is in immersive mode now. It has a mode of its own while a headset is in use.
 #[derive(SystemParam)]
 pub struct IsImmersive<'w> {
     immersive: Res<'w, Immersive>,
+    in_vr: Res<'w, ImmersiveInVr>,
     headset: Option<Res<'w, XrState>>,
 }
 
 impl IsImmersive<'_> {
     pub fn on(&self) -> bool {
-        self.immersive.0 && !self.in_headset()
+        match self.in_headset() {
+            true => self.in_vr.0,
+            false => self.immersive.0,
+        }
     }
 
     pub fn in_headset(&self) -> bool {
         session_running(self.headset.as_ref().map(Res::clone))
+    }
+}
+
+/// Switches the mode the window is in now.
+#[derive(SystemParam)]
+pub struct Modes<'w> {
+    immersive: ResMut<'w, Immersive>,
+    in_vr: ResMut<'w, ImmersiveInVr>,
+    headset: Option<Res<'w, XrState>>,
+}
+
+impl Modes<'_> {
+    fn switch(&mut self, saving: &mut Saving) {
+        if session_running(self.headset.as_ref().map(Res::clone)) {
+            let on = !self.in_vr.0;
+            self.in_vr.turn(on, saving);
+        } else {
+            let on = !self.immersive.0;
+            self.immersive.turn(on, saving);
+        }
     }
 }
 
@@ -129,7 +153,7 @@ pub fn act(
     mut events: MessageReader<Event>,
     roots: Query<&UiRoot, With<Pieces>>,
     keys: Res<ButtonInput<KeyCode>>,
-    mut immersive: ResMut<Immersive>,
+    mut modes: Modes,
     mut enter: ResMut<EnterOpens>,
     mut menu: ResMut<MenuOpen>,
     mut settings: ResMut<SettingsOpen>,
@@ -162,8 +186,7 @@ pub fn act(
                 }
             }
             "mode" => {
-                let on = !immersive.0;
-                immersive.turn(on, &mut saving);
+                modes.switch(&mut saving);
                 menu.0 = false;
                 focus.clear();
             }
@@ -261,7 +284,7 @@ fn show(
         change(tree, id, to);
     };
     set("corner", &|e| {
-        e.hidden = !screen && status.captures_mouse();
+        e.hidden = !screen && status.captures_mouse() && !immersive.in_headset();
     });
     set("menu", &|e| e.hidden = screen);
     for id in ["portals", "settings"] {

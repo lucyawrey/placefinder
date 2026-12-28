@@ -42,11 +42,10 @@ pub struct Fullscreen;
 #[derive(Resource, Default, PartialEq)]
 pub struct Lights(pub bool);
 
-/// The window's looks. In VR on Windows and Linux it keeps the system's title bar, since the top
-/// bar is on the headset's panel.
-pub fn window(vr: bool) -> Window {
+/// The window's looks.
+pub fn window() -> Window {
     Window {
-        decorations: cfg!(target_os = "macos") || vr,
+        decorations: cfg!(target_os = "macos"),
         titlebar_transparent: true,
         titlebar_show_title: false,
         fullsize_content_view: true,

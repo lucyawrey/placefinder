@@ -1,0 +1,14 @@
+<Box width=Fill height=Fill align=Center justify=Center>
+  <Box align=Center gap=Xl padding=L background=Surface border=Px(1.0) border_color=Line radius=Px(28.0)>
+    <Box id="nav" direction=Horizontal align=Center gap=Xs>
+{steps}      <Box width=Px(4.0)/>
+{address}    </Box>
+    <Box id="menu_cards" direction=Horizontal gap=L/>
+    <Box direction=Horizontal gap=Xs>
+      <Box id="back_to_place" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon icon=X font_size=Px(20.0)/><Text id="back_to_place_text" font_size=S/></Box>
+      <Box id="settings" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon icon=Settings2 font_size=Px(20.0)/><Text id="settings_text" font_size=S/></Box>
+      <Box id="portals" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon id="portals_icon" icon=Portal font_size=Px(20.0)/><Text id="portals_text" font_size=S/></Box>
+      <Box id="quit" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon icon=Power font_size=Px(20.0)/><Text id="quit_text" font_size=S/></Box>
+    </Box>
+  </Box>
+{choices}</Box>

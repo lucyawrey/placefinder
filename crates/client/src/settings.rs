@@ -20,6 +20,7 @@ struct File {
     start_at_last_place: bool,
     enter_opens_portals: bool,
     immersive: bool,
+    immersive_in_vr: bool,
     portal_load_distance: Option<f32>,
     opened_portal_distance: Option<f32>,
     menu_panel_width: Option<f32>,
@@ -65,6 +66,23 @@ impl Immersive {
     }
 }
 
+/// The same while a headset is in use, when it shows the headset's view.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct ImmersiveInVr(pub bool);
+
+impl Default for ImmersiveInVr {
+    fn default() -> Self {
+        ImmersiveInVr(true)
+    }
+}
+
+impl ImmersiveInVr {
+    pub fn turn(&mut self, on: bool, saving: &mut Saving) {
+        self.0 = on;
+        saving.flag("immersive_in_vr", on);
+    }
+}
+
 /// In metres.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct PortalDistances {
@@ -89,6 +107,7 @@ pub struct Settings {
     pub start_at_last_place: bool,
     pub enter: EnterOpens,
     pub immersive: Immersive,
+    pub immersive_in_vr: ImmersiveInVr,
     pub portals: PortalDistances,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
@@ -291,6 +310,7 @@ fn from_file(file: File, path: &Path) -> Settings {
         start_at_last_place: file.start_at_last_place,
         enter: EnterOpens(file.enter_opens_portals),
         immersive: Immersive(file.immersive),
+        immersive_in_vr: ImmersiveInVr(file.immersive_in_vr),
         saving: Saving::default(),
         keybinds: keybinds(
             [

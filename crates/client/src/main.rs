@@ -32,6 +32,7 @@ mod theme;
 mod top_bar;
 mod views;
 mod vr;
+mod vr_ui;
 mod window_mode;
 
 use bevy::asset::AssetMetaCheck;
@@ -91,7 +92,7 @@ fn main() {
                     } else {
                         PresentMode::default()
                     },
-                    ..frame::window(vr)
+                    ..frame::window()
                 }),
                 ..default()
             })
@@ -133,6 +134,7 @@ fn main() {
     app.insert_resource(settings.saving);
     app.insert_resource(settings.enter);
     app.insert_resource(settings.immersive);
+    app.insert_resource(settings.immersive_in_vr);
     let mut last = last_place::LastPlace::read(settings.start_at_last_place);
     let target = match address {
         Some(address) => {

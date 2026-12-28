@@ -49,6 +49,10 @@ window_modes = "Window Mode"
 flying_locked = "This Place limits movement options."
 settings_not_saved = "Settings file can't be opened, so changes are not saved. {error}"
 
+// The window while a headset is in use
+headset_connected = "[the headset is connected]"
+recenter = "[button that puts the headset's view back over where the player stands]"
+
 // Loading a Place
 file_outside_place = "Invalid path. Can't access files outside of Place root."
 file_not_found = "File not found: {path}."

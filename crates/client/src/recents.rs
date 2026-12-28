@@ -76,6 +76,37 @@ impl Recents {
         }
     }
 
+    /// Adds one card, for the current Place, which can't be pressed.
+    pub fn add_here(tree: &mut Tree, list: &str, width: f32) -> Recents {
+        let list = find(tree, list);
+        let card = add_card(tree, list, width, true);
+        tree.update(card.take, |e| {
+            (e.pressable, e.focusable) = (false, false);
+        });
+        Recents {
+            cards: vec![card],
+            shown: Vec::new(),
+        }
+    }
+
+    /// Shows the current Place.
+    pub fn show_here(&mut self, tree: &mut Tree, status: &Status) {
+        let card = &self.cards[0];
+        change(tree, card.card, |e| e.hidden = status.current.is_none());
+        if let Some(current) = &status.current {
+            change(tree, card.name, |e| {
+                e.text = short(&current.manifest.name, LONGEST_NAME)
+            });
+        }
+        let here = status.current.iter();
+        self.shown = here.map(|c| c.address.without_fragment()).collect();
+    }
+
+    /// Whether there are none to show.
+    pub fn none(&self) -> bool {
+        self.shown.is_empty()
+    }
+
     pub fn focused(&self, drawn: &Drawn, focus: &InputFocus) -> bool {
         focus.get().is_some_and(|focused| {
             (self.cards.iter())
