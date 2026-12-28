@@ -40,10 +40,7 @@ fn grab_cursor(
     let clicked = mouse.just_pressed(MouseButton::Left);
     let on_scene =
         at.is_some_and(|p| p.y >= BOTTOM && !over.piece(window, p) && edge(window, p).is_none());
-    let allowed = status
-        .current
-        .as_ref()
-        .is_some_and(|c| c.manifest.capture_mouse);
+    let allowed = status.captures_mouse();
     let captured = cursor.grab_mode != CursorGrabMode::None;
     let asked = asked.read().count() > 0;
     let away = !window.focused || settings.0 || menu.0;

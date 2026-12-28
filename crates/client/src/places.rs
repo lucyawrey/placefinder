@@ -146,6 +146,11 @@ impl Status {
     pub fn clear_problems(&mut self) {
         (self.error, self.failed, self.no_room) = (None, None, None);
     }
+
+    /// Whether the current Place is explored with the mouse captured.
+    pub fn captures_mouse(&self) -> bool {
+        (self.current.as_ref()).is_some_and(|c| c.manifest.capture_mouse)
+    }
 }
 
 pub struct Current {

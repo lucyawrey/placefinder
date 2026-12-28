@@ -10,16 +10,16 @@ use crate::frame::{Fullscreen, Lights, Maximize};
 use crate::keybinds::Keybind;
 use crate::menu::{CloseMenu, MenuOpen, MenuPlugin};
 use crate::nav::{self, change, find, read, set_tooltips};
-use crate::places::Arrived;
+use crate::places::{Arrived, Status};
 use crate::player::{Mode, Player};
-use crate::settings::{FullWindow, Saving};
+use crate::settings::{Immersive, Saving};
 use crate::settings_screen::SettingsOpen;
 use crate::theme::green_islands;
 use crate::top_bar::Pieces;
 
-/// Full window mode, which hides the top bar so only the Place shows, and the buttons for the
-/// window that the app's pieces share. While the mouse is free, a small piece in the corner has
-/// the ways out.
+/// Immersive mode, which hides the top bar so only the Place shows, and the buttons for the
+/// window that the app's pieces share. In a Place that leaves the mouse free, a small piece in the
+/// corner has the ways out.
 pub struct WindowModePlugin;
 
 impl Plugin for WindowModePlugin {
@@ -27,7 +27,7 @@ impl Plugin for WindowModePlugin {
         app.add_message::<Maximize>()
             .add_message::<Fullscreen>()
             .add_message::<AppExit>()
-            .init_resource::<FullWindow>()
+            .init_resource::<Immersive>()
             .init_resource::<Lights>()
             .init_resource::<Saving>()
             .init_resource::<SettingsOpen>()
@@ -40,17 +40,17 @@ impl Plugin for WindowModePlugin {
     }
 }
 
-/// Whether the window is in full window mode now. In a headset it never is, since the app's UI is
+/// Whether the window is in immersive mode now. In a headset it never is, since the app's UI is
 /// on the panel.
 #[derive(SystemParam)]
-pub struct Full<'w> {
-    full: Res<'w, FullWindow>,
+pub struct IsImmersive<'w> {
+    immersive: Res<'w, Immersive>,
     headset: Option<Res<'w, XrState>>,
 }
 
-impl Full<'_> {
+impl IsImmersive<'_> {
     pub fn on(&self) -> bool {
-        self.full.0 && !self.in_headset()
+        self.immersive.0 && !self.in_headset()
     }
 
     pub fn in_headset(&self) -> bool {
@@ -89,7 +89,7 @@ fn spawn(mut commands: Commands) {
     let buttons = Buttons::add(&mut tree);
     set_tooltips(
         &mut tree,
-        &[("menu", Text::menu), ("mode", Text::top_bar_mode)],
+        &[("menu", Text::menu), ("mode", Text::browser_mode)],
     );
     let hint = find(&tree, "hint_text");
     tree.update(hint, |e| e.text = Text::menu_hint.get().into());
@@ -128,7 +128,7 @@ pub fn act(
     mut events: MessageReader<Event>,
     roots: Query<&UiRoot, With<Pieces>>,
     keys: Res<ButtonInput<KeyCode>>,
-    mut full: ResMut<FullWindow>,
+    mut immersive: ResMut<Immersive>,
     mut menu: ResMut<MenuOpen>,
     mut settings: ResMut<SettingsOpen>,
     mut saving: ResMut<Saving>,
@@ -160,8 +160,8 @@ pub fn act(
                 }
             }
             "mode" => {
-                let on = !full.0;
-                full.turn(on, &mut saving);
+                let on = !immersive.0;
+                immersive.turn(on, &mut saving);
                 menu.0 = false;
                 focus.clear();
             }
@@ -222,24 +222,23 @@ pub fn fullscreen_icon(fullscreen: bool) -> IconName {
     }
 }
 
-/// Shows the corner's piece while the mouse is free. Over the menu and settings, which have
-/// everything else, it's only the window's buttons.
+/// Shows the corner's piece in a Place that leaves the mouse free. Over the menu and settings, which
+/// have everything else, it's only the window's buttons.
 fn show(
     corner: Single<(&mut UiRoot, &mut Node), With<Corner>>,
-    full: Full,
+    immersive: IsImmersive,
     menu: Res<MenuOpen>,
     settings: Res<SettingsOpen>,
-    cursor: Single<&CursorOptions, With<PrimaryWindow>>,
+    status: Res<Status>,
 ) {
     let (mut ui, mut node) = corner.into_inner();
-    let display = match full.on() {
+    let display = match immersive.on() {
         true => Display::Flex,
         false => Display::None,
     };
     if node.display != display {
         node.display = display;
     }
-    let free = cursor.grab_mode == CursorGrabMode::None;
     let screen = menu.0 || settings.0;
     let tree = &mut ui.tree;
     let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
@@ -247,31 +246,34 @@ fn show(
         change(tree, id, to);
     };
     set("corner", &|e| {
-        e.hidden = !free || (screen && cfg!(target_os = "macos"));
+        e.hidden = match screen {
+            true => cfg!(target_os = "macos"),
+            false => status.captures_mouse(),
+        };
     });
     set("ways", &|e| e.hidden = screen);
     set("fullscreen", &|e| e.hidden = screen);
 }
 
 /// Says for a moment that Escape opens the menu, once the player looks around in a Place they just
-/// arrived in, or in the mode they just turned on, until they've opened it once.
+/// arrived in, or in the mode they just turned on, until they've pressed it once.
 fn hint(
     mut corner: Single<&mut UiRoot, With<Corner>>,
-    full: Full,
-    mode: Res<FullWindow>,
-    menu: Res<MenuOpen>,
+    immersive: IsImmersive,
+    mode: Res<Immersive>,
+    keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time<Real>>,
     mut arrived: MessageReader<Arrived>,
     cursor: Single<&CursorOptions, With<PrimaryWindow>>,
     mut left: Local<f32>,
     mut known: Local<bool>,
 ) {
-    *known |= menu.0;
+    *known |= immersive.on() && keys.just_pressed(KeyCode::Escape);
     if arrived.read().count() > 0 || mode.is_changed() {
         *left = HINT;
     }
     let captured = cursor.grab_mode != CursorGrabMode::None;
-    let shown = full.on() && captured && !*known && *left > 0.0;
+    let shown = immersive.on() && captured && !*known && *left > 0.0;
     if shown {
         *left -= time.delta_secs();
     }
@@ -283,7 +285,7 @@ fn hint(
 mod tests {
     use super::*;
     use crate::menu::tests::{escape, exploring};
-    use crate::places::tests::{hold_key, tap};
+    use crate::places::tests::{example, hold_key, tap, travel};
     use crate::top_bar::TopBar;
 
     /// Whether the root with `T` shows, and its element `id`.
@@ -310,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn the_corner_has_the_ways_out_while_the_mouse_is_free() {
+    fn the_corner_has_the_ways_out_in_a_place_that_leaves_the_mouse_free() {
         let mut app = exploring(true);
         app.update();
         assert_eq!(shown::<Corner>(&mut app, "corner"), (true, false));
@@ -320,20 +322,20 @@ mod tests {
             (true, !cfg!(target_os = "macos"))
         );
         assert_eq!(shown::<Corner>(&mut app, "ways"), (true, false));
-        app.world_mut().resource_mut::<MenuOpen>().0 = false;
-        app.update();
+        travel(&mut app, &example("ui-test"));
+        (0..3).for_each(|_| app.update());
         assert_eq!(shown::<Corner>(&mut app, "corner"), (true, true));
         assert_eq!(shown::<Corner>(&mut app, "ways"), (true, true));
     }
 
     #[test]
-    fn the_menus_hint_never_shows_again_once_the_menu_was_open() {
+    fn the_menus_hint_never_shows_again_once_escape_was_pressed() {
         let mut app = exploring(true);
         app.update();
         assert!(shown::<Corner>(&mut app, "hint").1);
         escape(&mut app);
         escape(&mut app);
-        app.world_mut().resource_mut::<FullWindow>().set_changed();
+        app.world_mut().resource_mut::<Immersive>().set_changed();
         app.update();
         assert!(!shown::<Corner>(&mut app, "hint").1);
     }

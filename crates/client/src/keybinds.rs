@@ -6,7 +6,7 @@ use bevy::text::EditableText;
 use bevy_mod_xr::session::{XrState, session_running};
 
 use crate::places::Travel;
-use crate::settings::{FullWindow, Home, Saving};
+use crate::settings::{Immersive, Home, Saving};
 use crate::settings_screen::SettingsOpen;
 
 /// A key, pressed while holding exactly these modifiers.
@@ -183,7 +183,7 @@ pub fn is_modifier(key: KeyCode) -> bool {
 pub enum Action {
     Settings,
     Home,
-    FullWindow,
+    Immersive,
     Fly,
     Noclip,
 }
@@ -192,7 +192,7 @@ impl Action {
     pub const ALL: [Action; 5] = [
         Action::Settings,
         Action::Home,
-        Action::FullWindow,
+        Action::Immersive,
         Action::Fly,
         Action::Noclip,
     ];
@@ -202,7 +202,7 @@ impl Action {
         match self {
             Action::Settings => "settings_key",
             Action::Home => "home_key",
-            Action::FullWindow => "full_window_key",
+            Action::Immersive => "immersive_key",
             Action::Fly => "fly_key",
             Action::Noclip => "noclip_key",
         }
@@ -260,14 +260,14 @@ impl Keybinds {
     }
 }
 
-/// Opens and closes settings, goes Home, and turns full window mode on and off.
+/// Opens and closes settings, goes Home, and turns immersive mode on and off.
 pub fn shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
     binds: Res<Keybinds>,
     inputs: Query<(), With<EditableText>>,
     home: Res<Home>,
     headset: Option<Res<XrState>>,
-    mut full: ResMut<FullWindow>,
+    mut immersive: ResMut<Immersive>,
     mut saving: ResMut<Saving>,
     mut focus: ResMut<InputFocus>,
     mut open: ResMut<SettingsOpen>,
@@ -286,9 +286,9 @@ pub fn shortcuts(
         travel.write(Travel::to(&home.0));
         focus.clear();
     }
-    if pressed(Action::FullWindow) && !session_running(headset) {
-        let on = !full.0;
-        full.turn(on, &mut saving);
+    if pressed(Action::Immersive) && !session_running(headset) {
+        let on = !immersive.0;
+        immersive.turn(on, &mut saving);
         focus.clear();
     }
 }

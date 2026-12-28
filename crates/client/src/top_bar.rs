@@ -9,7 +9,7 @@ use crate::nav::{Nav, NavPlugin, change, find, read, set_tooltips};
 use crate::player::{Mode, Player};
 use crate::settings_screen::SettingsOpen;
 use crate::theme::{ThemeFonts, green_islands};
-use crate::window_mode::{Buttons, Full, WindowModePlugin};
+use crate::window_mode::{Buttons, IsImmersive, WindowModePlugin};
 
 /// The floating bar over the Place, drawn by the UI system from `top_bar.cml`.
 pub struct TopBarPlugin;
@@ -58,7 +58,7 @@ fn spawn(mut commands: Commands) {
         &mut tree,
         &[
             ("settings", Text::settings),
-            ("mode", Text::full_window_mode),
+            ("mode", Text::immersive_mode),
         ],
     );
     let pieces = [
@@ -97,13 +97,13 @@ fn spawn(mut commands: Commands) {
 
 fn show(
     bar: Single<(&mut UiRoot, &mut Node), With<TopBar>>,
-    full: Full,
+    immersive: IsImmersive,
     player: Option<Single<&Player>>,
     settings: Res<SettingsOpen>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let (mut ui, mut node) = bar.into_inner();
-    let display = match full.on() {
+    let display = match immersive.on() {
         true => Display::None,
         false => Display::Flex,
     };
@@ -120,7 +120,7 @@ fn show(
     let width = (window.width() - BESIDE_ADDRESS - badge).clamp(0.0, ADDRESS_WIDTH);
     set("middle", &|e| e.width = Some(ui::Length::Px(width)));
     // On the headset's panel they'd do nothing that shows.
-    let in_headset = full.in_headset();
+    let in_headset = immersive.in_headset();
     set("mode", &|e| e.hidden = in_headset);
     set("fullscreen", &|e| e.hidden = in_headset);
     let noclip = mode == Mode::Noclip;

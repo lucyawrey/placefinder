@@ -131,7 +131,7 @@ fn main() {
     app.insert_resource(settings.keybinds);
     app.insert_resource(settings.saving);
     app.insert_resource(settings.enter);
-    app.insert_resource(settings.full_window);
+    app.insert_resource(settings.immersive);
     let mut last = last_place::LastPlace::read(settings.start_at_last_place);
     let target = match address {
         Some(address) => {

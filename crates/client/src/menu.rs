@@ -1,6 +1,6 @@
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
-use bevy::window::PrimaryWindow;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use place::Text;
 use ui::{Drawn, Element, UiRoot};
 
@@ -12,9 +12,9 @@ use crate::places::{Arrived, Status};
 use crate::settings_screen::{SettingsOpen, dim};
 use crate::theme::green_islands;
 use crate::top_bar::Pieces;
-use crate::window_mode::{self, Full, fullscreen_icon, fullscreen_text, is_fullscreen};
+use crate::window_mode::{self, IsImmersive, fullscreen_icon, fullscreen_text, is_fullscreen};
 
-/// The menu that Escape opens over the dimmed Place in full window mode, drawn by the UI system
+/// The menu that Escape opens over the dimmed Place in immersive mode, drawn by the UI system
 /// from `menu.cml`.
 pub struct MenuPlugin;
 
@@ -59,7 +59,7 @@ fn spawn(mut commands: Commands) {
     for (id, text) in [
         ("back_to_place", Text::back_to_place),
         ("settings", Text::settings),
-        ("mode", Text::top_bar_mode),
+        ("mode", Text::browser_mode),
         ("quit", Text::quit),
     ] {
         let id = find(&tree, &format!("{id}_text"));
@@ -98,9 +98,9 @@ fn spawn(mut commands: Commands) {
 }
 
 /// Opens the menu with Escape, and closes it with Escape or once the player got where they asked
-/// to go, which gives the Place the mouse again.
+/// to go. In a Place that captures the mouse, it's open whenever the mouse is free.
 fn keep(
-    full: Full,
+    immersive: IsImmersive,
     settings: Res<SettingsOpen>,
     status: Res<Status>,
     loading: Res<Loading>,
@@ -111,6 +111,7 @@ fn keep(
     mut arriving: Local<bool>,
     mut focus: ResMut<InputFocus>,
     mut menu: ResMut<MenuOpen>,
+    window: Single<(&Window, &CursorOptions), With<PrimaryWindow>>,
     mut capture: MessageWriter<Capture>,
 ) {
     let mut close = asked.read().count() > 0 || !opened.is_empty();
@@ -119,7 +120,7 @@ fn keep(
         *arriving = false;
         close = true;
     }
-    if !full.on() {
+    if !immersive.on() {
         if menu.0 {
             menu.0 = false;
         }
@@ -129,11 +130,18 @@ fn keep(
     if menu.0 && (close || escaped) {
         menu.0 = false;
         focus.clear();
-        capture.write(Capture);
     } else if escaped || (status.is_changed() && status.error.is_some() && status.current.is_none())
     {
         menu.0 = true;
         focus.clear();
+    }
+    let (window, cursor) = *window;
+    let free = cursor.grab_mode == CursorGrabMode::None;
+    if status.captures_mouse() && free && !menu.0 && !settings.0 {
+        match window.focused {
+            true => _ = capture.write(Capture),
+            false => menu.0 = true,
+        }
     }
 }
 
@@ -195,8 +203,7 @@ fn lift(
 pub(crate) mod tests {
     use bevy::input::keyboard::Key;
     use bevy::input_focus::FocusCause;
-    use bevy::window::{CursorGrabMode, CursorOptions};
-
+    
     use super::*;
     use crate::added_portals::AddedPortalsPlugin;
     use crate::frame::FramePlugin;
@@ -206,15 +213,15 @@ pub(crate) mod tests {
     use crate::places::tests::{
         add_walking, app_with, example, press_and_release, run_until_loaded, travel,
     };
-    use crate::settings::FullWindow;
+    use crate::settings::Immersive;
     use crate::settings_screen::SettingsScreenPlugin;
     use crate::top_bar::TopBarPlugin;
 
     /// An app in a Place that captures the mouse, with it captured.
-    pub(crate) fn exploring(full: bool) -> App {
+    pub(crate) fn exploring(immersive: bool) -> App {
         let mut app = app_with(|app| {
             add_walking(app);
-            app.insert_resource(FullWindow(full)).add_plugins((
+            app.insert_resource(Immersive(immersive)).add_plugins((
                 AddedPortalsPlugin,
                 HistoryPlugin,
                 TopBarPlugin,
@@ -250,7 +257,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn escape_opens_the_menu_in_full_window_mode_and_goes_back_to_the_place() {
+    fn escape_opens_the_menu_in_immersive_mode_and_goes_back_to_the_place() {
         let mut app = exploring(true);
         escape(&mut app);
         assert_eq!(state(&mut app), (false, true, false));
@@ -296,13 +303,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn leaving_the_window_frees_the_mouse() {
-        for full in [true, false] {
-            let mut app = exploring(full);
+    fn leaving_the_window_frees_the_mouse_and_opens_the_menu_in_immersive_mode() {
+        for immersive in [true, false] {
+            let mut app = exploring(immersive);
             let mut windows = app.world_mut().query::<&mut Window>();
             windows.single_mut(app.world_mut()).unwrap().focused = false;
-            app.update();
-            assert_eq!(state(&mut app), (false, false, false));
+            (0..2).for_each(|_| app.update());
+            assert_eq!(state(&mut app), (false, immersive, false));
         }
     }
 }

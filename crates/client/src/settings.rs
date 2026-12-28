@@ -19,14 +19,14 @@ struct File {
     home: Option<String>,
     start_at_last_place: bool,
     enter_opens_portals: bool,
-    full_window: bool,
+    immersive: bool,
     menu_panel_width: Option<f32>,
     menu_panel_distance: Option<f32>,
     ui_place_panel_width: Option<f32>,
     ui_place_panel_distance: Option<f32>,
     settings_key: Option<String>,
     home_key: Option<String>,
-    full_window_key: Option<String>,
+    immersive_key: Option<String>,
     fly_key: Option<String>,
     noclip_key: Option<String>,
 }
@@ -47,12 +47,12 @@ pub struct EnterOpens(pub bool);
 
 /// Whether the window shows only the Place, without the top bar.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
-pub struct FullWindow(pub bool);
+pub struct Immersive(pub bool);
 
-impl FullWindow {
+impl Immersive {
     pub fn turn(&mut self, on: bool, saving: &mut Saving) {
         self.0 = on;
-        saving.flag("full_window", on);
+        saving.flag("immersive", on);
     }
 }
 
@@ -60,7 +60,7 @@ pub struct Settings {
     pub home: String,
     pub start_at_last_place: bool,
     pub enter: EnterOpens,
-    pub full_window: FullWindow,
+    pub immersive: Immersive,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
     pub saving: Saving,
@@ -260,13 +260,13 @@ fn from_file(file: File, path: &Path) -> Settings {
         home,
         start_at_last_place: file.start_at_last_place,
         enter: EnterOpens(file.enter_opens_portals),
-        full_window: FullWindow(file.full_window),
+        immersive: Immersive(file.immersive),
         saving: Saving::default(),
         keybinds: keybinds(
             [
                 file.settings_key,
                 file.home_key,
-                file.full_window_key,
+                file.immersive_key,
                 file.fly_key,
                 file.noclip_key,
             ],

@@ -39,8 +39,8 @@
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
-                <Text>Full window</Text>
-                <Box id="full_window_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="full_window_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                <Text>Immersive</Text>
+                <Box id="immersive_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="immersive_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
@@ -63,7 +63,7 @@
             </Box>
             <Box id="general" gap=S>
               <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
-              <Toggle id="full_window" text="Full window" justify=Between height=Px(56.0)/>
+              <Toggle id="immersive" text="Immersive" justify=Between height=Px(56.0)/>
               <Box height=Px(1.0) background=Line/>
               <Toggle id="start_at_last_place" text="Start at last place" justify=Between height=Px(56.0)/>
               <Box height=Px(1.0) background=Line/>

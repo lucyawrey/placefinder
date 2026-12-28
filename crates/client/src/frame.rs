@@ -232,22 +232,22 @@ mod lights {
 
     use super::Lights;
     use crate::top_bar::HEIGHT;
-    use crate::window_mode::Full;
+    use crate::window_mode::IsImmersive;
 
     /// Where the first button starts, and from one to the next, in points.
     const LEFT: f64 = 24.0;
     const APART: f64 = 20.0;
 
     /// Keeps the window buttons level with the bar. macOS puts them back when the window is
-    /// resized or leaves fullscreen, so this checks every frame. In full window mode they hide with
+    /// resized or leaves fullscreen, so this checks every frame. In immersive mode they hide with
     /// the rest of the app's UI while the mouse is captured.
     pub fn place(
         mut lights: ResMut<Lights>,
-        full: Full,
+        immersive: IsImmersive,
         cursor: Single<&CursorOptions, With<PrimaryWindow>>,
         _main_thread: NonSendMarker,
     ) {
-        let hidden = full.on() && cursor.grab_mode != CursorGrabMode::None;
+        let hidden = immersive.on() && cursor.grab_mode != CursorGrabMode::None;
         let Some(main) = MainThreadMarker::new() else {
             return;
         };

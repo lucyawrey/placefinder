@@ -14,7 +14,7 @@ use crate::nav::{self, change, find};
 use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
-use crate::settings::{EnterOpens, FullWindow, Home, PanelSizes, Saving};
+use crate::settings::{EnterOpens, Immersive, Home, PanelSizes, Saving};
 use crate::suggestions::{Suggestion, Suggestions, pick};
 use crate::theme::green_islands;
 use crate::top_bar::{HEIGHT, Pieces};
@@ -28,7 +28,7 @@ impl Plugin for SettingsScreenPlugin {
         app.init_resource::<SettingsOpen>()
             .init_resource::<LastPlace>()
             .init_resource::<Saving>()
-            .init_resource::<FullWindow>()
+            .init_resource::<Immersive>()
             .init_resource::<PanelSizes>()
             .init_resource::<Keybinds>()
             .init_resource::<MenuOpen>()
@@ -197,7 +197,7 @@ fn act(
     mut home: ResMut<Home>,
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
-    mut full: ResMut<FullWindow>,
+    mut immersive: ResMut<Immersive>,
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
 ) {
@@ -210,8 +210,8 @@ fn act(
         match &event.kind {
             EventKind::Change(Value::Bool(on)) if id == "fly" => player.fly(*on),
             EventKind::Change(Value::Bool(on)) if id == "noclip" => player.noclip(*on),
-            EventKind::Change(Value::Bool(on)) if id == "full_window" => {
-                full.turn(*on, &mut saving);
+            EventKind::Change(Value::Bool(on)) if id == "immersive" => {
+                immersive.turn(*on, &mut saving);
             }
             EventKind::Change(Value::Bool(on)) => {
                 last.turn(*on);
@@ -303,7 +303,7 @@ fn show(
     home: Res<Home>,
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
-    full: Res<FullWindow>,
+    immersive: Res<Immersive>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
     headset: Option<Res<XrState>>,
@@ -388,8 +388,8 @@ fn show(
         });
     }
 
-    set("full_window", &|e| {
-        e.checked = full.0;
+    set("immersive", &|e| {
+        e.checked = immersive.0;
         e.disabled = in_headset;
     });
     set("start_at_last_place", &|e| e.checked = last.on);
@@ -534,17 +534,17 @@ mod tests {
     }
 
     #[test]
-    fn full_window_mode_is_a_setting_and_has_a_key() {
+    fn immersive_mode_is_a_setting_and_has_a_key() {
         let mut app = opened("");
-        let on = |app: &App| app.world().resource::<FullWindow>().0;
+        let on = |app: &App| app.world().resource::<Immersive>().0;
         for wanted in [true, false] {
             let kind = EventKind::Change(Value::Bool(wanted));
-            send(&mut app, "full_window", kind);
+            send(&mut app, "immersive", kind);
             assert_eq!(on(&app), wanted);
         }
         assert!(app.world().resource::<SettingsOpen>().0);
         let mut binds = app.world_mut().resource_mut::<Keybinds>();
-        assert!(binds.set(Action::FullWindow, Keybind::read("G").unwrap()));
+        assert!(binds.set(Action::Immersive, Keybind::read("G").unwrap()));
         for wanted in [true, false] {
             tap(&mut app, KeyCode::KeyG);
             assert_eq!(on(&app), wanted);
