@@ -763,9 +763,11 @@ fn walk(
     session: Res<OxrSession>,
     laser: Res<Laser>,
     loading: Res<Loading>,
-    aim: Single<&GlobalTransform, With<LeftAim>>,
-    mut player: Single<&mut Player>,
+    aim: Single<&Transform, With<LeftAim>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    mut player: Single<(&Transform, &mut Player)>,
 ) {
+    let (transform, player) = &mut *player;
     if loading.0 || (laser.on_panel && laser.hand == 0) {
         player.wish(Vec3::ZERO);
         return;
@@ -774,6 +776,8 @@ fn walk(
         return;
     };
     let Vector2f { x, y } = stick.current_state;
+    // Its `GlobalTransform` is last frame's, from before a Portal turned the player.
+    let aim = transform.mul_transform(**root).mul_transform(**aim);
     let forward = flat(*aim.forward()).normalize_or_zero();
     let right = Vec3::new(-forward.z, 0.0, forward.x);
     player.wish((forward * y + right * x).clamp_length_max(1.0));
