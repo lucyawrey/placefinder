@@ -160,6 +160,12 @@ pub fn exit(place: &Manifest, fragment: Option<&str>, half_size: Vec2) -> Transf
     out
 }
 
+/// Which side of the Portal at `at` the point is on: 1 for its front, and -1 for its back.
+pub fn side(at: &Transform, point: Vec3) -> f32 {
+    let z = (at.compute_affine().inverse().transform_point3(point)).z;
+    if z > 0.0 { 1.0 } else { -1.0 }
+}
+
 /// Carries a pose that is in front of the Portal at `from` to the matching pose at `to`, as a
 /// crossing does.
 pub fn through(from: &Transform, to: &Transform) -> Affine3A {
@@ -769,6 +775,8 @@ fn enter(
         {
             let gate = gates.gate(portal, &entrance, feet, &current.address);
             let (yaw, velocity) = (player.yaw(), player.velocity());
+            // A head in a headset can lean away from the body, which would be left behind.
+            let feet = eye.with_y(feet.y);
             travel.write(Travel {
                 from_portal: true,
                 crossing: Some(Crossing {

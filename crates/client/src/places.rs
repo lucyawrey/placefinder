@@ -1138,6 +1138,43 @@ pub(crate) mod tests {
         assert_eq!(loaded(&mut app, ""), home);
     }
 
+    #[test]
+    fn a_leaning_head_brings_the_body_through_a_portal() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        let mut eyes =
+            (app.world_mut()).query_filtered::<&mut Transform, With<crate::player::Eye>>();
+        // Home's Portal to Clearcoat is at -8 and faces +X.
+        eyes.single_mut(app.world_mut()).unwrap().translation.x = -0.2;
+        let [before, past] = [-7.7, -7.9].map(|x| Vec3::new(x, 0.0, -1.0));
+        run_until(&mut app, before, |app| {
+            loaded(app, "materials/clearcoat").is_some()
+        });
+        for feet in [before, past] {
+            stand(&mut app, feet);
+            app.update();
+        }
+        assert!(current(&app).ends_with("clearcoat#home"));
+        let place = app
+            .world()
+            .resource::<Status>()
+            .current
+            .as_ref()
+            .unwrap()
+            .root;
+        let feet = player(&mut app).1;
+        let mut portals = app
+            .world_mut()
+            .query::<(&crate::portals::Portal, &Transform, &ChildOf)>();
+        let (_, at, _) = portals
+            .iter(app.world())
+            .find(|(portal, _, parent)| {
+                parent.parent() == place && portal.name.as_deref() == Some("home")
+            })
+            .unwrap();
+        assert_eq!(crate::portals::side(at, feet), 1.0, "{feet} at {at:?}");
+    }
+
     /// Home, loading the Meadow through a Portal that isn't ready to open.
     fn at_a_shut_portal() -> App {
         let mut app = walking_app();

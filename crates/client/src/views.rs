@@ -11,11 +11,11 @@ use bevy::prelude::*;
 use bevy::transform::helper::TransformHelper;
 use place::Back;
 
-use crate::cuts::{Cut, Cuts, CutsPlugin, Rect3d};
+use crate::cuts::{self, Cut, Cuts, CutsPlugin, Opening};
 use crate::loading::Loading;
 use crate::places::{Place, Status};
-use crate::player::{Player, Showing};
-use crate::portals::{self, Portal, PortalPanel};
+use crate::player::{Eye, Player, Showing};
+use crate::portals::{self, Portal, PortalBack, PortalPanel};
 use crate::ready::Ready;
 use crate::settings::PortalDistances;
 use crate::sky::{self, Gradient};
@@ -50,7 +50,7 @@ pub struct Viewer;
 /// The camera drawing one Portal's destination into one viewer's frame, before the viewer draws.
 #[derive(Component)]
 pub(crate) struct View {
-    portal: Entity,
+    pub portal: Entity,
     pub viewer: Entity,
     layer: usize,
     pub exit: Exit,
@@ -70,7 +70,8 @@ pub(crate) fn carry(exit: &Exit, eye: Affine3A, eye_projection: Mat4) -> (Affine
     let camera = exit.through * eye;
     let view_from_world = camera.inverse();
     let normal = view_from_world.transform_vector3(exit.normal);
-    let point = view_from_world.transform_point3(exit.point);
+    let ahead = cuts::ahead(camera.translation.into(), exit.point, exit.normal);
+    let point = view_from_world.transform_point3(exit.point + ahead);
     let plane = normal.extend(-normal.dot(point));
     (camera, oblique(eye_projection, plane))
 }
@@ -155,13 +156,16 @@ fn see_current_place(
     }
 }
 
+/// How near the head is to a Portal when an eye could be through it, in meters.
+const ASTRIDE: f32 = 0.1;
+
 /// What a view should show this frame.
 struct Wanted {
     portal: Entity,
     place: Entity,
     layer: usize,
     distance: f32,
-    corners: Rect3d,
+    opening: Opening,
     exit: Exit,
     camera: Transform,
     projection: Oblique,
@@ -170,13 +174,15 @@ struct Wanted {
 /// Spawns, moves and removes the views of the current Place's open Portals: those within the
 /// Portal's load distance whose destination is ready. Each viewer gets its own view of each it can
 /// see.
-fn update_views(
+pub(crate) fn update_views(
     status: Res<Status>,
     loading: Res<Loading>,
     places: Query<(Entity, &Place), With<Ready>>,
     portals: Query<(Entity, &Portal, &Transform, &ChildOf, &Children), Without<View>>,
     mut panels: Query<&mut Visibility, With<PortalPanel>>,
+    mut backs: Query<&mut Visibility, (With<PortalBack>, Without<PortalPanel>)>,
     player: Single<&Transform, (With<Player>, Without<View>)>,
+    head: Single<Entity, With<Eye>>,
     mut viewers: Query<
         (
             Entity,
@@ -204,6 +210,10 @@ fn update_views(
     distances: Res<PortalDistances>,
     mut commands: Commands,
 ) {
+    let Ok(head) = transforms.p0().compute_global_transform(*head) else {
+        return;
+    };
+    let head = head.translation();
     let mut open = Vec::new();
     for (entity, portal, entrance, parent, children) in &portals {
         let destination = status
@@ -227,9 +237,19 @@ fn update_views(
         } else {
             Visibility::Inherited
         };
+        // An eye that's through before the head would see the back from right behind it.
+        let back =
+            if portal.distance(entrance, head) < ASTRIDE && portals::side(entrance, head) > 0.0 {
+                visibility
+            } else {
+                Visibility::Inherited
+            };
         for child in children {
             if let Ok(mut shown) = panels.get_mut(*child) {
                 shown.set_if_neq(visibility);
+            }
+            if let Ok(mut shown) = backs.get_mut(*child) {
+                shown.set_if_neq(back);
             }
         }
         if let Some((place, layer, exit)) = destination {
@@ -253,13 +273,11 @@ fn update_views(
                     continue;
                 }
                 // The destination's side of its Portal is the one away from the eye's side of
-                // this.
-                let side = entrance
-                    .compute_affine()
-                    .inverse()
-                    .transform_point3(eye.translation())
-                    .z
-                    .signum();
+                // this. An eye on the other side of the opening from the head counts as on the
+                // head's, since that's the Place they're in.
+                let astride = portal.cuts(entrance, head, eye.translation());
+                let from = if astride { head } else { eye.translation() };
+                let side = portals::side(entrance, from);
                 if portal.back != Back::Portal && side < 0.0 {
                     continue;
                 }
@@ -278,8 +296,11 @@ fn update_views(
                     place: *place,
                     layer: *layer,
                     distance: entrance.translation.distance(eye.translation()),
-                    corners: [(-x, -y), (x, -y), (x, y), (-x, y)]
-                        .map(|(x, y)| entrance.transform_point(Vec3::new(x, y, 0.0))),
+                    opening: Opening {
+                        corners: [(-x, -y), (x, -y), (x, y), (-x, y)]
+                            .map(|(x, y)| entrance.transform_point(Vec3::new(x, y, 0.0))),
+                        into: entrance.rotation * Vec3::Z * -side,
+                    },
                     exit,
                     camera: Transform::from_matrix(view.into()),
                     projection: Oblique {
@@ -299,7 +320,7 @@ fn update_views(
         };
         commands
             .entity(viewer)
-            .insert(cuts(Cut::Hole, wanted.iter().map(|w| w.corners).collect()));
+            .insert(cuts(Cut::Hole, wanted.iter().map(|w| w.opening).collect()));
 
         // The first camera to draw clears the frame they share, and the rest draw over it.
         let clear = |first| {
@@ -342,7 +363,7 @@ fn update_views(
             }
             camera.order = first_order + index as isize;
             camera.clear_color = clear(index == 0);
-            cuts.portals = vec![w.corners];
+            cuts.portals = vec![w.opening];
         }
         for (index, w) in wanted.into_iter().enumerate() {
             if shown.contains(&index) {
@@ -356,7 +377,7 @@ fn update_views(
                     layer: w.layer,
                     exit: w.exit,
                 },
-                cuts(Cut::Window, vec![w.corners]),
+                cuts(Cut::Window, vec![w.opening]),
                 sky::camera(Camera3dDepthLoadOp::Clear(1.0)),
                 Camera {
                     order: first_order + index as isize,
@@ -428,5 +449,24 @@ mod tests {
             clip_from_view * point.extend(1.0),
         );
         assert!((a.xy() / a.w - b.xy() / b.w).length() < 1e-5);
+    }
+
+    #[test]
+    fn an_eye_that_went_through_before_the_head_sees_on_from_there() {
+        let exit = Exit {
+            through: Affine3A::IDENTITY,
+            point: Vec3::ZERO,
+            normal: Vec3::NEG_Z,
+        };
+        let viewer = bevy::math::proj::perspective_infinite_reverse(1.0, 1.5, 0.1);
+        let eye = Affine3A::from_translation(Vec3::new(0.0, 0.0, -0.03));
+        let (camera, clip_from_view) = carry(&exit, eye, viewer);
+        let depth = |z| {
+            let clip = clip_from_view * camera.inverse().transform_point3(Vec3::Z * z).extend(1.0);
+            clip.z / clip.w
+        };
+        for z in [-0.1, -1.0, -50.0] {
+            assert!((0.0..1.0).contains(&depth(z)), "{z} is at {}", depth(z));
+        }
     }
 }

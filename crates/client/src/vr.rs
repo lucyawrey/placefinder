@@ -25,7 +25,7 @@ use crate::loading::{Loading, loading};
 use crate::panels::{self, Panel};
 use crate::places::{Arrived, Status};
 use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Showing, Walking};
-use crate::portals::{LastEye, Looks, Pose};
+use crate::portals::{LastEye, Looks, Portal, Pose};
 use crate::settings::PanelSizes;
 use crate::sky;
 use crate::views::{self, Exit, View, Viewer};
@@ -66,6 +66,7 @@ impl Plugin for VrPlugin {
                 Update,
                 (
                     arrive,
+                    stand_under_head.run_if(openxr_session_running),
                     (
                         recenter,
                         point,
@@ -92,7 +93,11 @@ impl Plugin for VrPlugin {
                     .after(Walking)
                     .run_if(openxr_session_running.and_then(not(loading))),
             )
-            .add_systems(Update, fade.after(Showing).run_if(openxr_session_running))
+            .add_systems(
+                Update,
+                fade.after(views::update_views)
+                    .run_if(openxr_session_running),
+            )
             .add_observer(camera_added);
         app.sub_app_mut(RenderApp)
             .add_systems(ExtractSchedule, extract_eye_views)
@@ -189,6 +194,8 @@ const NEAR: f32 = 0.1;
 /// How near, in meters, what each eye sees up to its near plane comes to a wall before the view
 /// starts to darken. It is black once they touch, before the wall is cut away.
 const FADE: f32 = 0.07;
+/// How far from an eye, in meters, a wall can darken its view.
+const REACH: f32 = 0.25;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
@@ -552,6 +559,21 @@ fn arrive(
     recenter.0 |= arrived.crossing.is_none();
 }
 
+/// A crossing brings the feet to where the head was over the floor, so the room moves back by as
+/// much and the head stays put.
+fn stand_under_head(
+    mut arrived: MessageReader<Arrived>,
+    head: Single<&Transform, With<Head>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    mut room: ResMut<Room>,
+) {
+    if arrived.read().last().is_some_and(|a| a.crossing.is_some()) {
+        let lean = flat(root.transform_point(head.translation));
+        room.now -= lean;
+        room.previous -= lean;
+    }
+}
+
 /// The room's floor, to walk on.
 fn room_world() -> motor::World {
     let corners = [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)];
@@ -620,12 +642,14 @@ fn follow_head(
 }
 
 /// Darkens the view as either eye nears a wall, and keeps it black while the head is in one the
-/// body couldn't follow it through.
+/// body couldn't follow it through. What's behind an open Portal isn't in an eye's way.
 fn fade(
     collision: Res<Collision>,
     loading: Res<Loading>,
     head: Single<&Transform, With<Head>>,
-    mut eyes: Query<(&Transform, &Projection, &mut ColorGrading), With<XrCamera>>,
+    mut eyes: Query<(Entity, &Transform, &Projection, &mut ColorGrading), With<XrCamera>>,
+    views: Query<&View>,
+    portals: Query<(&Portal, &GlobalTransform)>,
     root: Single<&Transform, With<XrTrackingRoot>>,
     player: Single<&Transform, With<Player>>,
 ) {
@@ -636,8 +660,17 @@ fn fade(
             let body = player.translation + Vec3::Y * head.translation.y;
             let clearance = eyes
                 .iter()
-                .map(|(eye, projection, _)| {
+                .map(|(entity, eye, projection, _)| {
                     let eye = room.mul_transform(*eye);
+                    let at_a_portal = views.iter().filter(|v| v.viewer == entity).any(|view| {
+                        portals.get(view.portal).is_ok_and(|(portal, at)| {
+                            let into = at.affine().inverse().transform_point3(eye.translation);
+                            into.xy().abs().cmple(portal.half_size).all() && into.z.abs() < REACH
+                        })
+                    });
+                    if at_a_portal {
+                        return f32::INFINITY;
+                    }
                     let corners = &projection.get_frustum_corners(-NEAR, -NEAR)[..4];
                     let points: Vec<Vec3> = std::iter::once(eye.translation)
                         .chain(corners.iter().map(|&c| eye.transform_point(c.into())))
@@ -653,7 +686,7 @@ fn fade(
         }
         _ => 0.0,
     };
-    for (_, _, mut grading) in &mut eyes {
+    for (.., mut grading) in &mut eyes {
         grading.global.exposure = (1.0 - dark).log2().max(-30.0);
     }
 }

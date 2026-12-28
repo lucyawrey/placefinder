@@ -55,7 +55,26 @@ pub struct Cuts {
     /// The camera the Portals are seen from.
     pub viewer: Entity,
     pub kind: Cut,
-    pub portals: Vec<Rect3d>,
+    pub portals: Vec<Opening>,
+}
+
+/// A Portal's shape as one camera sees it.
+#[derive(Clone, Copy)]
+pub struct Opening {
+    /// In order around it.
+    pub corners: [Vec3; 4],
+    /// The way through it, 1 long.
+    pub into: Vec3,
+}
+
+/// The nearest a Portal is drawn to a camera, in meters.
+const NEAREST: f32 = 0.002;
+
+/// How far to move a Portal at `point` along `into` so that `eye` hasn't passed it. One of a
+/// headset's eyes goes through before the head does and the other after it, and this close the
+/// Portal covers all an eye sees that way.
+pub fn ahead(eye: Vec3, point: Vec3, into: Vec3) -> Vec3 {
+    into * ((eye - point).dot(into) + NEAREST).max(0.0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,14 +86,11 @@ pub enum Cut {
     Hole,
 }
 
-/// A Portal's corners, in order around it.
-pub type Rect3d = [Vec3; 4];
-
 #[derive(Component)]
 struct ExtractedCuts {
     viewer: Entity,
     kind: Cut,
-    portals: Vec<Rect3d>,
+    portals: Vec<Opening>,
 }
 
 #[derive(Component)]
@@ -177,9 +193,11 @@ fn prepare(
         let clip_from_world =
             viewer.clip_from_view * Mat4::from(viewer.world_from_view.affine().inverse());
         let start = vertices.0.len() as u32;
-        for corners in &cuts.portals {
+        let eye = viewer.world_from_view.translation();
+        for Opening { corners, into } in &cuts.portals {
+            let ahead = ahead(eye, corners[0], *into);
             let corners = corners.map(|corner| {
-                let mut position = clip_from_world * corner.extend(1.0);
+                let mut position = clip_from_world * (corner + ahead).extend(1.0);
                 if cuts.kind == Cut::Window {
                     // The farthest depth, which everything can be drawn over.
                     position.z = 0.0;
