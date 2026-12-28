@@ -14,7 +14,7 @@ use crate::nav::{self, change, find};
 use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
-use crate::settings::{EnterOpens, Immersive, Home, PanelSizes, Saving};
+use crate::settings::{EnterOpens, Home, Immersive, PanelSizes, Saving};
 use crate::suggestions::{Suggestion, Suggestions, pick};
 use crate::theme::green_islands;
 use crate::top_bar::{HEIGHT, Pieces};
@@ -104,7 +104,7 @@ fn read() -> Tree {
 
 fn spawn(mut commands: Commands) {
     let mut tree = read();
-    let list = Suggestions::add(&mut tree, ["home", "homes", "homes"], 30.0, false);
+    let list = Suggestions::add(&mut tree, ["home", "homes", "homes"], 30.0);
     let all = tree.root();
     commands.spawn((
         Name::new("Settings"),
@@ -242,7 +242,7 @@ fn act(
                     screen.hearing = Action::ALL.into_iter().find(|a| a.field() == id);
                 }
                 _ if list.pressed(event.element).is_some() => {
-                    new_home = list.pressed(event.element).map(|(address, _)| address);
+                    new_home = list.pressed(event.element);
                     focus.clear();
                 }
                 _ => {
@@ -407,7 +407,7 @@ fn show(
         true => homes(&status, &history, &home.0),
         false => Vec::new(),
     };
-    list.show(tree, offered, None);
+    list.show(tree, offered);
     let mut set = |id: &str, to: &dyn Fn(&mut ui::Element)| {
         let id = find(tree, id);
         change(tree, id, to);

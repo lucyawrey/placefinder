@@ -9,6 +9,7 @@ use bevy::input_focus::{
     FocusCause, FocusLost, FocusedInput, InputFocus, InputFocusPlugin, InputFocusVisible,
 };
 use bevy::picking::hover::Hovered;
+use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::text::{
     EditableText, EditableTextSystems, FontSize, FontSource, FontWeight, LineHeight,
@@ -43,6 +44,7 @@ impl Plugin for UiPlugin {
         }
         app.add_message::<FollowLink>()
             .add_message::<Event>()
+            .init_resource::<NotPressed>()
             .add_systems(Startup, icon::load)
             .add_systems(
                 PostUpdate,
@@ -62,6 +64,7 @@ impl Plugin for UiPlugin {
                     .before(VisibilitySystems::VisibilityPropagate),
             )
             .add_systems(PostUpdate, select_from_end.before(EditableTextSystems))
+            .add_observer(click)
             .add_observer(activate)
             .add_observer(show_start)
             .add_observer(submit)
@@ -140,6 +143,8 @@ pub struct Event {
 pub enum EventKind {
     /// A pressable element was pressed.
     Activate,
+    /// A pressable element was right-clicked, here in the window, in logical pixels.
+    RightClick(Vec2),
     /// A control's value changed: typing in a text input, or using a toggle, select or slider.
     Change(Value),
     /// A slider was let go, or moved without dragging, at this value.
@@ -1351,13 +1356,43 @@ fn scroll_to_focus(focus: Res<InputFocus>, mut commands: Commands) {
     }
 }
 
+/// The button that another mouse button than the main one just clicked, which Bevy presses too.
+#[derive(Resource, Default)]
+struct NotPressed(Option<Entity>);
+
+fn click(
+    click: On<PointerClick>,
+    pressed: Query<&Draws, (With<Pressed>, Without<InteractionDisabled>)>,
+    mut not_pressed: ResMut<NotPressed>,
+    mut events: MessageWriter<Event>,
+) {
+    let Ok(draws) = pressed.get(click.entity) else {
+        return;
+    };
+    if click.button == PointerButton::Primary {
+        return;
+    }
+    not_pressed.0 = Some(click.entity);
+    if click.button == PointerButton::Secondary {
+        events.write(Event {
+            root: draws.root,
+            element: draws.id,
+            kind: EventKind::RightClick(click.pointer.position),
+        });
+    }
+}
+
 fn activate(
     activate: On<Activate>,
+    mut not_pressed: ResMut<NotPressed>,
     drawn: Query<&Draws>,
     mut roots: Query<&mut UiRoot>,
     mut follow: MessageWriter<FollowLink>,
     mut events: MessageWriter<Event>,
 ) {
+    if not_pressed.0.take() == Some(activate.entity) {
+        return;
+    }
     let Ok(draws) = drawn.get(activate.entity) else {
         return;
     };

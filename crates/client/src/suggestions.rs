@@ -2,7 +2,6 @@ use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextEdit};
-use place::Text;
 use ui::{Color as Token, Drawn, Element, Font, IconName, Id, Kind, Tree};
 
 use crate::nav::{change, find};
@@ -37,8 +36,6 @@ struct Row {
     icon: Id,
     name: Id,
     address: Id,
-    /// The buttons that go there and open a Portal to it, on a list that has them.
-    buttons: Option<[Id; 2]>,
 }
 
 /// What's asked for with a suggestion.
@@ -46,15 +43,6 @@ struct Row {
 pub enum Ask {
     Go,
     Open,
-}
-
-/// What a list with buttons shows on them.
-#[derive(Clone, Copy)]
-pub struct Buttons {
-    /// What Enter does.
-    pub enter: Ask,
-    /// Whether a Portal can be opened here.
-    pub can_open: bool,
 }
 
 /// Lighter than `Muted`, which is hard to read in the addresses' small, thin letters.
@@ -79,19 +67,14 @@ impl Suggestion {
 
 impl Suggestions {
     /// Adds the rows to the element `rows` in the element `list`, for the text input `input`.
-    /// `height` is a row's, in logical pixels, and `buttons` is whether each has some.
-    pub fn add(
-        tree: &mut Tree,
-        [input, list, rows]: [&str; 3],
-        height: f32,
-        buttons: bool,
-    ) -> Self {
+    /// `height` is a row's, in logical pixels.
+    pub fn add(tree: &mut Tree, [input, list, rows]: [&str; 3], height: f32) -> Self {
         let [input, list, rows] = [input, list, rows].map(|id| find(tree, id));
         Suggestions {
             input,
             list,
             rows: (0..MOST_SUGGESTED)
-                .map(|_| add_row(tree, rows, height, buttons))
+                .map(|_| add_row(tree, rows, height))
                 .collect(),
             shown: Vec::new(),
             picked: None,
@@ -103,7 +86,7 @@ impl Suggestions {
     pub fn focused(&self, drawn: &Drawn, focus: &InputFocus) -> bool {
         focus.get().is_some_and(|focused| {
             (self.rows.iter())
-                .flat_map(|r| r.buttons.into_iter().flatten().chain([r.take]))
+                .map(|row| row.take)
                 .chain([self.input])
                 .any(|id| drawn.entity(id) == Some(focused))
         })
@@ -124,28 +107,14 @@ impl Suggestions {
         Some(&self.shown.get(self.picked?)?.address)
     }
 
-    /// The address on a row that `pressed` is in, and what pressing it asks for, or nothing for the
-    /// same as Enter.
-    pub fn pressed(&self, pressed: Id) -> Option<(&str, Option<Ask>)> {
-        let (at, ask) = self.rows.iter().enumerate().find_map(|(at, row)| {
-            let ask = match row.buttons {
-                Some([_, open]) if pressed == open => Some(Ask::Open),
-                Some([go, _]) if pressed == go => Some(Ask::Go),
-                _ if pressed == row.take => None,
-                _ => return None,
-            };
-            Some((at, ask))
-        })?;
-        Some((&self.shown.get(at)?.address, ask))
+    /// The address on a row that `pressed` is in.
+    pub fn pressed(&self, pressed: Id) -> Option<&str> {
+        let at = self.rows.iter().position(|row| row.take == pressed)?;
+        Some(&self.shown.get(at)?.address)
     }
 
     /// Shows the first of these, or no list when there are none.
-    pub fn show(
-        &mut self,
-        tree: &mut Tree,
-        mut suggested: Vec<Suggestion>,
-        buttons: Option<Buttons>,
-    ) {
+    pub fn show(&mut self, tree: &mut Tree, mut suggested: Vec<Suggestion>) {
         suggested.truncate(MOST_SUGGESTED);
         change(tree, self.list, |e| e.hidden = suggested.is_empty());
         for (at, row) in self.rows.iter().enumerate() {
@@ -165,14 +134,6 @@ impl Suggestions {
                 });
                 change(tree, row.name, |e| e.text = suggestion.name.clone());
                 change(tree, row.address, |e| e.text = suggestion.short.clone());
-            }
-            let Some((ids, shown)) = row.buttons.zip(buttons) else {
-                continue;
-            };
-            for (id, ask) in ids.into_iter().zip([Ask::Go, Ask::Open]) {
-                let disabled = ask == Ask::Open && !shown.can_open;
-                let entered = picked && ask == shown.enter && !disabled;
-                show_round_button(tree, id, disabled, entered);
             }
         }
         if suggested.is_empty() {
@@ -216,48 +177,7 @@ pub fn pick(
     }
 }
 
-/// Adds a round button with an icon to `parent`.
-pub fn round_button(tree: &mut Tree, parent: Id, icon: IconName, text: Text) -> Id {
-    use ui::{Align, Justify, Length, Space, TextSize};
-    let button = tree.append(
-        parent,
-        Element {
-            pressable: true,
-            focusable: true,
-            quiet: true,
-            tooltip: text.get().into(),
-            width: Some(Length::Px(32.0)),
-            height: Some(Length::Px(32.0)),
-            radius: Some(Space::Px(16.0)),
-            align: Some(Align::Center),
-            justify: Some(Justify::Center),
-            ..Element::new(Kind::Box)
-        },
-    );
-    tree.append(
-        button,
-        Element {
-            icon: Some(icon),
-            font_size: Some(TextSize::Px(18.0)),
-            ..Element::new(Kind::Icon)
-        },
-    );
-    button
-}
-
-pub fn show_round_button(tree: &mut Tree, button: Id, disabled: bool, filled: bool) {
-    change(tree, button, |e| {
-        e.disabled = disabled;
-        e.background = filled.then_some(Token::Accent);
-        e.color = match (disabled, filled) {
-            (true, _) => Some(Token::Muted),
-            (_, true) => Some(Token::Background),
-            _ => None,
-        };
-    });
-}
-
-fn add_row(tree: &mut Tree, list: Id, height: f32, buttons: bool) -> Row {
+fn add_row(tree: &mut Tree, list: Id, height: f32) -> Row {
     use ui::{Align, Direction, Length, Space, TextSize};
     let radius = Some(Space::Px(height / 3.0));
     let across = Element {
@@ -310,33 +230,12 @@ fn add_row(tree: &mut Tree, list: Id, height: f32, buttons: bool) -> Row {
             ..Element::new(Kind::Text)
         },
     );
-    let space = |tree: &mut Tree, width| {
-        let width = Some(Length::Px(width));
-        let space = Element {
-            width,
-            ..Element::new(Kind::Box)
-        };
-        tree.append(row, space);
-    };
-    let buttons = buttons.then(|| {
-        let ids = [
-            (IconName::ArrowRight, Text::go_there),
-            (IconName::PortalOpen, Text::open_portal),
-        ]
-        .map(|(icon, text)| {
-            space(tree, 2.0);
-            round_button(tree, row, icon, text)
-        });
-        space(tree, 6.0);
-        ids
-    });
     Row {
         row,
         take,
         icon,
         name,
         address,
-        buttons,
     }
 }
 

@@ -1,8 +1,11 @@
-use bevy::input_focus::InputFocus;
+use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::EditableText;
+use bevy::window::PrimaryWindow;
 use place::{Address, Text};
-use ui::{Color as Token, Drawn, Element, Event, EventKind, IconName, Id, Tree, UiRoot, Value};
+use ui::{
+    Color as Token, Drawn, Element, Event, EventKind, IconName, Id, Length, Tree, UiRoot, Value,
+};
 
 use crate::added_portals::OpenPortal;
 use crate::history::History;
@@ -10,9 +13,7 @@ use crate::places::{Status, Stop, Travel};
 use crate::portals::PlaceNames;
 use crate::recents::{self, Recents};
 use crate::settings::{EnterOpens, Home};
-use crate::suggestions::{
-    ADDRESS, Ask, Buttons, LONGEST_NAME, Suggestion, Suggestions, pick, short,
-};
+use crate::suggestions::{ADDRESS, Ask, LONGEST_NAME, Suggestion, Suggestions, pick, short};
 
 /// The ways to go somewhere that the top bar and the Escape menu share: back, forward and Home,
 /// the address with what it drops down, and recent Places.
@@ -73,7 +74,20 @@ pub struct Nav {
     drops_recents: bool,
     /// How many of the address's characters fit in a suggestion without a name.
     longest_address: usize,
+    choosing: Option<Choosing>,
 }
+
+/// A right-clicked Place, with a menu of what to do with it, open while that has focus.
+struct Choosing {
+    address: String,
+    /// Where it was clicked, in the window's logical pixels.
+    at: Vec2,
+    /// Whether it's in what the address drops down, which then stays open.
+    dropped: bool,
+}
+
+/// The menu's size, in logical pixels.
+const CHOICES: Vec2 = Vec2::new(220.0, 82.0);
 
 pub fn find(tree: &Tree, id: &str) -> Id {
     tree.find(id)
@@ -96,6 +110,7 @@ pub fn read(path: &str, text: &str) -> Tree {
         ("{steps}", include_str!("steps.cml")),
         ("{address}", include_str!("address.cml")),
         ("{window_buttons}", include_str!("window_buttons.cml")),
+        ("{choices}", include_str!("choices.cml")),
     ]
     .iter()
     .fold(text.to_string(), |text, (name, piece)| {
@@ -130,16 +145,23 @@ impl Nav {
                 ("why", Text::why_failed),
             ],
         );
-        let again = find(tree, "again_text");
-        tree.update(again, |e| e.text = Text::try_again.get().into());
+        for (id, text) in [
+            ("again_text", Text::try_again),
+            ("choose_go_text", Text::go_there),
+            ("choose_open_text", Text::open_portal),
+        ] {
+            let id = find(tree, id);
+            tree.update(id, |e| e.text = text.get().into());
+        }
         let list = ["address", "suggestions", "suggested"];
-        let list = Suggestions::add(tree, list, 44.0, true);
+        let list = Suggestions::add(tree, list, 44.0);
         let recents = Recents::add(tree, cards, width, drops_recents);
         let nav = Nav {
             card: false,
             typed: None,
             drops_recents,
             longest_address,
+            choosing: None,
         };
         (nav, list, recents)
     }
@@ -152,7 +174,9 @@ impl Nav {
         drawn: &Drawn,
         focus: &InputFocus,
     ) -> bool {
-        list.focused(drawn, focus) || (self.drops_recents && recents.focused(drawn, focus))
+        list.focused(drawn, focus)
+            || (self.drops_recents && recents.focused(drawn, focus))
+            || self.choosing.as_ref().is_some_and(|c| c.dropped)
     }
 }
 
@@ -209,7 +233,7 @@ pub fn act(
     let mut entered = None;
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     for event in events.read() {
-        let Ok((_, ui, _, mut nav, mut list, recents)) = navs.get_mut(event.root) else {
+        let Ok((_, ui, drawn, mut nav, mut list, recents)) = navs.get_mut(event.root) else {
             continue;
         };
         let id = ui.tree.element(event.element).id.as_str();
@@ -220,6 +244,21 @@ pub fn act(
             }
             EventKind::Submit(text) if id == "address" => {
                 entered = Some((list.picked().unwrap_or(text).to_string(), None));
+            }
+            EventKind::RightClick(at) => {
+                let suggested = list.pressed(event.element).map(String::from);
+                let dropped = suggested.is_some() || nav.drops_recents;
+                let recent = || recents.pressed(event.element).map(Address::to_string);
+                if let Some(address) = suggested.or_else(recent) {
+                    nav.choosing = Some(Choosing {
+                        address,
+                        at: *at,
+                        dropped,
+                    });
+                    if let Some(first) = drawn.entity(find(&ui.tree, "choose_go")) {
+                        focus.set(first, FocusCause::Navigated);
+                    }
+                }
             }
             EventKind::Activate => match id {
                 "back" => go = step(history.back()),
@@ -232,16 +271,19 @@ pub fn act(
                     go = status.failed.clone().or(current).map(Travel::to);
                 }
                 "why" => nav.card = !nav.card,
+                "choose_go" | "choose_open" => {
+                    let ask = match id {
+                        "choose_go" => Ask::Go,
+                        _ => Ask::Open,
+                    };
+                    entered = nav.choosing.take().map(|c| (c.address, Some(ask)));
+                }
                 _ => {
                     let pressed = event.element;
-                    let suggested = list.pressed(pressed);
-                    let suggested = suggested.map(|(to, ask)| (to.to_string(), ask));
-                    let recent = || {
-                        recents
-                            .pressed(pressed)
-                            .map(|(to, ask)| (to.to_string(), ask))
-                    };
-                    entered = suggested.or_else(recent).or(entered);
+                    let suggested = list.pressed(pressed).map(String::from);
+                    let recent = || recents.pressed(pressed).map(Address::to_string);
+                    let to = suggested.or_else(recent);
+                    entered = to.map(|to| (to, None)).or(entered);
                 }
             },
             _ => {}
@@ -269,8 +311,9 @@ pub fn act(
         focus.clear();
         return;
     }
-    let focused = (navs.iter())
-        .any(|(_, _, drawn, nav, list, recents)| nav.focused(list, recents, drawn, &focus));
+    let focused = navs.iter().any(|(_, _, drawn, nav, list, recents)| {
+        nav.choosing.is_some() || nav.focused(list, recents, drawn, &focus)
+    });
     if focused && keys.just_pressed(KeyCode::Escape) {
         focus.clear();
         status.clear_problems();
@@ -340,9 +383,17 @@ fn show(
     names: Res<PlaceNames>,
     enter: Res<EnterOpens>,
     focus: Res<InputFocus>,
+    window: Single<&Window, With<PrimaryWindow>>,
 ) {
     for (mut ui, drawn, mut nav, mut list, mut recents) in &mut navs {
         let nav = &mut *nav;
+        let chooses = ["choose_go", "choose_open"].iter().any(|id| {
+            let choice = drawn.entity(find(&ui.tree, id));
+            choice.is_some() && choice == focus.get()
+        });
+        if !chooses {
+            nav.choosing = None;
+        }
         let focused = nav.focused(&list, &recents, drawn, &focus);
         if !focused {
             nav.typed = None;
@@ -369,13 +420,24 @@ fn show(
         };
 
         let tree = &mut ui.tree;
-        let any_recent = recents.show(tree, &status, &history, can_open);
+        let any_recent = recents.show(tree, &status, &history);
         let drops = nav.drops_recents && focused && typed.is_empty() && any_recent;
         let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
             let id = find(tree, id);
             change(tree, id, to);
         };
         set("recents", &|e| e.hidden = !drops);
+        set("choices", &|e| {
+            e.hidden = nav.choosing.is_none();
+            if let Some(choosing) = &nav.choosing {
+                let at = choosing.at.min(window.size() - CHOICES).max(Vec2::ZERO);
+                (e.left, e.top) = (Some(Length::Px(at.x)), Some(Length::Px(at.y)));
+            }
+        });
+        set("choose_open", &|e| {
+            e.disabled = !can_open;
+            e.color = (!can_open).then_some(Token::Muted);
+        });
         for (button, icon, entry) in [
             ("back", "back_icon", history.back()),
             ("forward", "forward_icon", history.forward()),
@@ -452,11 +514,7 @@ fn show(
         }
         set("shift_enter", &|e| e.hidden = !can_open);
 
-        let buttons = Buttons {
-            enter: asks[0],
-            can_open,
-        };
-        list.show(tree, suggested, Some(buttons));
+        list.show(tree, suggested);
     }
 }
 
@@ -483,9 +541,11 @@ fn move_line(
 
 #[cfg(test)]
 mod tests {
+    use bevy::camera::NormalizedRenderTarget;
     use bevy::input::ButtonState;
     use bevy::input::keyboard::{Key, KeyboardInput};
-    use bevy::input_focus::FocusCause;
+    use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
+    use bevy::window::WindowRef;
 
     use super::*;
     use crate::mcp::tests::{call, load, mcp_app};
@@ -557,13 +617,7 @@ mod tests {
         (app, port)
     }
 
-    fn enter(app: &mut App, port: u16, typed: &str, swapped: bool, shift: bool) -> Asked {
-        app.insert_resource(EnterOpens(swapped));
-        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        keys.release_all();
-        if shift {
-            keys.press(KeyCode::ShiftLeft);
-        }
+    fn focus_address(app: &mut App) {
         let mut bars = app
             .world_mut()
             .query_filtered::<(&UiRoot, &Drawn), With<TopBar>>();
@@ -571,6 +625,22 @@ mod tests {
         let address = drawn.entity(find(&ui.tree, "address")).unwrap();
         let mut focus = app.world_mut().resource_mut::<InputFocus>();
         focus.set(address, FocusCause::Navigated);
+    }
+
+    /// What's pressed on the latest recent Place's card.
+    fn first_card(tree: &Tree) -> Id {
+        let card = tree.children(find(tree, "recent_cards"))[0];
+        tree.children(card)[0]
+    }
+
+    fn enter(app: &mut App, port: u16, typed: &str, swapped: bool, shift: bool) -> Asked {
+        app.insert_resource(EnterOpens(swapped));
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release_all();
+        if shift {
+            keys.press(KeyCode::ShiftLeft);
+        }
+        focus_address(app);
         app.insert_resource(NEITHER);
         let typed = rmcp::serde_json::json!({ "text": typed, "submit": true });
         call(app, port, "type_text", typed);
@@ -622,8 +692,7 @@ mod tests {
                 .world_mut()
                 .query_filtered::<(Entity, &UiRoot), With<TopBar>>();
             let (root, ui) = bars.single(app.world()).unwrap();
-            let card = ui.tree.children(find(&ui.tree, "recent_cards"))[0];
-            let element = ui.tree.children(card)[0];
+            let element = first_card(&ui.tree);
             app.insert_resource(NEITHER);
             app.world_mut().write_message(Event {
                 root,
@@ -632,6 +701,61 @@ mod tests {
             });
             app.update();
             assert_eq!(*app.world().resource::<Asked>(), asks);
+        }
+    }
+
+    /// The middle of an element of the top bar, in logical pixels.
+    fn middle(app: &mut App, element: impl Fn(&Tree) -> Id) -> Vec2 {
+        let mut bars = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn), With<TopBar>>();
+        let (ui, drawn) = bars.single(app.world()).unwrap();
+        let entity = drawn.entity(element(&ui.tree)).unwrap();
+        let world = app.world();
+        let scale = world
+            .get::<ComputedNode>(entity)
+            .unwrap()
+            .inverse_scale_factor();
+        world.get::<UiGlobalTransform>(entity).unwrap().translation * scale
+    }
+
+    fn click(app: &mut App, at: Vec2, button: PointerButton) {
+        let mut windows = app
+            .world_mut()
+            .query_filtered::<Entity, With<PrimaryWindow>>();
+        let window = windows.single(app.world()).unwrap();
+        let location = Location {
+            target: NormalizedRenderTarget::Window(
+                WindowRef::Entity(window).normalize(None).unwrap(),
+            ),
+            position: at,
+        };
+        for action in [
+            PointerAction::Move { delta: Vec2::ZERO },
+            PointerAction::Press(button),
+            PointerAction::Release(button),
+        ] {
+            let input = PointerInput::new(PointerId::Mouse, location.clone(), action);
+            app.world_mut().write_message(input);
+            (0..2).for_each(|_| app.update());
+        }
+    }
+
+    #[test]
+    fn right_clicking_a_recent_place_offers_both_ways_there() {
+        let (mut app, port) = asking_app();
+        for (choice, asks) in [("choose_go", GO), ("choose_open", OPEN)] {
+            load(&mut app, port, "ui-test");
+            load(&mut app, port, "meadow");
+            focus_address(&mut app);
+            app.insert_resource(NEITHER);
+            (0..2).for_each(|_| app.update());
+            let at = middle(&mut app, first_card);
+            click(&mut app, at, PointerButton::Secondary);
+            assert_eq!(*app.world().resource::<Asked>(), NEITHER);
+            let at = middle(&mut app, |tree| find(tree, choice));
+            click(&mut app, at, PointerButton::Primary);
+            assert_eq!(*app.world().resource::<Asked>(), asks, "{choice}");
         }
     }
 

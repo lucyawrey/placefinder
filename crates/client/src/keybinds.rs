@@ -6,7 +6,7 @@ use bevy::text::EditableText;
 use bevy_mod_xr::session::{XrState, session_running};
 
 use crate::places::Travel;
-use crate::settings::{Immersive, Home, Saving};
+use crate::settings::{Home, Immersive, Saving};
 use crate::settings_screen::SettingsOpen;
 
 /// A key, pressed while holding exactly these modifiers.

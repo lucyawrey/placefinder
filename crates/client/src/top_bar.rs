@@ -56,10 +56,7 @@ fn spawn(mut commands: Commands) {
     let buttons = Buttons::add(&mut tree);
     set_tooltips(
         &mut tree,
-        &[
-            ("settings", Text::settings),
-            ("mode", Text::immersive_mode),
-        ],
+        &[("settings", Text::settings), ("mode", Text::immersive_mode)],
     );
     let pieces = [
         "left",
@@ -68,6 +65,7 @@ fn spawn(mut commands: Commands) {
         "suggestions",
         "recents",
         "failed",
+        "choices",
     ];
     let pieces = Pieces(pieces.map(|id| find(&tree, id)).into());
     commands.spawn((

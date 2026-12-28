@@ -3,7 +3,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
-use place::{Address, Text};
+use place::Address;
 use ui::{
     Align, Color as Token, Direction, Drawn, Element, IconName, Id, Justify, Kind, Length, Space,
     TextSize, Tree,
@@ -16,7 +16,7 @@ use crate::places::{Arrived, Place, Status};
 use crate::player::Eye;
 use crate::ready::Ready;
 use crate::sky::{self, Gradient};
-use crate::suggestions::{Ask, round_button, short, show_round_button};
+use crate::suggestions::short;
 use crate::views::Viewer;
 
 /// Shows recent Places as Portals to them, with a picture of what each looked like on arrival.
@@ -64,8 +64,6 @@ struct Card {
     picture: Id,
     /// Stands in for a picture.
     icon: Id,
-    /// They go there, and open a Portal to it.
-    buttons: [Id; 2],
 }
 
 impl Recents {
@@ -84,34 +82,19 @@ impl Recents {
     pub fn focused(&self, drawn: &Drawn, focus: &InputFocus) -> bool {
         focus.get().is_some_and(|focused| {
             (self.cards.iter())
-                .flat_map(|card| card.buttons.into_iter().chain([card.take]))
+                .map(|card| card.take)
                 .any(|id| drawn.entity(id) == Some(focused))
         })
     }
 
-    /// The address on a card that `pressed` is in, and what pressing it asks for, or nothing for the
-    /// same as Enter.
-    pub fn pressed(&self, pressed: Id) -> Option<(&Address, Option<Ask>)> {
+    /// The address on a card that `pressed` is in.
+    pub fn pressed(&self, pressed: Id) -> Option<&Address> {
         let mut cards = self.cards.iter().zip(&self.shown);
-        cards.find_map(|(card, address)| {
-            let ask = match pressed {
-                _ if pressed == card.buttons[1] => Some(Ask::Open),
-                _ if pressed == card.buttons[0] => Some(Ask::Go),
-                _ if pressed == card.take => None,
-                _ => return None,
-            };
-            Some((address, ask))
-        })
+        cards.find_map(|(card, address)| (card.take == pressed).then_some(address))
     }
 
     /// Shows the latest Places. Returns whether there are any.
-    pub fn show(
-        &mut self,
-        tree: &mut Tree,
-        status: &Status,
-        history: &History,
-        can_open: bool,
-    ) -> bool {
+    pub fn show(&mut self, tree: &mut Tree, status: &Status, history: &History) -> bool {
         let here = (status.current.as_ref()).map(|c| c.address.without_fragment());
         let recent: Vec<_> = (history.recent().iter())
             .filter(|recent| Some(&recent.address) != here.as_ref())
@@ -125,7 +108,6 @@ impl Recents {
                     e.text = short(&recent.name, LONGEST_NAME)
                 });
             }
-            show_round_button(tree, card.buttons[1], !can_open, false);
         }
         self.shown = recent.iter().map(|recent| recent.address.clone()).collect();
         !self.shown.is_empty()
@@ -227,36 +209,12 @@ fn add_card(tree: &mut Tree, list: Id, width: f32, on_sheet: bool) -> Card {
             ..new(Kind::Icon)
         },
     );
-    let both = Element {
-        direction: Some(Direction::Horizontal),
-        gap: Some(Space::Xxs),
-        ..new(Kind::Box)
-    };
-    let both = tree.append(
-        card,
-        match on_sheet {
-            true => both,
-            false => Element {
-                padding: Some(Space::Xs),
-                radius: Some(Space::Px(21.0)),
-                direction: both.direction,
-                gap: both.gap,
-                ..piece
-            },
-        },
-    );
-    let buttons = [
-        (IconName::ArrowRight, Text::go_there),
-        (IconName::PortalOpen, Text::open_portal),
-    ]
-    .map(|(icon, text)| round_button(tree, both, icon, text));
     Card {
         card,
         take,
         name,
         picture,
         icon,
-        buttons,
     }
 }
 

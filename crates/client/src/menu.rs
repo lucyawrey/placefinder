@@ -183,7 +183,8 @@ fn show(
     });
 }
 
-/// Draws what the address drops down over the recent Places below it.
+/// Draws what the address drops down over the recent Places below it, and the menu of a recent Place
+/// over both.
 fn lift(
     menu: Single<(&UiRoot, &Drawn), With<Menu>>,
     mut lifted: Local<bool>,
@@ -193,9 +194,11 @@ fn lift(
         return;
     }
     let (ui, drawn) = *menu;
-    if let Some(nav) = drawn.entity(find(&ui.tree, "nav")) {
-        commands.entity(nav).insert(ZIndex(1));
-        *lifted = true;
+    for (id, layer) in [("nav", 1), ("choices", 2)] {
+        if let Some(entity) = drawn.entity(find(&ui.tree, id)) {
+            commands.entity(entity).insert(ZIndex(layer));
+            *lifted = true;
+        }
     }
 }
 
@@ -203,7 +206,7 @@ fn lift(
 pub(crate) mod tests {
     use bevy::input::keyboard::Key;
     use bevy::input_focus::FocusCause;
-    
+
     use super::*;
     use crate::added_portals::AddedPortalsPlugin;
     use crate::frame::FramePlugin;

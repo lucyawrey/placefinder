@@ -10,4 +10,4 @@
     <Box id="fullscreen" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon id="fullscreen_icon" icon=Maximize font_size=Px(20.0)/><Text id="fullscreen_text" font_size=S/></Box>
     <Box id="quit" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon id="quit_icon" icon=Power font_size=Px(20.0)/><Text id="quit_text" font_size=S/></Box>
   </Box>
-</Box>
+{choices}</Box>
