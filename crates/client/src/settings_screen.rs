@@ -15,7 +15,9 @@ use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
 use crate::restart::{Restart, in_vr};
-use crate::settings::{EnterOpens, Home, Immersive, PanelSizes, PortalDistances, Saving};
+use crate::settings::{
+    EnterOpens, Home, Immersive, PanelSizes, PortalDistances, Saving, VrPreview,
+};
 use crate::suggestions::{Suggestion, Suggestions, pick};
 use crate::theme::green_islands;
 use crate::top_bar::{HEIGHT, Pieces};
@@ -34,6 +36,7 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<PortalDistances>()
             .init_resource::<Keybinds>()
             .init_resource::<MenuOpen>()
+            .init_resource::<VrPreview>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
@@ -230,7 +233,7 @@ fn act(
     mut home: ResMut<Home>,
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
-    mut immersive: ResMut<Immersive>,
+    (mut immersive, mut preview): (ResMut<Immersive>, ResMut<VrPreview>),
     mut distances: ResMut<PortalDistances>,
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
@@ -244,6 +247,10 @@ fn act(
         match &event.kind {
             EventKind::Change(Value::Bool(on)) if id == "fly" => player.fly(*on),
             EventKind::Change(Value::Bool(on)) if id == "noclip" => player.noclip(*on),
+            EventKind::Change(Value::Bool(on)) if id == "vr_preview" => {
+                preview.0 = *on;
+                saving.flag(id, *on);
+            }
             EventKind::Change(value) if id == "immersive" => {
                 immersive.turn(value.text() == "immersive", &mut saving);
             }
@@ -346,6 +353,7 @@ fn show(
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
+    preview: Res<VrPreview>,
     distances: Res<PortalDistances>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
@@ -460,6 +468,7 @@ fn show(
         set(id, &|e| e.disabled = in_headset);
     }
     set("start_at_last_place", &|e| e.checked = last.on);
+    set("vr_preview", &|e| e.checked = preview.0);
     set("enter", &|e| {
         let does = if enter.0 { "open" } else { "go" };
         e.value = Value::Text(does.into());
@@ -608,6 +617,16 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn the_vr_preview_is_its_own_setting() {
+        let mut app = opened("");
+        let on = EventKind::Change(Value::Bool(true));
+        send(&mut app, "vr_preview", on);
+        assert!(app.world().resource::<VrPreview>().0);
+        assert!(!app.world().resource::<Immersive>().0);
+        assert!(!app.world().resource::<LastPlace>().on);
     }
 
     #[test]

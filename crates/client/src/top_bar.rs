@@ -145,6 +145,8 @@ fn show(
     set("flying_text", &|e| {
         e.text = if noclip { "Noclip" } else { "Flying" }.into();
     });
+    // The window is always in browser mode in VR.
+    set("mode", &|e| e.hidden = immersive.in_headset());
     show_on(tree, "settings", settings.0);
     show_on(tree, "portals", enter.0);
 }

@@ -163,7 +163,7 @@ fn keep(
         focus.clear();
     }
     let free = cursor.grab_mode == CursorGrabMode::None;
-    if status.captures_mouse() && !immersive.in_headset() && free && !menu.0 && !settings.0 {
+    if status.captures_mouse() && free && !menu.0 && !settings.0 {
         match window.focused {
             true => _ = capture.write(Capture),
             false => menu.0 = true,

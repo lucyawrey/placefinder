@@ -6,7 +6,7 @@ class Settings(
   enter_opens_portals: Bool = false
   vr: Bool = false
   immersive: Bool = false
-  immersive_in_vr: Bool = true
+  vr_preview: Bool = false
   portal_load_distance: Float? = None
   opened_portal_distance: Float? = None
   menu_panel_width: Float? = None

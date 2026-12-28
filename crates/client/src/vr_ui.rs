@@ -14,14 +14,14 @@ use crate::panels::{self, MENU_SCALE, Panel};
 use crate::places::Status;
 use crate::player::Eye;
 use crate::recents::Recents;
-use crate::settings::EnterOpens;
+use crate::settings::{EnterOpens, VrPreview};
 use crate::settings_screen::SettingsOpen;
 use crate::theme::green_islands;
 use crate::top_bar::{Pieces, lower};
 use crate::window_mode::{self, IsImmersive, show_on};
 
 /// The app's UI while a headset is in use: the menu on the panel in front of the player, and the
-/// flat screen the window has instead of the headset's view outside immersive mode.
+/// flat screen the window has unless it shows the headset's view.
 pub struct VrUiPlugin;
 
 impl Plugin for VrUiPlugin {
@@ -229,13 +229,14 @@ fn show_pages(
 fn show_screen(
     screen: Single<(&mut UiRoot, &mut Node, &mut Recents), With<VrScreen>>,
     immersive: IsImmersive,
+    preview: Res<VrPreview>,
     status: Res<Status>,
     mut eye: Single<&mut Camera, (With<Eye>, Without<ScreenCamera>)>,
     camera: Single<(Entity, &mut Camera), With<ScreenCamera>>,
     mut commands: Commands,
 ) {
     let (mut ui, mut node, mut here) = screen.into_inner();
-    let flat = immersive.in_headset() && !immersive.on();
+    let flat = immersive.in_headset() && !preview.0;
     set_display(&mut node, flat);
     here.show_here(&mut ui.tree, &status);
     let (entity, mut camera) = camera.into_inner();
@@ -271,7 +272,7 @@ mod tests {
     use crate::history::HistoryPlugin;
     use crate::mouse_capture::{Capture, MouseCapturePlugin};
     use crate::places::tests::{add_walking, app_with, example, tap, travel};
-    use crate::settings::{Immersive, ImmersiveInVr, PanelSizes};
+    use crate::settings::{Immersive, PanelSizes};
     use crate::settings_screen::{SettingsScreen, SettingsScreenPlugin};
     use crate::top_bar::{TopBar, TopBarPlugin};
 
@@ -383,29 +384,27 @@ mod tests {
     }
 
     #[test]
-    fn the_windows_mode_in_vr_is_its_own_and_picks_the_headsets_view_or_the_flat_screen() {
+    fn the_window_keeps_its_bar_in_vr_and_shows_the_headsets_view_only_if_asked() {
         let mut app = in_headset("");
         let eye_on = |app: &mut App| {
             let mut eyes = app.world_mut().query_filtered::<&Camera, With<Eye>>();
             eyes.single(app.world()).unwrap().is_active
         };
-        assert!(!shown::<VrScreen>(&mut app) && !shown::<TopBar>(&mut app));
-        assert!(eye_on(&mut app));
-        app.world_mut().resource_mut::<ImmersiveInVr>().0 = false;
-        app.update();
-        app.update();
-        assert!(shown::<VrScreen>(&mut app) && shown::<TopBar>(&mut app));
-        assert!(!eye_on(&mut app));
-        press::<TopBar>(&mut app, "mode");
-        assert!(app.world().resource::<ImmersiveInVr>().0);
-        assert!(!app.world().resource::<Immersive>().0);
+        app.world_mut().resource_mut::<Immersive>().0 = true;
+        for preview in [false, true] {
+            app.world_mut().resource_mut::<VrPreview>().0 = preview;
+            (0..2).for_each(|_| app.update());
+            assert!(shown::<TopBar>(&mut app));
+            assert_eq!(shown::<VrScreen>(&mut app), !preview);
+            assert_eq!(eye_on(&mut app), preview);
+        }
 
-        app.world_mut().resource_mut::<ImmersiveInVr>().0 = false;
+        app.world_mut().resource_mut::<VrPreview>().0 = false;
         app.update();
         app.insert_resource(XrState::Idle);
-        app.update();
-        app.update();
-        assert!(!shown::<VrScreen>(&mut app) && eye_on(&mut app));
+        (0..2).for_each(|_| app.update());
+        assert!(!shown::<VrScreen>(&mut app) && !shown::<TopBar>(&mut app));
+        assert!(eye_on(&mut app));
     }
 
     #[test]

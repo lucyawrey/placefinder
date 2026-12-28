@@ -21,7 +21,7 @@ struct File {
     enter_opens_portals: bool,
     vr: bool,
     immersive: bool,
-    immersive_in_vr: bool,
+    vr_preview: bool,
     portal_load_distance: Option<f32>,
     opened_portal_distance: Option<f32>,
     menu_panel_width: Option<f32>,
@@ -67,22 +67,10 @@ impl Immersive {
     }
 }
 
-/// The same while a headset is in use, when it shows the headset's view.
-#[derive(Resource, Clone, Copy, Debug, PartialEq)]
-pub struct ImmersiveInVr(pub bool);
-
-impl Default for ImmersiveInVr {
-    fn default() -> Self {
-        ImmersiveInVr(true)
-    }
-}
-
-impl ImmersiveInVr {
-    pub fn turn(&mut self, on: bool, saving: &mut Saving) {
-        self.0 = on;
-        saving.flag("immersive_in_vr", on);
-    }
-}
+/// Whether the window shows the headset's view in VR. That's drawn once more for it, so it's off
+/// unless asked for.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct VrPreview(pub bool);
 
 /// In metres.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
@@ -110,7 +98,7 @@ pub struct Settings {
     /// Whether the last launch in VR found a headset.
     pub vr: bool,
     pub immersive: Immersive,
-    pub immersive_in_vr: ImmersiveInVr,
+    pub vr_preview: VrPreview,
     pub portals: PortalDistances,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
@@ -328,7 +316,7 @@ fn from_file(file: File, path: &Path) -> Settings {
         enter: EnterOpens(file.enter_opens_portals),
         vr: file.vr,
         immersive: Immersive(file.immersive),
-        immersive_in_vr: ImmersiveInVr(file.immersive_in_vr),
+        vr_preview: VrPreview(file.vr_preview),
         saving: Saving::default(),
         keybinds: keybinds(
             [
