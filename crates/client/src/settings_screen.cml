@@ -71,7 +71,7 @@
                 </Select>
               </Box>
               <Box height=Px(1.0) background=Line/>
-              <Toggle id="start_at_last_place" text="Start at Last Place" justify=Between height=Px(56.0)/>
+              <Toggle id="start_at_last_place" text="Open Previous Place on Start" justify=Between height=Px(56.0)/>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
                 <Text>Home</Text>
@@ -97,7 +97,7 @@
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
-                <Text>Opened Portal Distance</Text>
+                <Text>Portal Spawn Distance</Text>
                 <Box direction=Horizontal align=Center><Slider id="opened_portal_distance" width=Px(280.0) min=1.5 max=5.0 step=0.5/><Box width=Px(56.0) align=End><Text id="opened_portal_distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
               </Box>
               </Box><Box width=Px(16.0)/></Box>
