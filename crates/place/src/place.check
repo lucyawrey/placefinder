@@ -58,6 +58,7 @@ class Place(
   labels: Label[] = []
   capture_mouse: Bool = false
   cross_early: Bool = false
+  seamless: Bool = true
   sky: Sky = Sky.Atmosphere
   movement: Movement = Movement()
 )

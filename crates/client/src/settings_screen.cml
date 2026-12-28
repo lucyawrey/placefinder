@@ -69,6 +69,14 @@
                   <Box width=Px(8.0)/>
                 </Box>
               </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="enter_name"/>
+                <Select id="enter" row=true width=Px(380.0)>
+                  <Item id="enter_goes" value="go" text="" icon=ArrowRight/>
+                  <Item id="enter_opens" value="open" text="" icon=PortalOpen/>
+                </Select>
+              </Box>
               </Box><Box width=Px(16.0)/></Box>
             </Box>
             <Box id="vr" gap=S>

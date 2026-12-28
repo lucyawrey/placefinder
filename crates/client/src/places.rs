@@ -28,7 +28,7 @@ impl Plugin for PlacesPlugin {
             .add_message::<Spawned>()
             .init_resource::<Status>()
             .init_resource::<Failed>()
-            .init_resource::<UiOnly>()
+            .init_resource::<Unseen>()
             .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
             // A Place's scene would show in every view for a frame before it has its layer.
             .configure_sets(
@@ -138,6 +138,14 @@ pub struct Status {
     pub error: Option<String>,
     /// Where the last travel was to, if it failed.
     pub failed: Option<String>,
+    /// Where the last Portal opened was to, if there was no room for it.
+    pub no_room: Option<String>,
+}
+
+impl Status {
+    pub fn clear_problems(&mut self) {
+        (self.error, self.failed, self.no_room) = (None, None, None);
+    }
 }
 
 pub struct Current {
@@ -170,19 +178,28 @@ impl Failed {
     fn note(&mut self, address: Address) {
         self.0.push((address, Timer::new(RETRY, TimerMode::Once)));
     }
+
+    /// Lets the destination be tried again right away.
+    pub fn clear(&mut self, address: &Address) {
+        self.0.retain(|(a, _)| a != address);
+    }
 }
 
-/// The Places last found to be UI-only, which never show through a Portal.
+/// The Places last found not to be seamless, which never show through a Portal.
 #[derive(Resource, Default)]
-pub struct UiOnly(pub Vec<Address>);
+pub struct Unseen(Vec<Address>);
 
-impl UiOnly {
-    /// Notes whether the Place at `address` is UI-only.
-    pub fn note(&mut self, address: &Address, ui_only: bool) {
+impl Unseen {
+    /// Notes whether the Place at `address` is seamless.
+    pub fn note(&mut self, address: &Address, manifest: &Manifest) {
         self.0.retain(|a| a != address);
-        if ui_only {
+        if !manifest.seamless {
             self.0.push(address.clone());
         }
+    }
+
+    pub fn contains(&self, address: &Address) -> bool {
+        self.0.contains(address)
     }
 }
 
@@ -256,13 +273,13 @@ fn start_travel(
     let address = match address {
         Ok(a) => a,
         Err(e) => {
+            status.clear_problems();
             status.error = Some(e.to_string());
             status.failed = Some(target.clone());
             return;
         }
     };
-    status.error = None;
-    status.failed = None;
+    status.clear_problems();
     let key = address.without_fragment();
     let purpose = Purpose::Travel {
         crossing: *crossing,
@@ -374,7 +391,7 @@ fn fetch_manifest(
     mut fetching: Query<(Entity, &mut Fetching)>,
     mut status: ResMut<Status>,
     mut failed: ResMut<Failed>,
-    mut ui_only: ResMut<UiOnly>,
+    mut unseen: ResMut<Unseen>,
     mut next_number: Local<u32>,
     mut arrived: MessageWriter<Arrived>,
     mut spawned: MessageWriter<Spawned>,
@@ -394,8 +411,8 @@ fn fetch_manifest(
                 continue;
             }
         };
-        ui_only.note(&address.without_fragment(), tree.is_some());
-        if tree.is_some() && matches!(purpose, Purpose::Prefetch) {
+        unseen.note(&address.without_fragment(), &manifest);
+        if !manifest.seamless && matches!(purpose, Purpose::Prefetch) {
             continue;
         }
         *next_number += 1;
@@ -582,7 +599,7 @@ fn prefetch(
     mut commands: Commands,
     status: Res<Status>,
     mut failed: ResMut<Failed>,
-    ui_only: Res<UiOnly>,
+    unseen: Res<Unseen>,
     player: Option<Single<&Transform, With<Player>>>,
     portals: Query<(&Portal, &Transform, &ChildOf)>,
     places: Query<(Entity, &Place)>,
@@ -650,7 +667,7 @@ fn prefetch(
             && !underway.contains(&w.address)
             && !loaded(&w.address)
             && !failed.contains(&w.address)
-            && !ui_only.0.contains(&w.address)
+            && !unseen.contains(&w.address)
     });
     if let Some(way) = next {
         commands.spawn(fetch(way.address.clone(), Purpose::Prefetch));
@@ -952,7 +969,7 @@ pub(crate) mod tests {
     }
 
     /// Puts the player's feet at `feet`, at rest.
-    fn stand(app: &mut App, feet: Vec3) {
+    pub(crate) fn stand(app: &mut App, feet: Vec3) {
         let mut query = app.world_mut().query::<(&mut Transform, &mut Player)>();
         let (mut transform, mut player) = query.single_mut(app.world_mut()).unwrap();
         let pose = crate::portals::Pose {
@@ -1142,7 +1159,7 @@ pub(crate) mod tests {
 
     /// A Place whose one Portal, 3 m ahead of its spawn, leads to the Meadow and has `portal`
     /// besides, with `place` among the Place's own fields.
-    fn to_the_meadow(name: &str, place: &str, portal: &str) -> String {
+    pub(crate) fn to_the_meadow(name: &str, place: &str, portal: &str) -> String {
         let meadow = example("meadow");
         let manifest = format!(
             "version = \"0.3.0\"\nname = \"A\"\nscene = \"scene.glb\"\n{place}\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [(target = {meadow:?}, center = (0.0, 1.0, -3.0), size = (1.5, 2.0){portal})]"
@@ -1360,6 +1377,7 @@ pub(crate) mod tests {
                     offset: Vec3::Y * height,
                     yaw: 0.0,
                     velocity: Vec3::Y * 8.0,
+                    ..default()
                 }),
                 entry: None,
             });
@@ -1464,6 +1482,7 @@ pub(crate) mod tests {
                 offset: Vec3::ZERO,
                 yaw: 0.0,
                 velocity: Vec3::Y * 6.0,
+                ..default()
             }),
             entry: None,
         });

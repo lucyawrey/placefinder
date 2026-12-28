@@ -256,6 +256,25 @@ pub fn shift(world: &World, settings: &Settings, state: State, by: Vec3) -> Stat
     State { feet, ..state }
 }
 
+/// Where walking straight `across` from `feet` leads, if nothing is in the way and there's ground
+/// all along.
+pub fn path(world: &World, settings: &Settings, feet: Vec3, across: Vec3) -> Option<Vec3> {
+    let body = Body { world, settings };
+    let steps = (across.length() / settings.radius).ceil();
+    let step = across / steps;
+    let mut at = feet;
+    for _ in 0..steps as usize {
+        let next = body.walk(at, step);
+        let gone = Vec3::new(next.x - at.x, 0.0, next.z - at.z);
+        if gone.distance(step) > SKIN {
+            return None;
+        }
+        let (drop, _) = body.ground(next, settings.step_height)?;
+        at = next - Vec3::Y * drop;
+    }
+    Some(at)
+}
+
 /// Moves the player at `velocity`, free of gravity: colliding with `world`, or through everything
 /// when it's `None`. At rest they stay put, even inside something solid.
 pub fn fly(

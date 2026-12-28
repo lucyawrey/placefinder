@@ -10,7 +10,7 @@ use place::{Address, Back, Manifest, Sides, manifest};
 use crate::labels::{WorldText, sign_height};
 use crate::loading::Loading;
 use crate::places::{
-    Arrived, Failed, Place, Prefetching, Spawned, Status, Travel, Traveling, UiOnly,
+    Arrived, Failed, Place, Prefetching, Spawned, Status, Travel, Traveling, Unseen,
 };
 use crate::player::{Collision, Eye, Movement, Placing, Player, Walking};
 use crate::ready::Ready;
@@ -52,6 +52,8 @@ pub struct Portal {
     pub back: Back,
     /// In metres, infinite for no limit.
     pub load_distance: f32,
+    /// Where it leads out of, in place of what `exit` gives.
+    pub out: Option<Transform>,
 }
 
 impl Portal {
@@ -65,6 +67,20 @@ impl Portal {
     /// Whether `point` is within its load distance.
     pub fn near(&self, at: &Transform, point: Vec3) -> bool {
         self.distance(at, point) <= self.load_distance
+    }
+
+    /// Whether the straight line between two points passes through its opening.
+    pub fn cuts(&self, at: &Transform, from: Vec3, to: Vec3) -> bool {
+        let to_portal = at.compute_affine().inverse();
+        let [from, to] = [from, to].map(|point| to_portal.transform_point3(point));
+        let through = from.lerp(to, from.z / (from.z - to.z)).truncate();
+        (from.z < 0.0) != (to.z < 0.0) && through.abs().cmple(self.half_size).all()
+    }
+
+    /// The frame it leads out of in `place`.
+    pub fn exit(&self, place: &Manifest, fragment: Option<&str>) -> Transform {
+        self.out
+            .unwrap_or_else(|| exit(place, fragment, self.half_size))
     }
 }
 
@@ -103,13 +119,17 @@ pub struct LastEye(pub Option<Vec3>);
 const LONGEST_STEP: f32 = 0.5;
 
 /// The player's feet, facing and velocity in the frame of the Portal they stepped into.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Crossing {
     /// Half the Portal's width and height.
     pub half_size: Vec2,
     pub offset: Vec3,
     pub yaw: f32,
     pub velocity: Vec3,
+    /// The Portal's own `out`.
+    pub out: Option<Transform>,
+    /// The Portal, if its destination showed through it.
+    pub seen_through: Option<Entity>,
 }
 
 /// Where and how the player stands on arrival.
@@ -154,9 +174,13 @@ fn frame(portal: &manifest::Portal) -> Transform {
 /// The frame a crossing comes out in, turned half way round so walking into a front comes out of
 /// a front.
 fn way_out(portal: &manifest::Portal) -> Transform {
-    let mut out = frame(portal);
-    out.rotate_local_y(PI);
-    out
+    turned(frame(portal))
+}
+
+/// Turned half way round.
+pub fn turned(mut frame: Transform) -> Transform {
+    frame.rotate_local_y(PI);
+    frame
 }
 
 /// Whether an eye that moved from `last` to `eye` went through the Portal at `portal`, with any of
@@ -206,6 +230,7 @@ fn crossing(portal: &Transform, half_size: Vec2, feet: Vec3, yaw: f32, velocity:
         offset: to_portal.transform_point3(feet),
         yaw: yaw - portal.rotation.to_euler(EulerRot::YXZ).0,
         velocity: to_portal.transform_vector3(velocity),
+        ..default()
     }
 }
 
@@ -233,6 +258,11 @@ fn way<'a>(place: &'a Manifest, fragment: Option<&str>) -> Way<'a> {
     )
 }
 
+/// Whether an arrival at `fragment` comes out at the spawn's position, not of a Portal.
+pub fn at_spawn(place: &Manifest, fragment: Option<&str>) -> bool {
+    matches!(way(place, fragment), Way::Position(..))
+}
+
 fn named<'a>(manifest: &'a Manifest, name: Option<&str>) -> Option<&'a manifest::Portal> {
     name.and_then(|name| {
         manifest
@@ -251,6 +281,13 @@ pub fn arrival(
     crossing: Option<Crossing>,
     body_radius: f32,
 ) -> Pose {
+    if let Some((crossing, out)) = crossing.and_then(|c| Some((c, c.out?))) {
+        return Pose {
+            feet: out.transform_point(crossing.offset),
+            yaw: out.rotation.to_euler(EulerRot::YXZ).0 + crossing.yaw,
+            velocity: out.rotation * crossing.velocity,
+        };
+    }
     let (yaw, half_size, ahead) = match way(manifest, name) {
         Way::Portal(portal) => (
             (portal.yaw as f32).to_radians() + PI,
@@ -263,8 +300,7 @@ pub fn arrival(
     let crossing = crossing.unwrap_or_else(|| Crossing {
         half_size,
         offset: Vec3::new(0.0, -half_size.y, -ahead),
-        yaw: 0.0,
-        velocity: Vec3::ZERO,
+        ..default()
     });
     let out = exit(manifest, name, crossing.half_size);
     let mut feet = out.transform_point(crossing.offset);
@@ -430,78 +466,111 @@ fn glow(time: Res<Time>, looks: Res<Looks>, mut materials: ResMut<Assets<Standar
     }
 }
 
-fn spawn_portals(
-    mut commands: Commands,
-    mut spawned: MessageReader<Spawned>,
-    mut names: ResMut<PlaceNames>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    looks: Res<Looks>,
-) {
-    for spawned in spawned.read() {
-        // So a sign back to this Place already knows its name.
-        names.insert(spawned.address.clone(), spawned.manifest.name.clone());
-        for portal in &spawned.manifest.portals {
-            let size = Vec2::from_array(portal.size.map(|v| v as f32));
-            // The panels' materials draw only the front of a face.
-            let mut panel = Rectangle::from_size(size).mesh().build();
-            let back = panel.clone().rotated_by(Quat::from_rotation_y(PI));
-            if portal.back == Back::Portal {
-                panel.merge(&back).expect("both have the same attributes");
-            }
-            let entity = commands
-                .spawn((
-                    Portal {
-                        name: portal.name.clone(),
-                        target: portal.target.clone(),
-                        half_size: size / 2.0,
-                        see_through: portal.see_through,
-                        cross_early: portal.cross_early.unwrap_or(spawned.manifest.cross_early),
-                        back: portal.back,
-                        load_distance: portal.load_distance.metres(),
-                    },
-                    frame(portal),
-                    Visibility::default(),
-                    ChildOf(spawned.root),
-                ))
-                .with_child((
-                    PortalPanel,
-                    Mesh3d(meshes.add(panel)),
-                    MeshMaterial3d(looks.closed.clone()),
-                ))
-                .id();
-            if portal.back == Back::Solid {
-                commands.entity(entity).with_child((
-                    PortalBack,
-                    Mesh3d(meshes.add(back)),
-                    MeshMaterial3d(looks.back.clone()),
-                ));
-            }
-            if let Some((text, _)) = first_label(portal) {
-                let y = size.y / 2.0 + LABEL_GAP + sign_height(LABEL_HEIGHT) / 2.0;
-                let mut sign = commands.spawn((Transform::from_xyz(0.0, y, 0.0), ChildOf(entity)));
-                match name_source(portal, &spawned.address) {
-                    Some(address) => {
-                        if let Some(name) = names.get(&address) {
-                            sign.insert(portal_sign(name, portal.show_label));
-                        }
-                        sign.insert(TakesName {
-                            address,
-                            fallback: text.into(),
-                            sides: portal.show_label,
-                        });
-                    }
-                    None => {
-                        sign.insert(portal_sign(text, portal.show_label));
-                    }
+/// Adds Portals to Places.
+#[derive(SystemParam)]
+pub struct Builder<'w, 's> {
+    pub commands: Commands<'w, 's>,
+    names: ResMut<'w, PlaceNames>,
+    meshes: ResMut<'w, Assets<Mesh>>,
+    looks: Res<'w, Looks>,
+}
+
+impl Builder<'_, '_> {
+    /// Stands the Portal in the Place at `root`, whose address is `here`.
+    pub fn add(
+        &mut self,
+        root: Entity,
+        here: &Address,
+        portal: &manifest::Portal,
+        cross_early: bool,
+        out: Option<Transform>,
+    ) -> Entity {
+        let size = Vec2::from_array(portal.size.map(|v| v as f32));
+        // The panels' materials draw only the front of a face.
+        let mut panel = Rectangle::from_size(size).mesh().build();
+        let back = panel.clone().rotated_by(Quat::from_rotation_y(PI));
+        if portal.back == Back::Portal {
+            panel.merge(&back).expect("both have the same attributes");
+        }
+        let entity = self
+            .commands
+            .spawn((
+                Portal {
+                    name: portal.name.clone(),
+                    target: portal.target.clone(),
+                    half_size: size / 2.0,
+                    see_through: portal.see_through,
+                    cross_early: portal.cross_early.unwrap_or(cross_early),
+                    back: portal.back,
+                    load_distance: portal.load_distance.metres(),
+                    out,
+                },
+                frame(portal),
+                Visibility::default(),
+                ChildOf(root),
+            ))
+            .with_child((
+                PortalPanel,
+                Mesh3d(self.meshes.add(panel)),
+                MeshMaterial3d(self.looks.closed.clone()),
+            ))
+            .id();
+        if portal.back == Back::Solid {
+            self.commands.entity(entity).with_child((
+                PortalBack,
+                Mesh3d(self.meshes.add(back)),
+                MeshMaterial3d(self.looks.back.clone()),
+            ));
+        }
+        let Some((text, _)) = first_label(portal) else {
+            return entity;
+        };
+        let y = size.y / 2.0 + LABEL_GAP + sign_height(LABEL_HEIGHT) / 2.0;
+        let at = Transform::from_xyz(0.0, y, 0.0);
+        let mut sign = self.commands.spawn((at, ChildOf(entity)));
+        match name_source(portal, here) {
+            Some(address) => {
+                if let Some(name) = self.names.get(&address) {
+                    sign.insert(portal_sign(name, portal.show_label));
                 }
+                sign.insert(TakesName {
+                    address,
+                    fallback: text.into(),
+                    sides: portal.show_label,
+                });
+            }
+            None => {
+                sign.insert(portal_sign(text, portal.show_label));
             }
         }
-        for address in names_to_fetch(&spawned.manifest.portals, &spawned.address) {
-            commands.entity(spawned.root).with_child(NameFetch {
+        entity
+    }
+
+    /// Fetches the names these Portals' signs need.
+    pub fn fetch_names(&mut self, root: Entity, here: &Address, portals: &[manifest::Portal]) {
+        for address in names_to_fetch(portals, here) {
+            self.commands.entity(root).with_child(NameFetch {
                 address,
                 task: None,
             });
         }
+    }
+}
+
+fn spawn_portals(mut spawned: MessageReader<Spawned>, mut builder: Builder) {
+    for Spawned {
+        root,
+        address,
+        manifest,
+    } in spawned.read()
+    {
+        // So a sign back to this Place already knows its name.
+        let names = &mut builder.names;
+        names.insert(address.clone(), manifest.name.clone());
+        for portal in &manifest.portals {
+            builder.add(*root, address, portal, manifest.cross_early, None);
+        }
+        builder.fetch_names(*root, address, &manifest.portals);
     }
 }
 
@@ -517,7 +586,7 @@ fn fetch_names(
     mut fetches: Query<(Entity, &mut NameFetch)>,
     mut signs: Query<(Entity, &TakesName, Option<&mut WorldText>)>,
     mut names: ResMut<PlaceNames>,
-    mut ui_only: ResMut<UiOnly>,
+    mut unseen: ResMut<Unseen>,
 ) {
     let mut running = fetches.iter().filter(|(_, f)| f.task.is_some()).count();
     for (entity, mut fetch) in &mut fetches {
@@ -538,7 +607,7 @@ fn fetch_names(
         running -= 1;
         if let Some(manifest) = &manifest {
             names.insert(fetch.address.clone(), manifest.name.clone());
-            ui_only.note(&fetch.address, manifest.ui.is_some());
+            unseen.note(&fetch.address, manifest);
         }
         let name = manifest.map(|m| m.name);
         for (sign, takes_name, text) in &mut signs {
@@ -570,7 +639,7 @@ pub enum Gate {
     Failed,
     /// Farther from the player than its load distance.
     TooFar,
-    /// It leads to a UI-only Place, or isn't see-through.
+    /// Its destination isn't seamless, or it isn't see-through.
     NeverOpens,
     /// Its target isn't an address.
     BadTarget,
@@ -581,7 +650,7 @@ pub enum Gate {
 pub struct Gates<'w, 's> {
     ready: Query<'w, 's, &'static Place, With<Ready>>,
     failed: Res<'w, Failed>,
-    ui_only: Res<'w, UiOnly>,
+    unseen: Res<'w, Unseen>,
 }
 
 impl Gates<'_, '_> {
@@ -599,7 +668,7 @@ impl Gates<'_, '_> {
         portal.cross_early
             || !portal.see_through
             || self.failed.contains(&address)
-            || self.ui_only.0.contains(&address)
+            || self.unseen.contains(&address)
             || self.is_ready(&address)
     }
 
@@ -613,10 +682,10 @@ impl Gates<'_, '_> {
         };
         let address = address.without_fragment();
         let near = portal.near(at, player);
-        if near && self.is_ready(&address) {
-            Gate::Open
-        } else if self.ui_only.0.contains(&address) {
+        if self.unseen.contains(&address) {
             Gate::NeverOpens
+        } else if near && self.is_ready(&address) {
+            Gate::Open
         } else if self.failed.contains(&address) {
             Gate::Failed
         } else if near {
@@ -660,7 +729,7 @@ fn hold_off(
 fn enter(
     loading: Res<Loading>,
     gates: Gates,
-    portals: Query<(&Portal, &GlobalTransform, &ChildOf)>,
+    portals: Query<(Entity, &Portal, &GlobalTransform, &ChildOf)>,
     status: Res<Status>,
     mut player: Single<(&Transform, &mut Player)>,
     eye: Single<&Transform, With<Eye>>,
@@ -675,7 +744,7 @@ fn enter(
     else {
         return;
     };
-    for (portal, global, parent) in &portals {
+    for (entity, portal, global, parent) in &portals {
         let entrance = global.compute_transform();
         let feet = transform.translation;
         if parent.parent() == current.root
@@ -690,15 +759,15 @@ fn enter(
             )
             && gates.lets_through(portal, &current.address)
         {
+            let gate = gates.gate(portal, &entrance, feet, &current.address);
+            let (yaw, velocity) = (player.yaw(), player.velocity());
             travel.write(Travel {
                 from_portal: true,
-                crossing: Some(crossing(
-                    &entrance,
-                    portal.half_size,
-                    feet,
-                    player.yaw(),
-                    player.velocity(),
-                )),
+                crossing: Some(Crossing {
+                    out: portal.out,
+                    seen_through: (gate == Gate::Open).then_some(entity),
+                    ..crossing(&entrance, portal.half_size, feet, yaw, velocity)
+                }),
                 ..Travel::to(portal.target.clone())
             });
         }
@@ -777,6 +846,7 @@ mod tests {
             labels: vec![],
             capture_mouse: false,
             cross_early: false,
+            seamless: true,
             sky: place::Sky::None,
             movement: default(),
         }
@@ -793,6 +863,7 @@ mod tests {
             offset: Vec3::new(0.2, -1.0, 0.1),
             yaw: 0.3,
             velocity: Vec3::new(0.0, 0.0, -2.0),
+            ..default()
         };
         let pose = arrival(
             &linked([10.0, 1.0, 0.0], 90.0),
@@ -896,6 +967,7 @@ mod tests {
             offset: Vec3::new(0.2, height, 0.1),
             yaw: 0.3,
             velocity: Vec3::NEG_Z,
+            ..default()
         };
         let arrives = |name, crossing| arrival(&place, name, crossing, 0.3);
         for crossing in [None, Some(entered(-1.0))] {

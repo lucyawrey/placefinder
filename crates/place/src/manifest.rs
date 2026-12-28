@@ -51,6 +51,9 @@ pub struct Manifest {
     pub capture_mouse: bool,
     /// Whether players can walk into this Place's Portals before their destinations are ready.
     pub cross_early: bool,
+    /// Whether Portals to this Place show it, and players walk straight in. A Place with only a
+    /// UI never is.
+    pub seamless: bool,
     pub sky: Sky,
     pub movement: Movement,
 }
@@ -334,6 +337,7 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
                 return Err(ManifestError::NeedsScene(field));
             }
             manifest.capture_mouse = false;
+            manifest.seamless = false;
         }
     }
     Ok((manifest, class.as_deref() == Some("place.Place")))

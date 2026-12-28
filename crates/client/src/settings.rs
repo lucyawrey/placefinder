@@ -18,6 +18,7 @@ const CLASS: &str = include_str!("settings.check");
 struct File {
     home: Option<String>,
     start_at_last_place: bool,
+    enter_opens_portals: bool,
     menu_panel_width: Option<f32>,
     menu_panel_distance: Option<f32>,
     ui_place_panel_width: Option<f32>,
@@ -38,9 +39,14 @@ impl Default for Home {
     }
 }
 
+/// Whether Enter in the address opens a Portal and Shift+Enter goes there, not the other way around.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct EnterOpens(pub bool);
+
 pub struct Settings {
     pub home: String,
     pub start_at_last_place: bool,
+    pub enter: EnterOpens,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
     pub saving: Saving,
@@ -239,6 +245,7 @@ fn from_file(file: File, path: &Path) -> Settings {
     Settings {
         home,
         start_at_last_place: file.start_at_last_place,
+        enter: EnterOpens(file.enter_opens_portals),
         saving: Saving::default(),
         keybinds: keybinds(
             [

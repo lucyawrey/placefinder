@@ -8,14 +8,17 @@ use ui::{
     Color as Token, Drawn, Element, Event, EventKind, IconName, Id, Kind, Tree, UiRoot, Value,
 };
 
+use crate::added_portals::OpenPortal;
 use crate::frame::{Lights, Maximize};
 use crate::history::History;
 use crate::places::{Status, Stop, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::PlaceNames;
-use crate::settings::Home;
+use crate::settings::{EnterOpens, Home};
 use crate::settings_screen::SettingsOpen;
-use crate::suggestions::{ADDRESS, LONGEST_NAME, Suggestion, Suggestions, pick, short};
+use crate::suggestions::{
+    ADDRESS, Ask, Buttons, LONGEST_NAME, Suggestion, Suggestions, pick, short,
+};
 use crate::theme::{ThemeFonts, green_islands};
 
 /// The floating bar over the Place, drawn by the UI system from `top_bar.cml`.
@@ -23,8 +26,10 @@ pub struct TopBarPlugin;
 
 impl Plugin for TopBarPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<ThemeFonts>()
+        app.add_message::<OpenPortal>()
+            .init_resource::<ThemeFonts>()
             .init_resource::<Home>()
+            .init_resource::<EnterOpens>()
             .init_resource::<SettingsOpen>()
             .add_systems(Startup, spawn)
             .add_systems(
@@ -56,7 +61,7 @@ pub struct TopBar {
 const ADDRESS_WIDTH: f32 = 560.0;
 const BESIDE_ADDRESS: f32 = 420.0;
 /// How many of the address's characters fit in a suggestion without a name.
-const LONGEST_ADDRESS: usize = 60;
+const LONGEST_ADDRESS: usize = 50;
 
 pub fn find(tree: &Tree, id: &str) -> Id {
     tree.find(id)
@@ -88,16 +93,16 @@ fn read() -> (Tree, TopBar, Suggestions, Pieces) {
         let id = find(&tree, id);
         tree.update(id, |e| e.tooltip = text.get().into());
     }
-    for (id, text) in [
-        ("failed_title", Text::load_failed),
-        ("again_text", Text::try_again),
-    ] {
-        let id = find(&tree, id);
-        tree.update(id, |e| e.text = text.get().into());
-    }
+    let again = find(&tree, "again_text");
+    tree.update(again, |e| e.text = Text::try_again.get().into());
     let buttons = find(&tree, "window_buttons");
     tree.update(buttons, |e| e.hidden = cfg!(target_os = "macos"));
-    let list = Suggestions::add(&mut tree, "address", "suggestions", 44.0);
+    let list = Suggestions::add(
+        &mut tree,
+        ["address", "suggestions", "suggested"],
+        44.0,
+        true,
+    );
     let pieces = ["left", "middle", "right", "suggestions", "failed"].map(|id| find(&tree, id));
     let bar = TopBar {
         card: false,
@@ -132,6 +137,21 @@ fn spawn(mut commands: Commands) {
     ));
 }
 
+impl EnterOpens {
+    /// What Enter does, and what it does with Shift.
+    fn asks(self) -> [Ask; 2] {
+        match self.0 {
+            true => [Ask::Open, Ask::Go],
+            false => [Ask::Go, Ask::Open],
+        }
+    }
+}
+
+/// Whether Portals can be opened in the current Place: only in one with a scene.
+fn can_open(status: &Status) -> bool {
+    (status.current.as_ref()).is_some_and(|c| c.manifest.scene.is_some())
+}
+
 /// Does what's pressed or typed asks for.
 pub fn act(
     mut events: MessageReader<Event>,
@@ -139,6 +159,7 @@ pub fn act(
     mut status: ResMut<Status>,
     history: Res<History>,
     home: Res<Home>,
+    enter: Res<EnterOpens>,
     keys: Res<ButtonInput<KeyCode>>,
     mut focus: ResMut<InputFocus>,
     mut settings: ResMut<SettingsOpen>,
@@ -146,6 +167,7 @@ pub fn act(
     mut window: Option<Single<&mut Window, With<PrimaryWindow>>>,
     mut maximize: MessageWriter<Maximize>,
     mut travel: MessageWriter<Travel>,
+    mut open: MessageWriter<OpenPortal>,
     mut stop: MessageWriter<Stop>,
     mut exit: MessageWriter<AppExit>,
 ) {
@@ -155,6 +177,7 @@ pub fn act(
         Some(Travel::step(&history.get(entry)?.address, entry))
     };
     let mut go = None;
+    let mut portal = None;
     for event in events.read().filter(|e| e.root == root) {
         let id = ui.tree.element(event.element).id.as_str();
         match &event.kind {
@@ -163,13 +186,20 @@ pub fn act(
                 bar.typed = Some(value.text().into());
             }
             EventKind::Submit(text) if id == "address" => {
-                go = Some(Travel::to(list.picked().unwrap_or(text)));
+                let to = list.picked().unwrap_or(text);
+                let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
+                match enter.asks()[usize::from(shift)] {
+                    Ask::Open if can_open(&status) => portal = Some(to.to_string()),
+                    Ask::Open if shift => {}
+                    _ => go = Some(Travel::to(to)),
+                }
             }
             EventKind::Activate => match id {
                 "back" => go = step(history.back()),
                 "forward" => go = step(history.forward()),
                 "home" => go = Some(Travel::to(&home.0)),
                 "reload" if status.loading.is_some() => _ = stop.write(Stop),
+                "again" if status.no_room.is_some() => portal = status.no_room.clone(),
                 "reload" | "again" => {
                     let current = status.current.as_ref().map(|c| c.address.to_string());
                     go = status.failed.clone().or(current).map(Travel::to);
@@ -191,20 +221,23 @@ pub fn act(
                 }
                 "maximize" => _ = maximize.write(Maximize),
                 "close" => _ = exit.write(AppExit::Success),
-                _ => {
-                    go = list.pressed(event.element).map(Travel::to);
-                }
+                _ => match list.pressed(event.element) {
+                    Some((to, Ask::Go)) => go = Some(Travel::to(to)),
+                    Some((to, Ask::Open)) => portal = Some(to.into()),
+                    None => {}
+                },
             },
             _ => {}
         }
     }
-    if let Some(to) = go {
-        travel.write(to);
+    if go.is_some() || portal.is_some() {
+        travel.write_batch(go);
+        open.write_batch(portal.map(OpenPortal));
         bar.card = false;
         focus.clear();
     } else if keys.just_pressed(KeyCode::Escape) && list.focused(drawn, &focus) {
         focus.clear();
-        (status.error, status.failed) = (None, None);
+        status.clear_problems();
     }
 }
 
@@ -259,6 +292,7 @@ fn show(
     player: Option<Single<&Player>>,
     lights: Res<Lights>,
     settings: Res<SettingsOpen>,
+    enter: Res<EnterOpens>,
     focus: Res<InputFocus>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
@@ -271,13 +305,15 @@ fn show(
         Some(typed) if !typed.is_empty() => suggest(typed, &status, &history, &names),
         _ => Vec::new(),
     };
-    if status.error.is_none() {
+    let no_room = status.no_room.is_some();
+    if status.error.is_none() && !no_room {
         bar.card = false;
-    } else if status.is_changed() && status.current.is_none() {
-        // There's nothing else to see.
+    } else if status.is_changed() && (status.current.is_none() || no_room) {
+        // There's nothing else to see, or nothing else says why no Portal opened.
         bar.card = true;
     }
-    let failed = status.failed.is_some() && !focused;
+    let not_loaded = status.failed.is_some() && !focused;
+    let failed = not_loaded || (no_room && !focused);
     let loading = status.loading.is_some();
     let mode = player.map_or(Mode::Walking, |p| p.mode());
 
@@ -301,7 +337,7 @@ fn show(
     }
 
     let current = status.current.as_ref();
-    let named = current.filter(|_| !focused && !failed && !loading);
+    let named = current.filter(|_| !focused && !not_loaded && !loading);
     set("name", &|e| {
         e.text = named.map_or(String::new(), |c| short(&c.manifest.name, LONGEST_NAME));
         e.hidden = e.text.is_empty();
@@ -343,8 +379,17 @@ fn show(
     });
     set("line", &|e| e.hidden = !loading);
     set("failed", &|e| e.hidden = !(bar.card && failed));
+    set("failed_title", &|e| {
+        let title = if no_room {
+            Text::no_room
+        } else {
+            Text::load_failed
+        };
+        e.text = title.get().into();
+    });
     set("reason", &|e| {
         e.text = status.error.clone().unwrap_or_default();
+        e.hidden = e.text.is_empty();
     });
 
     let noclip = mode == Mode::Noclip;
@@ -373,7 +418,26 @@ fn show(
         e.color = settings.0.then_some(Token::Accent);
     });
 
-    list.show(tree, suggested);
+    let can_open = can_open(&status);
+    let asks = match (enter.asks(), can_open) {
+        ([Ask::Open, go], false) => [go, go],
+        (asks, _) => asks,
+    };
+    for (id, ask) in ["enter", "shift_enter"].into_iter().zip(asks) {
+        let (icon, text) = match ask {
+            Ask::Go => (IconName::ArrowRight, Text::go_there),
+            Ask::Open => (IconName::PortalOpen, Text::open_portal),
+        };
+        set(&format!("{id}_icon"), &|e| e.icon = Some(icon));
+        set(&format!("{id}_does"), &|e| e.text = text.get().into());
+    }
+    set("shift_enter", &|e| e.hidden = !can_open);
+
+    let buttons = Buttons {
+        enter: asks[0],
+        can_open,
+    };
+    list.show(tree, suggested, Some(buttons));
 }
 
 /// Moves text and icons down by the screen pixels that rounding leaves them too high by, which shows
@@ -530,6 +594,51 @@ mod tests {
         assert_eq!(after("/", &[]), None);
         assert_eq!(after("places/", std::slice::from_ref(&up)), Some(1));
         assert_eq!(after("/", &[down, up]), None);
+    }
+
+    #[test]
+    fn enter_goes_there_and_shift_opens_a_portal_unless_a_setting_swaps_them() {
+        #[derive(Resource, Default)]
+        struct Opened(usize);
+        let (mut app, port) = mcp_app();
+        app.init_resource::<Opened>().add_systems(
+            Last,
+            |mut asked: MessageReader<OpenPortal>, mut opened: ResMut<Opened>| {
+                opened.0 += asked.read().count();
+            },
+        );
+        // Whether Enter goes, and whether it opens a Portal.
+        let mut entered = |place: &str, swapped: bool, shift: bool| {
+            load(&mut app, port, place);
+            app.insert_resource(EnterOpens(swapped));
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.release_all();
+            if shift {
+                keys.press(KeyCode::ShiftLeft);
+            }
+            let mut bars = app
+                .world_mut()
+                .query_filtered::<(&UiRoot, &Drawn), With<TopBar>>();
+            let (ui, drawn) = bars.single(app.world()).unwrap();
+            let address = drawn.entity(find(&ui.tree, "address")).unwrap();
+            let mut focus = app.world_mut().resource_mut::<InputFocus>();
+            focus.set(address, FocusCause::Navigated);
+            app.insert_resource(Opened(0));
+            let typed = rmcp::serde_json::json!({ "text": "/nowhere", "submit": true });
+            call(&mut app, port, "type_text", typed);
+            let status = app.world().resource::<Status>();
+            let went = status.loading.is_some() || status.failed.is_some();
+            (went, app.world().resource::<Opened>().0 == 1)
+        };
+        let (go, open, neither) = ((true, false), (false, true), (false, false));
+        assert_eq!(entered("meadow", false, false), go);
+        assert_eq!(entered("meadow", false, true), open);
+        assert_eq!(entered("meadow", true, false), open);
+        assert_eq!(entered("meadow", true, true), go);
+        // No Portal can open in a Place with only a UI.
+        assert_eq!(entered("ui-test", false, true), neither);
+        assert_eq!(entered("ui-test", true, false), go);
+        assert_eq!(entered("ui-test", true, true), go);
     }
 
     #[test]

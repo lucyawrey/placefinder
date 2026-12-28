@@ -203,9 +203,9 @@ fn update_views(
             .and_then(|c| c.address.resolve(&portal.target).ok())
             .and_then(|address| {
                 let key = address.without_fragment();
-                let (place, destination) = places.iter().find(|(_, p)| p.address == key)?;
-                let exit =
-                    portals::exit(&destination.manifest, address.fragment(), portal.half_size);
+                let (place, destination) =
+                    (places.iter()).find(|(_, p)| p.address == key && p.manifest.seamless)?;
+                let exit = portal.exit(&destination.manifest, address.fragment());
                 Some((place, destination.layer, exit))
             });
         let visibility = if destination.is_some() {

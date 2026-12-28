@@ -2,6 +2,7 @@
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod added_portals;
 mod bridge;
 mod cuts;
 mod folders;
@@ -101,7 +102,7 @@ fn main() {
         player::PlayerPlugin,
         history::HistoryPlugin,
         last_place::LastPlacePlugin,
-        portals::PortalsPlugin,
+        (portals::PortalsPlugin, added_portals::AddedPortalsPlugin),
         ready::ReadyPlugin,
         loading::LoadingPlugin,
         views::ViewsPlugin,
@@ -125,6 +126,7 @@ fn main() {
     app.insert_resource(settings.panels);
     app.insert_resource(settings.keybinds);
     app.insert_resource(settings.saving);
+    app.insert_resource(settings.enter);
     let mut last = last_place::LastPlace::read(settings.start_at_last_place);
     let target = match address {
         Some(address) => {

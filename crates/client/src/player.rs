@@ -324,7 +324,11 @@ fn place_on_arrival(
     // A jump begun under another Place's rules rises no higher than one begun here.
     pose.velocity.y = pose.velocity.y.min(movement.0.jump_speed());
     // Someone who flew, or fell from flying, could otherwise come out past a ceiling or floor.
-    let foot = arrival(fragment, None).feet.y;
+    let out = arrived.crossing.and_then(|c| Some((c.out?, c.half_size)));
+    let foot = out.map_or_else(
+        || arrival(fragment, None).feet.y,
+        |(out, half_size)| out.translation.y - half_size.y,
+    );
     player.otherwise = left.map(|_| arrival(fragment, None));
     if let Some(left) = left {
         pose = left;

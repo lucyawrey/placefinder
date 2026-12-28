@@ -1,4 +1,4 @@
-use motor::{Input, Settings, State, Vec3, World, fly, shift, spawn, step};
+use motor::{Input, Settings, State, Vec3, World, fly, path, shift, spawn, step};
 use parry3d::glamx::Quat;
 
 const DT: f32 = 1.0 / 64.0;
@@ -185,6 +185,18 @@ fn a_shift_stops_at_a_wall() {
     let state = settle(&world, State::at(Vec3::ZERO));
     let state = shift(&world, &Settings::default(), state, Vec3::X * 2.0);
     assert!(state.feet.x > 0.6 && state.feet.x < 0.75, "{state:?}");
+}
+
+#[test]
+fn a_path_climbs_a_ramp_and_ends_at_a_wall_or_where_the_ground_does() {
+    let to = |world: &World, across| path(world, &Settings::default(), Vec3::ZERO, across);
+    let up = to(&ramp(20.0), Vec3::NEG_Z * 2.0).unwrap();
+    assert!((up.z + 2.0).abs() < 0.05 && up.y > 0.6, "{up}");
+    let wall = wall_at_x_one();
+    assert!(to(&wall, Vec3::X * 0.6).is_some());
+    assert_eq!(to(&wall, Vec3::X * 1.5), None);
+    let small = Shapes::default().floor(0.0, 1).world();
+    assert_eq!(to(&small, Vec3::X * 2.5), None);
 }
 
 #[test]

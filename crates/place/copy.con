@@ -19,6 +19,9 @@ maximize_window = "[button that maximizes the window]"
 close_window = "[button that closes the window]"
 load_failed = "[title: this Place didn't load]"
 try_again = "[try again]"
+no_room = "[title: there's no room here for a Portal]"
+go_there = "[go there]"
+open_portal = "[open a Portal]"
 
 // Settings
 settings = "[settings]"
@@ -30,6 +33,7 @@ settings_vr = "[VR]"
 change_key = "[button that changes a key]"
 press_key = "[press the new key]"
 key_taken = "[that key can't be used, or another control has it]"
+what_enter_does = "[what Enter does]"
 flying_locked = "[reason: this Place locks movement]"
 settings_not_saved = "[settings.con couldn't be read or written, so changes aren't saved: {error}]"
 

@@ -252,6 +252,7 @@ mod tests {
                 offset: Vec3::ZERO,
                 yaw: 0.0,
                 velocity: Vec3::NEG_Z,
+                ..default()
             }),
             ..Travel::to("#meadow")
         });
@@ -312,6 +313,7 @@ mod tests {
             offset: Vec3::new(0.2, 0.0, -0.1),
             yaw: 0.0,
             velocity: Vec3::NEG_Z,
+            ..default()
         };
         let pose = left(Vec3::new(0.2, 0.0, -0.1), 0.0, Some(crossing));
         assert!(pose.feet.distance(Vec3::new(0.2, 0.0, IN_FRONT)) < 1e-5);

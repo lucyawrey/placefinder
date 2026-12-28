@@ -4,6 +4,7 @@ use bevy_mod_xr::session::{XrState, session_running};
 use place::{Address, Text};
 use ui::{Color as Token, Drawn, Event, EventKind, IconName, Length, Tree, UiRoot, Value};
 
+use crate::added_portals::OpenPortal;
 use crate::history::History;
 use crate::keybinds::{Action, Keybind, Keybinds, is_modifier, shortcuts};
 use crate::labels::WorldText;
@@ -11,7 +12,7 @@ use crate::last_place::LastPlace;
 use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
-use crate::settings::{Home, PanelSizes, Saving};
+use crate::settings::{EnterOpens, Home, PanelSizes, Saving};
 use crate::suggestions::{Suggestion, Suggestions, pick};
 use crate::theme::green_islands;
 use crate::top_bar::{self, HEIGHT, Pieces, TopBar, change, find};
@@ -86,12 +87,20 @@ fn read() -> Tree {
         let id = find(&tree, id);
         tree.update(id, |e| e.tooltip = text.get().into());
     }
+    for (id, text) in [
+        ("enter_name", Text::what_enter_does),
+        ("enter_goes", Text::go_there),
+        ("enter_opens", Text::open_portal),
+    ] {
+        let id = find(&tree, id);
+        tree.update(id, |e| e.text = text.get().into());
+    }
     tree
 }
 
 fn spawn(mut commands: Commands) {
     let mut tree = read();
-    let list = Suggestions::add(&mut tree, "home", "homes", 30.0);
+    let list = Suggestions::add(&mut tree, ["home", "homes", "homes"], 30.0, false);
     let all = tree.root();
     commands.spawn((
         Name::new("Settings"),
@@ -174,6 +183,7 @@ fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
 fn act(
     mut events: MessageReader<Event>,
     mut travels: MessageReader<Travel>,
+    mut opened: MessageReader<OpenPortal>,
     screen: Single<(Entity, &UiRoot, &Drawn, &mut SettingsScreen, &Suggestions)>,
     bar: Single<(&Drawn, &Suggestions), With<TopBar>>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -182,13 +192,14 @@ fn act(
     mut player: Single<&mut Player>,
     mut home: ResMut<Home>,
     mut last: ResMut<LastPlace>,
+    mut enter: ResMut<EnterOpens>,
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
 ) {
     let (root, ui, drawn, mut screen, list) = screen.into_inner();
     let typed_home = find(&ui.tree, "home");
     let mut new_home = None;
-    let mut close = travels.read().count() > 0;
+    let mut close = travels.read().count() + opened.read().count() > 0;
     for event in events.read().filter(|e| e.root == root) {
         let id = ui.tree.element(event.element).id.as_str();
         match &event.kind {
@@ -197,6 +208,10 @@ fn act(
             EventKind::Change(Value::Bool(on)) => {
                 last.turn(*on);
                 saving.flag(id, *on);
+            }
+            EventKind::Change(value) if id == "enter" => {
+                enter.0 = value.text() == "open";
+                saving.flag("enter_opens_portals", enter.0);
             }
             EventKind::Change(_) if id == "home" => screen.bad_home = None,
             EventKind::Submit(text) => {
@@ -219,7 +234,7 @@ fn act(
                     screen.hearing = Action::ALL.into_iter().find(|a| a.field() == id);
                 }
                 _ if list.pressed(event.element).is_some() => {
-                    new_home = list.pressed(event.element);
+                    new_home = list.pressed(event.element).map(|(address, _)| address);
                     focus.clear();
                 }
                 _ => {
@@ -275,6 +290,7 @@ fn show(
     binds: Res<Keybinds>,
     home: Res<Home>,
     last: Res<LastPlace>,
+    enter: Res<EnterOpens>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
     headset: Option<Res<XrState>>,
@@ -359,6 +375,10 @@ fn show(
     }
 
     set("start_at_last_place", &|e| e.checked = last.on);
+    set("enter", &|e| {
+        let does = if enter.0 { "open" } else { "go" };
+        e.value = Value::Text(does.into());
+    });
     set("home", &|e| {
         if !screen.editing && screen.bad_home.is_none() {
             e.value = Value::Text(home.0.clone());
@@ -369,7 +389,7 @@ fn show(
         true => homes(&status, &history, &home.0),
         false => Vec::new(),
     };
-    list.show(tree, offered);
+    list.show(tree, offered, None);
     let mut set = |id: &str, to: &dyn Fn(&mut ui::Element)| {
         let id = find(tree, id);
         change(tree, id, to);
