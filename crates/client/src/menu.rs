@@ -12,7 +12,7 @@ use crate::places::{Arrived, Status};
 use crate::settings_screen::{SettingsOpen, dim};
 use crate::theme::green_islands;
 use crate::top_bar::Pieces;
-use crate::window_mode::{self, IsImmersive};
+use crate::window_mode::{self, IsImmersive, fullscreen_icon, fullscreen_text, is_fullscreen};
 
 /// The menu that Escape opens over the dimmed Place in immersive mode, drawn by the UI system
 /// from `menu.cml`.
@@ -45,7 +45,7 @@ const ADDRESS_WIDTH: f32 = 480.0;
 const BESIDE_ADDRESS: f32 = 170.0;
 /// The buttons in the row at the bottom, how wide each is, and the least that's around and between
 /// them, in logical pixels.
-const BUTTONS: [&str; 2] = ["back_to_place", "quit"];
+const BUTTONS: [&str; 5] = ["back_to_place", "settings", "mode", "fullscreen", "quit"];
 const BUTTON: f32 = 132.0;
 const AROUND_BUTTONS: f32 = 60.0;
 /// A recent Place's card, in logical pixels.
@@ -56,7 +56,12 @@ const ROOM_FOR_CARDS: Vec2 = Vec2::new(680.0, 640.0);
 fn spawn(mut commands: Commands) {
     let mut tree = read("menu.cml", include_str!("menu.cml"));
     let nav = Nav::add(&mut tree, "menu_cards", CARD, false, 40);
-    for (id, text) in [("back_to_place", Text::back_to_place), ("quit", Text::quit)] {
+    for (id, text) in [
+        ("back_to_place", Text::back_to_place),
+        ("settings", Text::settings),
+        ("mode", Text::browser_mode),
+        ("quit", Text::quit),
+    ] {
         let id = find(&tree, &format!("{id}_text"));
         tree.update(id, |e| e.text = text.get().into());
     }
@@ -65,6 +70,8 @@ fn spawn(mut commands: Commands) {
         e.background = Some(ui::Color::Background);
         e.shadow = false;
     });
+    let fullscreen = find(&tree, "fullscreen");
+    tree.update(fullscreen, |e| e.hidden = cfg!(target_os = "macos"));
     let all = tree.root();
     commands.spawn((
         Name::new("Menu"),
@@ -153,6 +160,7 @@ fn show(
         node.display = display;
         background.0 = dim();
     }
+    let fullscreen = is_fullscreen(&window);
     let tree = &mut ui.tree;
     let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
         let id = find(tree, id);
@@ -167,6 +175,12 @@ fn show(
     for id in BUTTONS {
         set(id, &|e| e.width = Some(ui::Length::Px(button)));
     }
+    set("fullscreen_icon", &|e| {
+        e.icon = Some(fullscreen_icon(fullscreen));
+    });
+    set("fullscreen_text", &|e| {
+        e.text = fullscreen_text(fullscreen).get().into();
+    });
 }
 
 /// Draws what the address drops down over the recent Places below it, and the menu of a recent Place

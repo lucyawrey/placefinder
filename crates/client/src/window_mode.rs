@@ -207,14 +207,14 @@ fn show_buttons(
     }
 }
 
-fn fullscreen_text(fullscreen: bool) -> Text {
+pub fn fullscreen_text(fullscreen: bool) -> Text {
     match fullscreen {
         true => Text::leave_fullscreen,
         false => Text::fullscreen,
     }
 }
 
-fn fullscreen_icon(fullscreen: bool) -> IconName {
+pub fn fullscreen_icon(fullscreen: bool) -> IconName {
     match fullscreen {
         true => IconName::Minimize,
         false => IconName::Maximize,
