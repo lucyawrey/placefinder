@@ -54,10 +54,16 @@ struct Rehearsal {
 
 /// How many shader pipelines were still compiling at the end of the last frame rendered.
 #[derive(Resource, Clone, Default)]
-struct Compiling(Arc<AtomicUsize>);
+pub struct Compiling(Arc<AtomicUsize>);
+
+impl Compiling {
+    pub fn any(&self) -> bool {
+        self.0.load(Ordering::Relaxed) > 0
+    }
+}
 
 /// A new camera's shaders are asked for a few frames after it's spawned.
-const QUIET: u32 = 5;
+pub const QUIET: u32 = 5;
 /// How long a Place gets before it's shown with whatever can be drawn.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -142,7 +148,7 @@ fn finish(
     for (root, place, mut rehearsal) in &mut places {
         // The sky's light changes the shaders too, and can come some frames later.
         let lit = place.manifest.sky == Sky::None || lit.contains(rehearsal.camera);
-        if !lit || compiling.0.load(Ordering::Relaxed) > 0 {
+        if !lit || compiling.any() {
             rehearsal.quiet = 0;
         } else {
             rehearsal.quiet += 1;
