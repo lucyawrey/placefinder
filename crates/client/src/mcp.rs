@@ -701,7 +701,7 @@ pub(crate) mod tests {
     fn a_manifest_shown_to_an_agent_reads_as_place_json() {
         let portal = "target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0)";
         let con = format!(
-            "version = \"0.3.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))\n\
+            "version = \"0.4.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))\n\
              portals = [({portal}), ({portal}, load_distance = Unlimited)]"
         );
         let (manifest, _) = place::manifest::read("place.con", &con).unwrap();
