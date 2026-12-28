@@ -38,7 +38,7 @@ fn a_cml_file_loads_into_the_tree() {
 #[test]
 fn a_wrong_field_or_unknown_token_is_refused_with_checks_error() {
     for (page, code) in [
-        ("<Box colour=Accent/>", "wrong_arguments"),
+        ("<Box colour=Accent/>", "unknown_argument"),
         ("<Box padding=Huge/>", "unknown_name"),
     ] {
         match read("page.cml", page) {

@@ -4,10 +4,3 @@ resolver = "3"
 
 [profile.release]
 strip = true
-
-# Unoptimized builds are too slow to play in.
-[profile.dev]
-opt-level = 1
-
-[profile.dev.package."*"]
-opt-level = 3

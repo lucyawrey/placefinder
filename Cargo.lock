@@ -2305,7 +2305,7 @@ dependencies = [
 [[package]]
 name = "check-core"
 version = "0.1.0"
-source = "git+https://github.com/lucyawrey/check?rev=6894432#6894432d529c2bac2e798798b4423fa1dbc2ff29"
+source = "git+https://github.com/lucyawrey/check?branch=main#2eb70adcc02d7e39facde46bcb86f4c4ca951cd0"
 dependencies = [
  "check-runtime",
  "check-syntax",
@@ -2317,12 +2317,17 @@ dependencies = [
 [[package]]
 name = "check-runtime"
 version = "0.1.0"
-source = "git+https://github.com/lucyawrey/check?rev=6894432#6894432d529c2bac2e798798b4423fa1dbc2ff29"
+source = "git+https://github.com/lucyawrey/check?branch=main#2eb70adcc02d7e39facde46bcb86f4c4ca951cd0"
+dependencies = [
+ "check-syntax",
+ "indexmap",
+ "serde_json",
+]
 
 [[package]]
 name = "check-serde"
 version = "0.1.0"
-source = "git+https://github.com/lucyawrey/check?rev=6894432#6894432d529c2bac2e798798b4423fa1dbc2ff29"
+source = "git+https://github.com/lucyawrey/check?branch=main#2eb70adcc02d7e39facde46bcb86f4c4ca951cd0"
 dependencies = [
  "check-core",
  "check-syntax",
@@ -2333,7 +2338,7 @@ dependencies = [
 [[package]]
 name = "check-syntax"
 version = "0.1.0"
-source = "git+https://github.com/lucyawrey/check?rev=6894432#6894432d529c2bac2e798798b4423fa1dbc2ff29"
+source = "git+https://github.com/lucyawrey/check?branch=main#2eb70adcc02d7e39facde46bcb86f4c4ca951cd0"
 
 [[package]]
 name = "chrono"
@@ -2349,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "client"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "axum",
  "base64",
