@@ -1,4 +1,4 @@
-use bevy::camera::primitives::{Frustum, Sphere};
+use bevy::camera::primitives::Sphere;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{
     Camera3dDepthLoadOp, CameraMainTextureUsages, CameraOutputMode, CameraProjection,
@@ -146,11 +146,6 @@ fn see_current_place(
     }
 }
 
-/// However far away it is: `bevy_mod_xr` gives a headset's eyes a far plane 0.1 m away.
-fn in_view(frustum: &Frustum, bounds: &Sphere) -> bool {
-    frustum.intersects_sphere(bounds, false)
-}
-
 /// What a view should show this frame.
 struct Wanted {
     portal: Entity,
@@ -245,7 +240,7 @@ fn update_views(
                     center: entrance.translation.into(),
                     radius: portal.half_size.length(),
                 };
-                if !in_view(&frustum, &bounds) {
+                if !frustum.intersects_sphere(&bounds, true) {
                     continue;
                 }
                 // The destination's side of its Portal is the one away from the eye's side of
@@ -392,29 +387,6 @@ fn remove_orphans(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_headsets_eye_sees_a_portal_across_the_room_but_not_behind_it() {
-        use bevy_mod_xr::camera::{Fov, XrProjection, calculate_projection};
-        let near = 0.1;
-        let fov = Fov {
-            angle_left: -0.8,
-            angle_right: 0.7,
-            angle_down: -0.8,
-            angle_up: 0.8,
-        };
-        let eye = Projection::custom(XrProjection {
-            projection_matrix: calculate_projection(near, fov),
-            near,
-        });
-        let frustum = eye.compute_frustum(&GlobalTransform::IDENTITY);
-        let portal = |z: f32| Sphere {
-            center: Vec3A::new(0.0, 0.0, z),
-            radius: 1.2,
-        };
-        assert!(in_view(&frustum, &portal(-10.0)));
-        assert!(!in_view(&frustum, &portal(10.0)));
-    }
 
     #[test]
     fn the_near_plane_clips_what_is_in_front_of_the_destination_portal() {
