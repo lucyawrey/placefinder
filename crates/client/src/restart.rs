@@ -2,8 +2,9 @@ use std::process::Command;
 use std::sync::mpsc::Sender;
 
 use bevy::prelude::*;
+use bevy_mod_xr::session::XrState;
 
-/// Closes the app and starts it again in VR, which can only be turned on as it starts.
+/// Closes the app and starts it again, since VR can only be turned on or off as it starts.
 #[derive(Resource)]
 pub struct Restart {
     /// `main` starts the app again with what's sent, once this one has closed.
@@ -13,8 +14,11 @@ pub struct Restart {
 
 impl Restart {
     /// `address` is where to start, or else it's where the app starts by itself.
-    pub fn in_vr(&self, address: Option<String>, exit: &mut MessageWriter<AppExit>) {
-        let mut args = vec!["--vr".to_string()];
+    pub fn restart(&self, vr: bool, address: Option<String>, exit: &mut MessageWriter<AppExit>) {
+        let mut args = Vec::new();
+        if vr {
+            args.push("--vr".to_string());
+        }
         if let Some(port) = self.mcp_port {
             args.extend(["--mcp".into(), port.to_string()]);
         }
@@ -25,6 +29,11 @@ impl Restart {
         _ = self.send.send(args);
         exit.write(AppExit::Success);
     }
+}
+
+/// Whether the app started in VR and found a headset, in use or not.
+pub fn in_vr(headset: Option<Res<XrState>>) -> bool {
+    headset.is_some_and(|state| *state != XrState::Unavailable)
 }
 
 pub fn start(args: Vec<String>) -> std::io::Result<()> {

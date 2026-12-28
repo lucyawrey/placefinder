@@ -37,7 +37,7 @@ cargo run --release -p client -- open places
 
 A Place's folder holds its manifest as `place.con`, or as `place.json` instead.
 
-Play in a VR headset with `--vr`, which needs an OpenXR runtime (such as SteamVR, Monado or WiVRn). Without one, the client runs on the desktop. Once a headset is found, later launches use VR without `--vr`, until one finds no headset.
+Play in a VR headset with `--vr`, which needs an OpenXR runtime (such as SteamVR, Monado or WiVRn). Without one, the client runs on the desktop. Once a headset is found, later launches use VR without `--vr`, until one finds no headset or the app is restarted on the desktop from its VR settings.
 
 ```
 cargo run --release -p client -- --vr open places

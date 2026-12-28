@@ -33,6 +33,7 @@ texts! {
     settings_general,
     settings_vr,
     restart_in_vr,
+    restart_on_desktop,
     change_key,
     press_key,
     key_taken,

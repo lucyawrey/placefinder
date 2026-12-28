@@ -14,7 +14,7 @@ use crate::nav::{self, change, find};
 use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
-use crate::restart::Restart;
+use crate::restart::{Restart, in_vr};
 use crate::settings::{EnterOpens, Home, Immersive, PanelSizes, PortalDistances, Saving};
 use crate::suggestions::{Suggestion, Suggestions, pick};
 use crate::theme::green_islands;
@@ -42,7 +42,7 @@ impl Plugin for SettingsScreenPlugin {
                     .after(pick)
                     .before(nav::act),
             )
-            .add_systems(Update, restart_in_vr.run_if(resource_exists::<Restart>));
+            .add_systems(Update, restart.run_if(resource_exists::<Restart>));
     }
 }
 
@@ -95,7 +95,6 @@ fn read() -> Tree {
         tree.update(id, |e| e.tooltip = text.get().into());
     }
     for (id, text) in [
-        ("restart_in_vr_text", Text::restart_in_vr),
         ("mode_name", Text::window_modes),
         ("enter_name", Text::what_enter_does),
         ("enter_goes", Text::go_there),
@@ -188,25 +187,32 @@ fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
     found
 }
 
-/// Starts the app again in VR when asked, where the player is.
-fn restart_in_vr(
+/// Starts the app again in VR or on the desktop when asked, where the player is.
+fn restart(
     mut events: MessageReader<Event>,
     screen: Single<(Entity, &UiRoot), With<SettingsScreen>>,
     status: Res<Status>,
     last: Res<LastPlace>,
     restart: Res<Restart>,
+    headset: Option<Res<XrState>>,
+    mut saving: ResMut<Saving>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let (root, ui) = *screen;
     let asked = events.read().any(|e| {
         e.root == root
             && e.kind == EventKind::Activate
-            && ui.tree.element(e.element).id == "restart_in_vr"
+            && ui.tree.element(e.element).id == "restart"
     });
     if asked {
         // Starting at the last Place also puts the player back where they stood.
         let current = status.current.as_ref().filter(|_| !last.on);
-        restart.in_vr(current.map(|c| c.address.to_string()), &mut exit);
+        let address = current.map(|c| c.address.to_string());
+        let vr = !in_vr(headset);
+        if !vr {
+            saving.flag("vr", false);
+        }
+        restart.restart(vr, address, &mut exit);
     }
 }
 
@@ -412,9 +418,18 @@ fn show(
 
     let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked);
     let mode = player.mode();
+    let in_vr = in_vr(headset.as_ref().map(Res::clone));
     let in_headset = session_running(headset);
     let disabled = locked || in_headset;
-    set("restart_in_vr", &|e| e.hidden = in_headset);
+    set("restart_icon", &|e| e.hidden = in_vr);
+    set("restart_text", &|e| {
+        let text = if in_vr {
+            Text::restart_on_desktop
+        } else {
+            Text::restart_in_vr
+        };
+        e.text = text.get().into();
+    });
     set("fly", &|e| {
         e.checked = mode != Mode::Walking;
         e.disabled = disabled;
@@ -572,23 +587,27 @@ mod tests {
     }
 
     #[test]
-    fn restarting_in_vr_starts_at_the_same_place() {
-        let mut app = opened("meadow");
-        let (send, restart) = std::sync::mpsc::channel();
-        app.insert_resource(Restart {
-            send,
-            mcp_port: Some(7500),
-        });
-        self::send(&mut app, "restart_in_vr", EventKind::Activate);
-        let args = restart.try_recv().unwrap();
-        assert_eq!(
-            crate::parse(args),
-            Ok(crate::Launch::Client {
-                address: Some(example("meadow")),
+    fn restarting_turns_vr_on_or_off_at_the_same_place() {
+        for headset in [None, Some(XrState::Unavailable), Some(XrState::Running)] {
+            let mut app = opened("meadow");
+            let (send, restart) = std::sync::mpsc::channel();
+            app.insert_resource(Restart {
+                send,
                 mcp_port: Some(7500),
-                vr: true,
-            })
-        );
+            });
+            if let Some(state) = headset {
+                app.insert_resource(state);
+            }
+            self::send(&mut app, "restart", EventKind::Activate);
+            assert_eq!(
+                crate::parse(restart.try_recv().unwrap()),
+                Ok(crate::Launch::Client {
+                    address: Some(example("meadow")),
+                    mcp_port: Some(7500),
+                    vr: headset != Some(XrState::Running),
+                })
+            );
+        }
     }
 
     #[test]
