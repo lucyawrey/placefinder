@@ -3,8 +3,8 @@
     <Box id="lights_room"><Box id="window_buttons_space" width=Px(62.0)/></Box>
     <Box direction=Horizontal align=Center>
       <Box id="menu" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=Menu font_size=Px(18.0)/></Box>
-      <Box id="portals" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="portals_icon" icon=PortalOpen font_size=Px(18.0)/></Box>
       <Box id="settings" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="settings_icon" icon=Settings2 font_size=Px(18.0)/></Box>
+      <Box id="portals" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="portals_icon" icon=Portal font_size=Px(18.0)/></Box>
       <Box id="mode" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=SquareChevronDown font_size=Px(18.0)/></Box>
     </Box>
 {window_buttons}  </Box>

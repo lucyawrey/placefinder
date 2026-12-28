@@ -5,8 +5,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use place::Address;
 use ui::{
-    Align, Color as Token, Direction, Drawn, Element, IconName, Id, Justify, Kind, Length, Space,
-    TextSize, Tree,
+    Align, Color as Token, Direction, Drawn, Element, Id, Justify, Kind, Length, Space, Tree,
 };
 
 use crate::history::History;
@@ -62,8 +61,6 @@ struct Card {
     take: Id,
     name: Id,
     picture: Id,
-    /// Stands in for a picture.
-    icon: Id,
 }
 
 impl Recents {
@@ -200,21 +197,11 @@ fn add_card(tree: &mut Tree, list: Id, width: f32, on_sheet: bool) -> Card {
             ..new(Kind::Box)
         },
     );
-    let icon = tree.append(
-        picture,
-        Element {
-            icon: Some(IconName::Portal),
-            color: Some(Token::Muted),
-            font_size: Some(TextSize::Px(32.0)),
-            ..new(Kind::Icon)
-        },
-    );
     Card {
         card,
         take,
         name,
         picture,
-        icon,
     }
 }
 
@@ -292,12 +279,12 @@ fn take_picture(
 
 /// Puts each card's picture in its frame.
 fn hang_pictures(
-    mut roots: Query<(&mut ui::UiRoot, &Drawn, &Recents)>,
+    roots: Query<(&Drawn, &Recents)>,
     pictures: Res<Pictures>,
     shown: Query<&ImageNode>,
     mut commands: Commands,
 ) {
-    for (mut ui, drawn, recents) in &mut roots {
+    for (drawn, recents) in &roots {
         for (card, address) in recents.cards.iter().zip(&recents.shown) {
             let picture = pictures.0.iter().find(|(a, _)| a == address);
             let picture = picture.map(|(_, image)| image);
@@ -309,9 +296,6 @@ fn hang_pictures(
                     Some(image) => commands.entity(frame).insert(ImageNode::new(image.clone())),
                     None => commands.entity(frame).remove::<ImageNode>(),
                 };
-            }
-            if ui.tree.element(card.icon).hidden != picture.is_some() {
-                ui.tree.update(card.icon, |e| e.hidden = picture.is_some());
             }
         }
     }
