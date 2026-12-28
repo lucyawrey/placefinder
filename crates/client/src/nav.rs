@@ -612,13 +612,18 @@ mod tests {
             list.picked
         };
         let (up, down) = (Key::ArrowUp, Key::ArrowDown);
+        // What's typed is in both Places' folder, wherever the project is.
+        let slash = std::path::MAIN_SEPARATOR_STR;
         assert_eq!(after("e", &[]), Some(0));
-        assert_eq!(after("me", std::slice::from_ref(&down)), Some(1));
+        assert_eq!(after("place", std::slice::from_ref(&down)), Some(1));
         assert_eq!(after("e", &[down.clone(), down.clone()]), Some(0));
-        assert_eq!(after("me", std::slice::from_ref(&up)), Some(1));
-        assert_eq!(after("/", &[]), None);
-        assert_eq!(after("places/", std::slice::from_ref(&up)), Some(1));
-        assert_eq!(after("/", &[down, up]), None);
+        assert_eq!(after("place", std::slice::from_ref(&up)), Some(1));
+        assert_eq!(after(slash, &[]), None);
+        assert_eq!(
+            after(&format!("places{slash}"), std::slice::from_ref(&up)),
+            Some(1)
+        );
+        assert_eq!(after(slash, &[down, up]), None);
     }
 
     /// What the top bar was asked for: whether to go somewhere, and whether to open a Portal.
