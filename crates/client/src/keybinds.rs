@@ -250,10 +250,32 @@ impl Keybinds {
         self.0[action as usize]
     }
 
+    /// The defaults with `set` in place of some, except one that can't be used or that another
+    /// action has.
+    pub fn with(set: [Option<Keybind>; 5]) -> Self {
+        let defaults = Self::default();
+        let mut binds = defaults;
+        for (bind, set) in binds.0.iter_mut().zip(set) {
+            *bind = set.filter(|set| set.allowed()).unwrap_or(*bind);
+        }
+        // Going back to a default can take a key from another action, so look at all of them again.
+        while let Some(action) = Action::ALL.into_iter().rev().find(|&action| {
+            let bind = binds.get(action);
+            bind != defaults.get(action) && binds.used(action, bind)
+        }) {
+            binds.0[action as usize] = defaults.get(action);
+        }
+        binds
+    }
+
+    /// Whether an action other than `action` has `bind`.
+    fn used(&self, action: Action, bind: Keybind) -> bool {
+        (Action::ALL.iter()).any(|&a| a != action && self.get(a) == bind)
+    }
+
     /// Binds it, unless it can't be used or another action has it.
     pub fn set(&mut self, action: Action, bind: Keybind) -> bool {
-        let used = (Action::ALL.iter()).any(|&a| a != action && self.get(a) == bind);
-        let free = bind.allowed() && !used;
+        let free = bind.allowed() && !self.used(action, bind);
         if free {
             self.0[action as usize] = bind;
         }

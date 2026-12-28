@@ -306,6 +306,9 @@ fn place_on_arrival(
     if lands {
         player.fly(false);
     }
+    let started = last
+        .zip(status.current.as_ref())
+        .and_then(|(mut last, current)| last.arrive(&current.address));
     if arrived.manifest.spawn.is_none() {
         return;
     }
@@ -313,9 +316,6 @@ fn place_on_arrival(
     let left = history
         .filter(|_| arrived.entry.is_some())
         .and_then(|h| h.get(arrived.entry?)?.left);
-    let started = last
-        .zip(status.current.as_ref())
-        .and_then(|(mut last, current)| last.arrive(&current.address));
     let left = left.or(started);
     let fragment = status.current.as_ref().and_then(|c| c.address.fragment());
     let arrival =

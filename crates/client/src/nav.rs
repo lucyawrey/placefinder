@@ -287,7 +287,8 @@ pub fn act(
                 "again" if status.no_room.is_some() => portal = status.no_room.clone(),
                 "reload" | "again" => {
                     let current = status.current.as_ref().map(|c| c.address.to_string());
-                    go = status.failed.clone().or(current).map(Travel::to);
+                    let missed = status.failed.clone().or(status.stopped.clone());
+                    go = missed.or(current).map(Travel::to);
                 }
                 "why" => nav.card = !nav.card,
                 "choose_go" | "choose_open" => {
@@ -479,6 +480,7 @@ fn show(
         });
         let address = (status.loading.clone())
             .or(status.failed.clone())
+            .or(status.stopped.clone())
             .or(current.map(|c| c.address.to_string()));
         set("address", &|e| {
             if !focused {

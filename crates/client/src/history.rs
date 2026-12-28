@@ -158,7 +158,8 @@ fn record(
 /// the side they came from.
 fn left(feet: Vec3, yaw: f32, crossing: Option<Crossing>) -> Pose {
     let back = crossing.map_or(Vec3::ZERO, |crossing| {
-        let side = -crossing.velocity.z.signum();
+        // Not by the velocity, which is zero for someone walking around their room in a headset.
+        let side = -crossing.offset.z.signum();
         let front = Quat::from_rotation_y(yaw - crossing.yaw) * Vec3::Z;
         front * (side * IN_FRONT - crossing.offset.z)
     });
@@ -280,6 +281,19 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_first_load_can_be_tried_again() {
+        let mut app = app();
+        let stopped = |app: &App| app.world().resource::<Status>().stopped.clone();
+        app.world_mut().write_message(Travel::to(example("")));
+        app.update();
+        app.world_mut().write_message(Stop);
+        app.update();
+        assert_eq!(stopped(&app), Some(example("")));
+        travel(&mut app, &example(""));
+        assert_eq!(stopped(&app), None);
+    }
+
+    #[test]
     fn recent_places_are_there_the_next_time_latest_first() {
         let folder =
             std::env::temp_dir().join(format!("placefinder-recent-{}", std::process::id()));
@@ -312,7 +326,6 @@ mod tests {
             half_size: Vec2::ONE,
             offset: Vec3::new(0.2, 0.0, -0.1),
             yaw: 0.0,
-            velocity: Vec3::NEG_Z,
             ..default()
         };
         let pose = left(Vec3::new(0.2, 0.0, -0.1), 0.0, Some(crossing));

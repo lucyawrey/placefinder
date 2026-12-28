@@ -142,6 +142,8 @@ pub struct Status {
     pub error: Option<String>,
     /// Where the last travel was to, if it failed.
     pub failed: Option<String>,
+    /// Where the last travel was to, if it was stopped with no Place to stay in.
+    pub stopped: Option<String>,
     /// Where the last Portal opened was to, if there was no room for it.
     pub no_room: Option<String>,
 }
@@ -149,6 +151,7 @@ pub struct Status {
 impl Status {
     pub fn clear_problems(&mut self) {
         (self.error, self.failed, self.no_room) = (None, None, None);
+        self.stopped = None;
     }
 
     /// Whether the current Place is explored with the mouse captured.
@@ -354,7 +357,10 @@ fn stop(
     if stops.read().count() == 0 {
         return;
     }
-    status.loading = None;
+    let stopped = status.loading.take();
+    if status.current.is_none() {
+        status.stopped = stopped;
+    }
     for (entity, fetch) in &fetching {
         if let Purpose::Travel { .. } = fetch.purpose {
             commands.entity(entity).despawn();

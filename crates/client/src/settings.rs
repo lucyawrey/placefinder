@@ -359,11 +359,11 @@ fn from_file(file: File, path: &Path) -> Settings {
 
 /// The defaults, with what the file sets in place of them.
 fn keybinds(set: [Option<String>; 5], path: &Path) -> Keybinds {
-    let mut binds = Keybinds::default();
+    let read = set.each_ref().map(|text| Keybind::read(text.as_ref()?));
+    let binds = Keybinds::with(read);
     for (action, text) in Action::ALL.into_iter().zip(set) {
         let Some(text) = text else { continue };
-        let taken = Keybind::read(&text).is_some_and(|bind| binds.set(action, bind));
-        if !taken {
+        if Keybind::read(&text) != Some(binds.get(action)) {
             error!(
                 "{} in {} can't be used, or another control has it: {text:?}",
                 action.field(),
@@ -430,6 +430,11 @@ mod tests {
             assert_eq!(keys(&text), ["F", "N"], "{bad}");
         }
         assert_eq!(keys("fly_key = \"V\""), ["F", "V"]);
+        // Each has the other's default, or one does.
+        for [fly, noclip] in [["V", "F"], ["V", "N"]] {
+            let text = format!("fly_key = {fly:?}\nnoclip_key = {noclip:?}");
+            assert_eq!(keys(&text), [fly, noclip]);
+        }
     }
 
     #[test]

@@ -37,7 +37,7 @@ pub enum AddressError {
     MissingHost,
     BadPort(String),
     AboveRoot,
-    BadSegment(String),
+    BadCharacter(char),
 }
 
 impl fmt::Display for AddressError {
@@ -47,7 +47,7 @@ impl fmt::Display for AddressError {
             AddressError::MissingHost => f.write_str(Text::address_without_host.get()),
             AddressError::BadPort(p) => f.write_str(&Text::bad_port.fill(&[("port", p)])),
             AddressError::AboveRoot => f.write_str(Text::above_root.get()),
-            AddressError::BadSegment(s) => f.write_str(&Text::bad_path_part.fill(&[("part", s)])),
+            AddressError::BadCharacter(c) => f.write_str(&Text::bad_path_part.fill(&[("part", c)])),
         }
     }
 }
@@ -243,7 +243,9 @@ pub(crate) fn normalize<'a>(
             ".." => {
                 out.pop().ok_or(AddressError::AboveRoot)?;
             }
-            s if s.contains(['\\', ':']) => return Err(AddressError::BadSegment(s.into())),
+            s if let Some(bad) = s.chars().find(|c| ['\\', ':'].contains(c)) => {
+                return Err(AddressError::BadCharacter(bad));
+            }
             s => out.push(s.into()),
         }
     }
@@ -335,6 +337,10 @@ mod tests {
         assert_eq!(
             Address::parse("place://a.com/../x"),
             Err(AddressError::AboveRoot)
+        );
+        assert_eq!(
+            Address::parse("place://a.com/foo:bar"),
+            Err(AddressError::BadCharacter(':'))
         );
     }
 

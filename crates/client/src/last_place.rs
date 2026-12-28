@@ -206,6 +206,18 @@ mod tests {
     }
 
     #[test]
+    fn a_last_place_with_only_a_ui_counts_as_started_at() {
+        let file = file("ui");
+        replace(&file, &format!("{}\t0 0 0 0\n", example("ui-test"))).unwrap();
+        let mut app = started(&file, true);
+        run_until_loaded(&mut app, "the last place");
+        assert_eq!(current(&app), example("ui-test"));
+        // A failure to load it again would otherwise go Home.
+        assert_eq!(app.world().resource::<LastPlace>().address(), None);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn a_last_place_that_cant_load_goes_home() {
         let file = file("gone");
         replace(&file, &format!("{}\t0 0 0 0\n", example("nowhere"))).unwrap();
