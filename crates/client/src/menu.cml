@@ -3,7 +3,7 @@
 {steps}    <Box width=Px(4.0)/>
 {address}  </Box>
   <Box id="menu_cards" direction=Horizontal gap=L/>
-  <Box direction=Horizontal gap=Xs padding=S background=Surface border=Px(1.0) border_color=Line radius=Px(28.0) shadow=true>
+  <Box id="menu_row" direction=Horizontal gap=Xs padding=S background=Surface border=Px(1.0) border_color=Line radius=Px(28.0) shadow=true>
     <Box id="back_to_place" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon id="back_to_place_icon" icon=X font_size=Px(20.0)/><Text id="back_to_place_text" font_size=S/></Box>
     <Box id="settings" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon id="settings_icon" icon=Settings2 font_size=Px(20.0)/><Text id="settings_text" font_size=S/></Box>
     <Box id="mode" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon id="mode_icon" icon=SquareChevronDown font_size=Px(20.0)/><Text id="mode_text" font_size=S/></Box>

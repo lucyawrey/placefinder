@@ -5,6 +5,7 @@ use bevy::window::PrimaryWindow;
 use place::Text;
 use ui::{Drawn, Element, IconName, Id, Kind, UiRoot};
 
+use crate::frame::edge;
 use crate::nav::{Nav, NavPlugin, change, find, read, set_tooltips};
 use crate::player::{Mode, Player};
 use crate::settings::EnterOpens;
@@ -200,6 +201,11 @@ pub struct Over<'w, 's> {
 }
 
 impl Over<'_, '_> {
+    /// Whether the point is on none of the pieces, nor where dragging moves or resizes the window.
+    pub fn scene(&self, window: &Window, point: Vec2) -> bool {
+        point.y >= BOTTOM && !self.piece(window, point) && edge(window, point).is_none()
+    }
+
     /// `point` is in the window's logical pixels.
     pub fn piece(&self, window: &Window, point: Vec2) -> bool {
         let point = point * window.scale_factor();

@@ -11,7 +11,7 @@ use crate::nav::{Nav, change, find, read};
 use crate::places::{Arrived, Status};
 use crate::settings_screen::{SettingsOpen, dim};
 use crate::theme::green_islands;
-use crate::top_bar::Pieces;
+use crate::top_bar::{Over, Pieces};
 use crate::window_mode::{self, IsImmersive, fullscreen_icon, fullscreen_text, is_fullscreen};
 
 /// The menu that Escape opens over the dimmed Place in immersive mode, drawn by the UI system
@@ -72,7 +72,16 @@ fn spawn(mut commands: Commands) {
     });
     let fullscreen = find(&tree, "fullscreen");
     tree.update(fullscreen, |e| e.hidden = cfg!(target_os = "macos"));
-    let all = tree.root();
+    let pieces = [
+        "nav",
+        "suggestions",
+        "recents",
+        "failed",
+        "choices",
+        "menu_cards",
+        "menu_row",
+    ];
+    let pieces = Pieces(pieces.map(|id| find(&tree, id)).into());
     commands.spawn((
         Name::new("Menu"),
         Node {
@@ -93,18 +102,21 @@ fn spawn(mut commands: Commands) {
         },
         Menu,
         nav,
-        Pieces(vec![all]),
+        pieces,
     ));
 }
 
-/// Opens the menu with Escape, and closes it with Escape or once the player got where they asked
-/// to go. In a Place that captures the mouse, it's open whenever the mouse is free.
+/// Opens the menu with Escape, and closes it with Escape, a click beside its pieces, or once the
+/// player got where they asked to go. In a Place that captures the mouse, it's open whenever the mouse is free.
 fn keep(
     immersive: IsImmersive,
     settings: Res<SettingsOpen>,
     status: Res<Status>,
     loading: Res<Loading>,
     keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    over: Over,
+    nav: Single<&Nav, With<Menu>>,
     opened: Query<(), Added<Opened>>,
     mut asked: MessageReader<CloseMenu>,
     mut arrived: MessageReader<Arrived>,
@@ -126,8 +138,13 @@ fn keep(
         }
         return;
     }
+    let (window, cursor) = *window;
+    let clicked = mouse.just_pressed(MouseButton::Left)
+        && !settings.0
+        && !nav.was_open
+        && (window.cursor_position()).is_some_and(|at| over.scene(window, at));
     let escaped = keys.just_pressed(KeyCode::Escape) && !settings.0;
-    if menu.0 && (close || escaped) {
+    if menu.0 && (close || escaped || clicked) {
         menu.0 = false;
         focus.clear();
     } else if escaped || (status.is_changed() && status.error.is_some() && status.current.is_none())
@@ -135,7 +152,6 @@ fn keep(
         menu.0 = true;
         focus.clear();
     }
-    let (window, cursor) = *window;
     let free = cursor.grab_mode == CursorGrabMode::None;
     if status.captures_mouse() && free && !menu.0 && !settings.0 {
         match window.focused {
@@ -303,6 +319,45 @@ pub(crate) mod tests {
         escape(&mut app);
         assert_eq!(app.world().resource::<InputFocus>().get(), None);
         assert_eq!(state(&mut app), (false, true, false));
+    }
+
+    #[test]
+    fn a_click_beside_the_menu_closes_it_but_first_ends_typing() {
+        let mut app = exploring(true);
+        escape(&mut app);
+        let click = |app: &mut App, at: Vec2| {
+            let mut windows = app.world_mut().query::<&mut Window>();
+            let mut window = windows.single_mut(app.world_mut()).unwrap();
+            window.set_cursor_position(Some(at));
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.press(MouseButton::Left);
+            app.update();
+            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
+            mouse.release(MouseButton::Left);
+            app.update();
+        };
+        let mut menus = (app.world_mut()).query_filtered::<(&UiRoot, &Drawn), With<Menu>>();
+        let (ui, drawn) = menus.single(app.world()).unwrap();
+        let [address, row] =
+            ["address", "menu_row"].map(|id| drawn.entity(find(&ui.tree, id)).unwrap());
+        let (node, transform) = (
+            app.world().get::<ComputedNode>(row).unwrap(),
+            app.world().get::<UiGlobalTransform>(row).unwrap(),
+        );
+        let on_row = transform.translation * node.inverse_scale_factor();
+        click(&mut app, on_row);
+        assert!(state(&mut app).1, "on its row");
+
+        let beside = Vec2::new(20.0, 300.0);
+        let mut focus = app.world_mut().resource_mut::<InputFocus>();
+        focus.set(address, FocusCause::Navigated);
+        app.update();
+        click(&mut app, beside);
+        assert!(state(&mut app).1, "while typing");
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        app.update();
+        click(&mut app, beside);
+        assert_eq!(state(&mut app), (true, false, false));
     }
 
     #[test]

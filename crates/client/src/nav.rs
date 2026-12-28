@@ -27,18 +27,24 @@ impl Plugin for NavPlugin {
             .add_plugins(recents::RecentsPlugin)
             .init_resource::<WasFocused>()
             .add_systems(Update, (leave_input, pick, act, show, move_line).chain())
-            .add_systems(
-                Last,
-                |focus: Res<InputFocus>, mut was: ResMut<WasFocused>| {
-                    was.0 = focus.get();
-                },
-            );
+            .add_systems(Last, note_focus);
     }
 }
 
 /// What had focus at the end of the last frame.
 #[derive(Resource, Default)]
 struct WasFocused(Option<Entity>);
+
+fn note_focus(
+    focus: Res<InputFocus>,
+    mut was: ResMut<WasFocused>,
+    mut navs: Query<(&Drawn, &mut Nav, &Suggestions, &Recents)>,
+) {
+    was.0 = focus.get();
+    for (drawn, mut nav, list, recents) in &mut navs {
+        nav.was_open = nav.choosing.is_some() || nav.focused(list, recents, drawn, &focus);
+    }
+}
 
 /// Escape in a text input only ends typing, and an address's error with it. Bevy takes the input's
 /// focus before any system sees the key.
@@ -75,6 +81,8 @@ pub struct Nav {
     /// How many of the address's characters fit in a suggestion without a name.
     longest_address: usize,
     choosing: Option<Choosing>,
+    /// Whether the address or a right-clicked Place's menu was in use at the end of the last frame.
+    pub was_open: bool,
 }
 
 /// A right-clicked Place, with a menu of what to do with it, open while that has focus.
@@ -162,6 +170,7 @@ impl Nav {
             drops_recents,
             longest_address,
             choosing: None,
+            was_open: false,
         };
         (nav, list, recents)
     }
