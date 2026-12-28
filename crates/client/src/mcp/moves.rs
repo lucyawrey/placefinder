@@ -381,7 +381,7 @@ mod tests {
     fn walks_to_a_point() {
         let (mut app, port) = mcp_app();
         load(&mut app, port, "meadow");
-        let goal = player(&mut app) + Vec3::new(1.0, 0.0, -2.0);
+        let goal = player(&mut app) + Vec3::new(1.0, 0.0, 2.0);
         let walked = walk(
             &mut app,
             port,
