@@ -100,7 +100,6 @@ enum IconName {
   Minus
   Navigation
   Portal
-  PortalOpen
   Power
   RectangleGoggles
   RotateCw

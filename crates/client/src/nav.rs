@@ -376,7 +376,7 @@ fn suggest(
             };
             let known = names.get(&address.without_fragment());
             let name = portal.label.as_deref().or(known);
-            add(name.unwrap_or(&portal.target), &address, IconName::Portal);
+            add(name.unwrap_or(&portal.target), &address, IconName::Locate);
         }
     }
     for entry in history.recent() {
@@ -522,7 +522,7 @@ fn show(
         for (id, ask) in ["enter", "shift_enter"].into_iter().zip(asks) {
             let (icon, text) = match ask {
                 Ask::Go => (IconName::ArrowRight, Text::go_there),
-                Ask::Open => (IconName::PortalOpen, Text::open_portal),
+                Ask::Open => (IconName::Portal, Text::open_portal),
             };
             set(&format!("{id}_icon"), &|e| e.icon = Some(icon));
             set(&format!("{id}_does"), &|e| e.text = text.get().into());

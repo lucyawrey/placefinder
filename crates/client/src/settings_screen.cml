@@ -87,7 +87,7 @@
                 <Text id="enter_name"/>
                 <Select id="enter" row=true width=Px(380.0)>
                   <Item id="enter_goes" value="go" text="" icon=ArrowRight/>
-                  <Item id="enter_opens" value="open" text="" icon=PortalOpen/>
+                  <Item id="enter_opens" value="open" text="" icon=Portal/>
                 </Select>
               </Box>
               </Box><Box width=Px(16.0)/></Box>

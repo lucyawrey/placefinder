@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use serde::Deserialize;
 
-/// The icons in `fonts/Icons.ttf`: Lucide's, by Lucide's names, and the browser's own Portal ones.
+/// The icons in `fonts/Icons.ttf`: Lucide's, by Lucide's names, and the browser's own Portal one.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum IconName {
     ArrowRight,
@@ -19,7 +19,6 @@ pub enum IconName {
     Minus,
     Navigation,
     Portal,
-    PortalOpen,
     Power,
     RectangleGoggles,
     RotateCw,
@@ -49,7 +48,6 @@ impl IconName {
             IconName::Minus => '\u{e11c}',
             IconName::Navigation => '\u{e123}',
             IconName::Portal => '\u{f0001}',
-            IconName::PortalOpen => '\u{f0002}',
             IconName::Power => '\u{e140}',
             IconName::RectangleGoggles => '\u{e656}',
             IconName::RotateCw => '\u{e149}',
