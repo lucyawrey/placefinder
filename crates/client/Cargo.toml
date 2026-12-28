@@ -19,8 +19,8 @@ bevy = { version = "0.20.1", features = [
     "pbr_transmission_textures",
     "system_clipboard",
 ] }
-bevy_mod_openxr = { git = "https://github.com/lucyawrey/bevy_oxr", rev = "f6b4f26" }
-bevy_mod_xr = { git = "https://github.com/lucyawrey/bevy_oxr", rev = "f6b4f26" }
+bevy_mod_openxr = { git = "https://github.com/lucyawrey/bevy_oxr", branch = "main" }
+bevy_mod_xr = { git = "https://github.com/lucyawrey/bevy_oxr", branch = "main" }
 check-core = { git = "https://github.com/lucyawrey/check", rev = "6894432" }
 check-serde = { git = "https://github.com/lucyawrey/check", rev = "6894432" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }

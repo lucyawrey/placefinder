@@ -1389,7 +1389,7 @@ checksum = "bff34eb29ff4b8a8688bc7299f14fb6b597461ca80fec03ed7d22939ab33e48f"
 [[package]]
 name = "bevy_mod_openxr"
 version = "0.6.0"
-source = "git+https://github.com/lucyawrey/bevy_oxr?rev=f6b4f26#f6b4f26f284befe20da886d8085f2dd9a5226851"
+source = "git+https://github.com/lucyawrey/bevy_oxr?branch=main#f6b4f26f284befe20da886d8085f2dd9a5226851"
 dependencies = [
  "android_system_properties",
  "ash",
@@ -1415,7 +1415,7 @@ dependencies = [
 [[package]]
 name = "bevy_mod_xr"
 version = "0.6.0"
-source = "git+https://github.com/lucyawrey/bevy_oxr?rev=f6b4f26#f6b4f26f284befe20da886d8085f2dd9a5226851"
+source = "git+https://github.com/lucyawrey/bevy_oxr?branch=main#f6b4f26f284befe20da886d8085f2dd9a5226851"
 dependencies = [
  "bevy_app",
  "bevy_camera",
