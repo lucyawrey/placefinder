@@ -219,7 +219,9 @@ fn lift(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use bevy::input::ButtonState;
     use bevy::input::keyboard::Key;
+    use bevy::input::mouse::MouseButtonInput;
     use bevy::input_focus::FocusCause;
 
     use super::*;
@@ -328,12 +330,14 @@ pub(crate) mod tests {
             let mut windows = app.world_mut().query::<&mut Window>();
             let mut window = windows.single_mut(app.world_mut()).unwrap();
             window.set_cursor_position(Some(at));
-            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
-            mouse.press(MouseButton::Left);
-            app.update();
-            let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
-            mouse.release(MouseButton::Left);
-            app.update();
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                app.world_mut().write_message(MouseButtonInput {
+                    button: MouseButton::Left,
+                    state,
+                    window: Entity::PLACEHOLDER,
+                });
+                app.update();
+            }
         };
         let mut menus = (app.world_mut()).query_filtered::<(&UiRoot, &Drawn), With<Menu>>();
         let (ui, drawn) = menus.single(app.world()).unwrap();

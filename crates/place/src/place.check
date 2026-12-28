@@ -34,7 +34,7 @@ class Portal(
   seamless: Bool = true
   cross_early: Bool? = None
   back: Back = Back.Portal
-  load_distance: LoadDistance = LoadDistance.Within(20.0)
+  load_distance: LoadDistance? = None
 )
 
 class Spawn(center: (Float, Float, Float)? = None, yaw: Float = 0.0, portal: String? = None)

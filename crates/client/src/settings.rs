@@ -20,6 +20,8 @@ struct File {
     start_at_last_place: bool,
     enter_opens_portals: bool,
     immersive: bool,
+    portal_load_distance: Option<f32>,
+    opened_portal_distance: Option<f32>,
     menu_panel_width: Option<f32>,
     menu_panel_distance: Option<f32>,
     ui_place_panel_width: Option<f32>,
@@ -63,11 +65,31 @@ impl Immersive {
     }
 }
 
+/// In metres.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct PortalDistances {
+    /// How near the player comes to a Portal that sets no `load_distance` before its destination
+    /// loads.
+    pub load: f32,
+    /// How far from the player a Portal they open stands.
+    pub opened: f32,
+}
+
+impl Default for PortalDistances {
+    fn default() -> Self {
+        PortalDistances {
+            load: 20.0,
+            opened: 2.5,
+        }
+    }
+}
+
 pub struct Settings {
     pub home: String,
     pub start_at_last_place: bool,
     pub enter: EnterOpens,
     pub immersive: Immersive,
+    pub portals: PortalDistances,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
     pub saving: Saving,
@@ -259,6 +281,7 @@ fn from_file(file: File, path: &Path) -> Settings {
         }
         None => default,
     };
+    let portals = PortalDistances::default();
     let size = |name: &str, width, distance, default: PanelSize| PanelSize {
         width: length(&format!("{name}_width"), width, default.width),
         distance: length(&format!("{name}_distance"), distance, default.distance),
@@ -279,6 +302,18 @@ fn from_file(file: File, path: &Path) -> Settings {
             ],
             path,
         ),
+        portals: PortalDistances {
+            load: length(
+                "portal_load_distance",
+                file.portal_load_distance,
+                portals.load,
+            ),
+            opened: length(
+                "opened_portal_distance",
+                file.opened_portal_distance,
+                portals.opened,
+            ),
+        },
         panels: PanelSizes {
             menu: size(
                 "menu_panel",
@@ -382,6 +417,14 @@ mod tests {
         assert_eq!(panels.menu.width, 2.0);
         assert_eq!(panels.menu.distance, default.menu.distance);
         assert_eq!(panels.ui_place, default.ui_place);
+    }
+
+    #[test]
+    fn portal_distances_default_unless_set_above_zero() {
+        let text = "portal_load_distance = 35.0\nopened_portal_distance = -1.0\n";
+        let portals = settings_from("portal-distances", Some(text)).portals;
+        let default = PortalDistances::default();
+        assert_eq!((portals.load, portals.opened), (35.0, default.opened));
     }
 
     #[test]

@@ -196,7 +196,9 @@ fn answer(
                     Back::Portal if behind => at.forward(),
                     _ => at.back(),
                 };
-                let clear = CLEAR_OF_PORTAL.min(portal.load_distance / 2.0);
+                let clear = (portal.load_distance).map_or(CLEAR_OF_PORTAL, |distance| {
+                    CLEAR_OF_PORTAL.min(distance / 2.0)
+                });
                 (at.translation + toward_us * clear, Some(entity))
             }
         };
@@ -381,7 +383,7 @@ mod tests {
     fn walks_to_a_point() {
         let (mut app, port) = mcp_app();
         load(&mut app, port, "meadow");
-        let goal = player(&mut app) + Vec3::new(1.0, 0.0, 2.0);
+        let goal = player(&mut app) + Vec3::new(-1.0, 0.0, 2.0);
         let walked = walk(
             &mut app,
             port,
@@ -456,7 +458,7 @@ mod tests {
         load(&mut app, port, "");
         let mut portals = app.world_mut().query::<&mut Portal>();
         for mut portal in portals.iter_mut(app.world_mut()) {
-            portal.load_distance = 0.5;
+            portal.load_distance = Some(0.5);
         }
         let walked = walk(&mut app, port, json!({ "portal": "meadow" }), |_, _| {});
         assert_eq!(walked["stopped"], "went_through_portal", "{walked}");

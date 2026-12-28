@@ -5,6 +5,7 @@ use place::{Address, Back, LoadDistance, Sides, manifest};
 use crate::places::{Arrived, Failed, Place, Prefetching, Status, Traveling};
 use crate::player::{Collision, Eye, Mode, Movement, Player, Showing};
 use crate::portals::{Builder, Portal, at_spawn, turned};
+use crate::settings::PortalDistances;
 
 /// Portals that no manifest has: the one the player opens in front of them, and the way back that
 /// stands for a moment at the spawn of a Place they walked into.
@@ -39,8 +40,10 @@ struct WayBack(Entity);
 const BEHIND: f32 = 3.0;
 /// The width and height of an opened Portal, in metres.
 const SIZE: Vec2 = Vec2::new(1.5, 2.0);
-/// How far from the player it opens, in metres. Nearer ones are for when there's no room.
-const AHEAD: [f32; 3] = [2.5, 2.0, 1.5];
+/// The parts of the player's distance for an opened Portal to try, for when there's no room.
+const NEARER: [f32; 3] = [1.0, 0.8, 0.6];
+/// The nearest one opens to the player, in metres.
+const NEAREST: f32 = 1.5;
 /// How far it turns away from the front each time there's no room, in degrees.
 const TURN: f32 = 30.0;
 
@@ -120,6 +123,7 @@ fn open(
     collision: Res<Collision>,
     movement: Res<Movement>,
     portals: Query<(Entity, &Portal, &Transform, &ChildOf, Has<Opened>)>,
+    distances: Res<PortalDistances>,
     mut builder: Builder,
 ) {
     if arrived.read().count() > 0 {
@@ -157,6 +161,7 @@ fn open(
         transform.translation,
         yaw,
         flying,
+        distances.opened,
         &others,
     ) else {
         status.clear_problems();
@@ -190,7 +195,7 @@ fn to(address: &Address, size: Vec2, at: &Transform) -> manifest::Portal {
         seamless: true,
         cross_early: None,
         back: Back::Portal,
-        load_distance: LoadDistance::Unlimited,
+        load_distance: Some(LoadDistance::Unlimited),
     }
 }
 
@@ -203,11 +208,12 @@ fn spot(
     feet: Vec3,
     yaw: f32,
     flying: bool,
+    distance: f32,
     others: &[(&Portal, &Transform)],
 ) -> Option<Transform> {
     let turns = (0..=6).flat_map(|n| [n as f32 * TURN, n as f32 * -TURN]);
     turns
-        .flat_map(|turn| AHEAD.map(|ahead| (turn, ahead)))
+        .flat_map(|turn| NEARER.map(|part| (turn, (distance * part).max(NEAREST))))
         .find_map(|(turn, ahead)| {
             let facing = Quat::from_rotation_y(yaw + turn.to_radians());
             let across = facing * Vec3::NEG_Z * ahead;
@@ -304,13 +310,26 @@ mod tests {
                 panic!("one Portal is open");
             };
             assert_eq!((*place, target), (home, &example(name)));
-            let ahead = Vec3::new(0.0, SIZE.y / 2.0, -AHEAD[0]);
+            let ahead = Vec3::new(0.0, SIZE.y / 2.0, -PortalDistances::default().opened);
             assert!(at.translation.distance(spot + ahead) < 0.05, "{at:?}");
             assert!((at.rotation * Vec3::Z).distance(Vec3::Z) < 1e-3);
         }
         travel(&mut app, &example("meadow"));
         app.update();
         assert!(added::<Opened>(&mut app).is_empty());
+    }
+
+    #[test]
+    fn an_opened_portal_stands_as_far_away_as_the_player_set() {
+        let mut app = app();
+        app.world_mut().resource_mut::<PortalDistances>().opened = 4.0;
+        travel(&mut app, &example(""));
+        open(&mut app, &example("meadow"));
+        wait(&mut app, Vec3::new(0.0, 0.0, 3.0));
+        let [(.., at)] = &added::<Opened>(&mut app)[..] else {
+            panic!("one Portal is open");
+        };
+        assert!((at.translation.z + 1.0).abs() < 0.05, "{at:?}");
     }
 
     #[test]
@@ -332,7 +351,7 @@ mod tests {
             }
         };
         let step = Vec3::Z * -0.1;
-        let entrance = spot + Vec3::Z * -AHEAD[0];
+        let entrance = spot + Vec3::Z * -PortalDistances::default().opened;
         through(&mut app, entrance, step);
         assert_eq!(current(&app), there);
         let [(_, target, _)] = &added::<WayBack>(&mut app)[..] else {
@@ -424,7 +443,15 @@ mod tests {
     #[test]
     fn a_portal_by_a_wall_comes_nearer_or_turns_and_none_fits_in_a_closet() {
         let spot = |world: &World, others: &[(&Portal, &Transform)]| {
-            super::spot(world, &Settings::default(), Vec3::ZERO, 0.0, false, others)
+            super::spot(
+                world,
+                &Settings::default(),
+                Vec3::ZERO,
+                0.0,
+                false,
+                2.5,
+                others,
+            )
         };
         let wall = |z| walled(&[[Vec2::new(-10.0, z), Vec2::new(10.0, z)]]);
         let nearer = spot(&wall(-2.5), &[]).unwrap();

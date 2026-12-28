@@ -513,7 +513,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
-    use crate::places::tests::{NoneReady, add_walking, app_with, current, example};
+    use crate::places::tests::{NoneReady, add_walking, app_with, current, example, load_within};
     use crate::top_bar::TopBarPlugin;
 
     /// The test app with the MCP on a free port, keeping logs in the one global subscriber a
@@ -672,6 +672,7 @@ pub(crate) mod tests {
     #[test]
     fn inspect_scene_lists_the_manifest_and_named_nodes() {
         let (mut app, port) = mcp_app();
+        load_within(&mut app, 5.0);
         let empty = call(&mut app, port, "inspect_scene", json!({}));
         assert_eq!(empty["structuredContent"]["manifest"], Value::Null);
 

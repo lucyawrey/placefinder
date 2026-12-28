@@ -16,6 +16,7 @@ use crate::places::{Place, Status};
 use crate::player::{Player, Showing};
 use crate::portals::{self, Portal, PortalPanel};
 use crate::ready::Ready;
+use crate::settings::PortalDistances;
 use crate::sky::{self, Gradient};
 
 /// Shows, through each open Portal near the player, its destination as seen from where the player
@@ -191,6 +192,7 @@ fn update_views(
         )>,
     )>,
     gradient: Res<Gradient>,
+    distances: Res<PortalDistances>,
     mut commands: Commands,
 ) {
     let mut open = Vec::new();
@@ -199,7 +201,7 @@ fn update_views(
             .current
             .as_ref()
             .filter(|c| c.root == parent.parent() && portal.seamless && !loading.0)
-            .filter(|_| portal.near(entrance, player.translation))
+            .filter(|_| portal.near(entrance, player.translation, &distances))
             .and_then(|c| Some((c.root, c.address.resolve(&portal.target).ok()?)))
             .and_then(|(current, address)| {
                 let key = address.without_fragment();

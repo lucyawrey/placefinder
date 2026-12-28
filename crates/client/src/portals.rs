@@ -5,7 +5,7 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use motor::Settings;
-use place::{Address, Back, Manifest, Sides, manifest};
+use place::{Address, Back, LoadDistance, Manifest, Sides, manifest};
 
 use crate::labels::{WorldText, sign_height};
 use crate::loading::Loading;
@@ -14,6 +14,7 @@ use crate::places::{
 };
 use crate::player::{Collision, Eye, Movement, Placing, Player, Walking};
 use crate::ready::Ready;
+use crate::settings::PortalDistances;
 
 /// Shows each Portal in the manifest as a glowing panel and travels when the player walks through.
 pub struct PortalsPlugin;
@@ -50,8 +51,8 @@ pub struct Portal {
     pub seamless: bool,
     cross_early: bool,
     pub back: Back,
-    /// In metres, infinite for no limit.
-    pub load_distance: f32,
+    /// In metres, infinite for no limit, and `None` for the player's setting.
+    pub load_distance: Option<f32>,
     /// Where it leads out of, in place of what `exit` gives.
     pub out: Option<Transform>,
 }
@@ -65,8 +66,8 @@ impl Portal {
     }
 
     /// Whether `point` is within its load distance.
-    pub fn near(&self, at: &Transform, point: Vec3) -> bool {
-        self.distance(at, point) <= self.load_distance
+    pub fn near(&self, at: &Transform, point: Vec3, distances: &PortalDistances) -> bool {
+        self.distance(at, point) <= self.load_distance.unwrap_or(distances.load)
     }
 
     /// Whether the straight line between two points passes through its opening.
@@ -502,7 +503,7 @@ impl Builder<'_, '_> {
                     seamless: portal.seamless,
                     cross_early: portal.cross_early.unwrap_or(cross_early),
                     back: portal.back,
-                    load_distance: portal.load_distance.metres(),
+                    load_distance: portal.load_distance.map(LoadDistance::metres),
                     out,
                 },
                 frame(portal),
@@ -651,6 +652,7 @@ pub struct Gates<'w, 's> {
     ready: Query<'w, 's, &'static Place, With<Ready>>,
     failed: Res<'w, Failed>,
     unseen: Res<'w, Unseen>,
+    distances: Res<'w, PortalDistances>,
 }
 
 impl Gates<'_, '_> {
@@ -687,7 +689,7 @@ impl Gates<'_, '_> {
             return Gate::BadTarget;
         };
         let address = address.without_fragment();
-        let near = portal.near(at, player);
+        let near = portal.near(at, player, &self.distances);
         if self.refuses(&address, current) {
             Gate::NeverOpens
         } else if near && self.is_ready(&address) {
@@ -799,7 +801,7 @@ mod tests {
             seamless: true,
             cross_early: None,
             back: Back::Portal,
-            load_distance: place::LoadDistance::Unlimited,
+            load_distance: Some(LoadDistance::Unlimited),
         }
     }
 

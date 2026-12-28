@@ -14,7 +14,7 @@ use crate::nav::{self, change, find};
 use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
-use crate::settings::{EnterOpens, Home, Immersive, PanelSizes, Saving};
+use crate::settings::{EnterOpens, Home, Immersive, PanelSizes, PortalDistances, Saving};
 use crate::suggestions::{Suggestion, Suggestions, pick};
 use crate::theme::green_islands;
 use crate::top_bar::{HEIGHT, Pieces};
@@ -30,6 +30,7 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<Saving>()
             .init_resource::<Immersive>()
             .init_resource::<PanelSizes>()
+            .init_resource::<PortalDistances>()
             .init_resource::<Keybinds>()
             .init_resource::<MenuOpen>()
             .add_systems(Startup, spawn)
@@ -199,6 +200,7 @@ fn act(
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
     mut immersive: ResMut<Immersive>,
+    mut distances: ResMut<PortalDistances>,
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
 ) {
@@ -227,6 +229,14 @@ fn act(
                     focus.clear();
                 }
                 new_home = Some(list.picked().unwrap_or(text));
+            }
+            EventKind::Settle(value) if id == "portal_load_distance" => {
+                distances.load = *value;
+                saving.number(id, *value);
+            }
+            EventKind::Settle(value) if id == "opened_portal_distance" => {
+                distances.opened = *value;
+                saving.number(id, *value);
             }
             EventKind::Settle(value) if id == "width" => {
                 panels.menu.width = *value;
@@ -304,6 +314,7 @@ fn show(
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
+    distances: Res<PortalDistances>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
     headset: Option<Res<XrState>>,
@@ -322,6 +333,12 @@ fn show(
         };
         dim.0 = self::dim();
         // Dragging changes them on the sheet before they apply.
+        set("portal_load_distance", &|e| {
+            e.value = Value::Number(distances.load)
+        });
+        set("opened_portal_distance", &|e| {
+            e.value = Value::Number(distances.opened)
+        });
         set("width", &|e| e.value = Value::Number(panels.menu.width));
         set("distance", &|e| {
             e.value = Value::Number(panels.menu.distance)
@@ -429,9 +446,14 @@ fn show(
         e.text = note.into();
         e.color = Some(color);
     });
-    for (slider, shown) in [("width", "width_shown"), ("distance", "distance_shown")] {
+    for slider in [
+        "portal_load_distance",
+        "opened_portal_distance",
+        "width",
+        "distance",
+    ] {
         let value = tree.element(find(tree, slider)).value.number();
-        let id = find(tree, shown);
+        let id = find(tree, &format!("{slider}_shown"));
         change(tree, id, |e| e.text = format!("{value:.1} m"));
     }
     let id = find(tree, "problem");

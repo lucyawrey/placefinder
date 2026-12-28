@@ -7,12 +7,12 @@ use bevy::gltf::{Gltf, GltfLoaderSettings};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::world_serialization::WorldAssetRoot;
-use place::manifest::DEFAULT_LOAD_DISTANCE;
 use place::{Address, Base, Manifest};
 use ui::{FollowLink, Tree, UiRoot};
 
 use crate::player::{Player, Showing};
 use crate::portals::{Crossing, Portal};
+use crate::settings::PortalDistances;
 use crate::source::{Bases, SOURCE};
 
 /// Loads Places and moves between them. Travel only swaps Places once the new one has fully
@@ -27,6 +27,7 @@ impl Plugin for PlacesPlugin {
             .add_message::<Arrived>()
             .add_message::<Spawned>()
             .init_resource::<Status>()
+            .init_resource::<PortalDistances>()
             .init_resource::<Failed>()
             .init_resource::<Unseen>()
             .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
@@ -572,6 +573,7 @@ pub fn ways(
     current: &Current,
     player: Option<&Transform>,
     portals: &Query<(&Portal, &Transform, &ChildOf)>,
+    distances: &PortalDistances,
 ) -> Vec<Way> {
     let Some(player) = player else {
         return Vec::new();
@@ -588,7 +590,7 @@ pub fn ways(
                     .ok()?
                     .without_fragment(),
                 distance: portal.distance(transform, player.translation),
-                load_distance: portal.load_distance,
+                load_distance: portal.load_distance.unwrap_or(distances.load),
                 seamless: portal.seamless,
             })
         })
@@ -611,12 +613,13 @@ fn prefetch(
     fetching: Query<(Entity, &Fetching)>,
     pending: Query<(Entity, &Pending)>,
     bases: Res<Bases>,
+    distances: Res<PortalDistances>,
     time: Res<Time>,
 ) {
     let Some(current) = &status.current else {
         return;
     };
-    let ways = ways(current, player.as_deref().copied(), &portals);
+    let ways = ways(current, player.as_deref().copied(), &portals, &distances);
     let within = |address: &Address, times: f32| {
         ways.iter()
             .any(|w| w.address == *address && w.distance <= w.load_distance * times)
@@ -650,8 +653,8 @@ fn prefetch(
     failed
         .0
         .retain_mut(|(a, wait)| !wait.tick(time.delta()).is_finished() && within(a, 1.0));
-    // A Portal within the default distance doesn't wait for the load of one beyond it.
-    let near = DEFAULT_LOAD_DISTANCE.metres();
+    // A Portal within the player's own load distance doesn't wait for the load of one beyond it.
+    let near = distances.load;
     let far_only = !ways
         .iter()
         .any(|w| w.distance <= near && underway.contains(&w.address));
@@ -1004,6 +1007,11 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(5));
             app.update();
         }
+    }
+
+    /// Sets how near a Portal without its own distance loads.
+    pub(crate) fn load_within(app: &mut App, metres: f32) {
+        app.world_mut().resource_mut::<PortalDistances>().load = metres;
     }
 
     // Home's Portal to the Meadow is at (0, 1, -6), and its spawn 10 m from it.
@@ -1618,7 +1626,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_portal_loads_ahead_within_its_own_distance() {
-        let edge = DEFAULT_LOAD_DISTANCE.metres() - 3.0;
+        let edge = PortalDistances::default().load - 3.0;
         assert!(loads_ahead("distance-default", "", edge - 0.5));
         assert!(!loads_ahead("distance-default", "", edge + 0.5));
         let two = ", load_distance = Within(2.0)";
@@ -1713,6 +1721,7 @@ pub(crate) mod tests {
     #[test]
     fn a_near_portal_doesnt_wait_for_a_far_one_to_load() {
         let mut app = walking_app();
+        load_within(&mut app, 10.0);
         travel(&mut app, &example(""));
         run_until(&mut app, FAR_AWAY, |app| loaded(app, "meadow").is_none());
         let root = app
@@ -1725,7 +1734,7 @@ pub(crate) mod tests {
         let mut portals = app.world_mut().query::<(&mut Portal, &ChildOf)>();
         for (mut portal, parent) in portals.iter_mut(app.world_mut()) {
             if parent.parent() == root && portal.target.contains("volume") {
-                portal.load_distance = f32::INFINITY;
+                portal.load_distance = Some(f32::INFINITY);
             }
         }
         let loading = |app: &mut App| {

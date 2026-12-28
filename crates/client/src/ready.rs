@@ -9,11 +9,11 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{PipelineCache, TextureFormat};
 use bevy::render::{Render, RenderApp, RenderSystems};
 use place::Sky;
-use place::manifest::DEFAULT_LOAD_DISTANCE;
 
 use crate::places::{Place, Prefetching, Status, Traveling, ways};
 use crate::player::Player;
 use crate::portals::Portal;
+use crate::settings::PortalDistances;
 use crate::sky::{self, Gradient};
 use crate::views::Viewer;
 
@@ -77,13 +77,14 @@ fn rehearse(
     portals: Query<(&Portal, &Transform, &ChildOf)>,
     viewers: Query<&Msaa, With<Viewer>>,
     gradient: Res<Gradient>,
+    distances: Res<PortalDistances>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
 ) {
     let Some(current) = &status.current else {
         return;
     };
-    let ways = ways(current, player.as_deref().copied(), &portals);
+    let ways = ways(current, player.as_deref().copied(), &portals, &distances);
     let distance = |root, place: &Place| {
         if root == current.root {
             return -1.0;
@@ -102,7 +103,7 @@ fn rehearse(
         let busy_at = places
             .get(busy)
             .map_or(f32::INFINITY, |(root, place)| distance(root, place));
-        let near = DEFAULT_LOAD_DISTANCE.metres();
+        let near = distances.load;
         let takes_over = root == current.root || (nearest <= near && busy_at > near);
         if busy == root || !takes_over {
             return;
@@ -157,7 +158,7 @@ fn finish(
 mod tests {
     use super::*;
     use crate::places::tests::{
-        FAR_AWAY, NEAR_THE_MEADOW, app_with, example, loaded, run_until, travel,
+        FAR_AWAY, NEAR_THE_MEADOW, app_with, example, load_within, loaded, run_until, travel,
     };
     use crate::player::PlayerPlugin;
     use crate::portals::PortalsPlugin;
@@ -167,6 +168,7 @@ mod tests {
         let mut app = app_with(|app| {
             app.add_plugins((PlayerPlugin, PortalsPlugin, ReadyPlugin));
         });
+        load_within(&mut app, 10.0);
         app.world_mut().spawn((Viewer, Msaa::Off));
         travel(&mut app, &example(""));
         let home = loaded(&mut app, "").unwrap();
@@ -177,7 +179,7 @@ mod tests {
         let mut portals = app.world_mut().query::<(&mut Portal, &ChildOf)>();
         for (mut portal, parent) in portals.iter_mut(app.world_mut()) {
             if parent.parent() == home && portal.target.contains("volume") {
-                portal.load_distance = f32::INFINITY;
+                portal.load_distance = Some(f32::INFINITY);
             }
         }
         // Without a renderer the sky's light never comes, so a rehearsal lasts.

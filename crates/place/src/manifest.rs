@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::RangeInclusive;
-use std::sync::LazyLock;
 
 use check_core::modules::MemFiles;
 use serde::ser::SerializeStruct;
@@ -13,21 +12,6 @@ use crate::Text;
 pub const VERSION: &str = "0.4.0";
 
 const CLASS: &str = include_str!("place.check");
-
-/// What `place.check` gives a Portal that sets no `load_distance`.
-pub static DEFAULT_LOAD_DISTANCE: LazyLock<LoadDistance> = LazyLock::new(|| {
-    let bare = "target = \"\"\ncenter = (0.0, 0.0, 0.0)\nsize = (1.0, 1.0)";
-    let (portal, _): (Portal, _) = check_serde::from_str_with_class(
-        &class_files(),
-        "place/",
-        "place",
-        "portal.con",
-        bare,
-        "place.Portal",
-    )
-    .expect("place.check reads a bare Portal");
-    portal.load_distance
-});
 
 fn class_files() -> MemFiles {
     MemFiles(HashMap::from([("place/place.check".into(), CLASS.into())]))
@@ -166,7 +150,8 @@ pub struct Portal {
     /// Replaces the Place's own `cross_early`.
     pub cross_early: Option<bool>,
     pub back: Back,
-    pub load_distance: LoadDistance,
+    /// `None` leaves it to the player's setting.
+    pub load_distance: Option<LoadDistance>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -300,7 +285,7 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
         return Err(ManifestError::PortalSize(bad));
     }
     for portal in &manifest.portals {
-        if let LoadDistance::Within { metres } = portal.load_distance
+        if let Some(LoadDistance::Within { metres }) = portal.load_distance
             && metres <= 0.0
         {
             return Err(ManifestError::LoadDistance(metres));

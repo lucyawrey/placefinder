@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use place::fetch::FetchError;
-use place::manifest::{DEFAULT_LOAD_DISTANCE, ManifestError};
+use place::manifest::ManifestError;
 use place::{Address, Back, LoadDistance, LoadError, Movement, Sides, load};
 
 fn example(name: &str) -> Address {
@@ -277,14 +277,14 @@ fn a_portal_can_have_its_own_load_distance_or_no_limit_but_not_zero() {
         load(&temp_place("load-distance", &[("place.con", &manifest)]))
             .map(|(_, manifest)| manifest.portals[0].load_distance)
     };
-    assert_eq!(con("").unwrap(), *DEFAULT_LOAD_DISTANCE);
+    assert_eq!(con("").unwrap(), None);
     assert_eq!(
         con(", load_distance = Within(2.5)").unwrap(),
-        LoadDistance::Within { metres: 2.5 }
+        Some(LoadDistance::Within { metres: 2.5 })
     );
     assert_eq!(
         con(", load_distance = Unlimited").unwrap(),
-        LoadDistance::Unlimited
+        Some(LoadDistance::Unlimited)
     );
     assert!(matches!(
         con(", load_distance = Within(0.0)"),
@@ -294,10 +294,13 @@ fn a_portal_can_have_its_own_load_distance_or_no_limit_but_not_zero() {
         "portals": [{"target": "../b", "center": [1, 2, 3], "size": [1, 2], "load_distance": "Unlimited"},
             {"target": "../c", "center": [1, 2, 3], "size": [1, 2], "load_distance": {"type": "Within", "metres": 20}}]}"#;
     let (_, manifest) = load(&temp_place("load-distance-json", &[("place.json", json)])).unwrap();
-    assert_eq!(manifest.portals[0].load_distance, LoadDistance::Unlimited);
+    assert_eq!(
+        manifest.portals[0].load_distance,
+        Some(LoadDistance::Unlimited)
+    );
     assert_eq!(
         manifest.portals[1].load_distance,
-        LoadDistance::Within { metres: 20.0 }
+        Some(LoadDistance::Within { metres: 20.0 })
     );
 }
 

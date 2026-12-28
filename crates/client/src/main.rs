@@ -128,6 +128,7 @@ fn main() {
     let settings = settings::read();
     app.insert_resource(history::History::read());
     app.insert_resource(settings.panels);
+    app.insert_resource(settings.portals);
     app.insert_resource(settings.keybinds);
     app.insert_resource(settings.saving);
     app.insert_resource(settings.enter);
