@@ -419,11 +419,7 @@ fn answer(
         match request {
             Request::Load(target, reply) => match Address::parse(&target) {
                 Ok(address) => {
-                    travel.write(Travel {
-                        target,
-                        from_portal: false,
-                        crossing: None,
-                    });
+                    travel.write(Travel::to(target));
                     loads.push((address.to_string(), reply));
                 }
                 Err(e) => _ = reply.send(Err(e.to_string())),
@@ -515,8 +511,10 @@ pub(crate) mod tests {
     use bevy_mod_xr::session::XrState;
 
     use super::*;
-    use crate::address_bar::AddressBarPlugin;
-    use crate::places::tests::{NoneReady, add_walking, app_with, current, example};
+    use crate::frame::FramePlugin;
+    use crate::history::HistoryPlugin;
+    use crate::places::tests::{NoneReady, add_walking, app_with, current, example, load_within};
+    use crate::top_bar::TopBarPlugin;
 
     /// The test app with the MCP on a free port, keeping logs in the one global subscriber a
     /// test binary can have.
@@ -534,7 +532,12 @@ pub(crate) mod tests {
             let tick = Time::<Fixed>::default().timestep();
             app.insert_resource(logs.clone())
                 .insert_resource(TimeUpdateStrategy::ManualDuration(tick))
-                .add_plugins((AddressBarPlugin, McpPlugin { port: 0 }));
+                .add_plugins((
+                    HistoryPlugin,
+                    TopBarPlugin,
+                    FramePlugin,
+                    McpPlugin { port: 0 },
+                ));
         });
         let port = app.world().resource::<McpPort>().0;
         (app, port)
@@ -659,11 +662,7 @@ pub(crate) mod tests {
                     .as_ref()
                     .is_some_and(|l| l.contains("meadow"))
                 {
-                    app.world_mut().write_message(Travel {
-                        target: home.clone(),
-                        from_portal: false,
-                        crossing: None,
-                    });
+                    app.world_mut().write_message(Travel::to(home.clone()));
                 }
             },
         );
@@ -673,6 +672,7 @@ pub(crate) mod tests {
     #[test]
     fn inspect_scene_lists_the_manifest_and_named_nodes() {
         let (mut app, port) = mcp_app();
+        load_within(&mut app, 5.0);
         let empty = call(&mut app, port, "inspect_scene", json!({}));
         assert_eq!(empty["structuredContent"]["manifest"], Value::Null);
 
@@ -702,7 +702,7 @@ pub(crate) mod tests {
     fn a_manifest_shown_to_an_agent_reads_as_place_json() {
         let portal = "target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0)";
         let con = format!(
-            "version = \"0.3.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))\n\
+            "version = \"0.4.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))\n\
              portals = [({portal}), ({portal}, load_distance = Unlimited)]"
         );
         let (manifest, _) = place::manifest::read("place.con", &con).unwrap();

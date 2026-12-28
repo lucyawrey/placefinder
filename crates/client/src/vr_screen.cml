@@ -1,0 +1,5 @@
+<Box width=Fill height=Fill align=Center justify=Center gap=Xl background=Background>
+  <Box direction=Horizontal align=Center gap=S height=Px(44.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0)><Box width=Px(8.0)/><Icon icon=RectangleGoggles color=Accent font_size=Px(18.0)/><Text id="headset"/><Box width=Px(8.0)/></Box>
+  <Box id="here"/>
+  <Box id="recenter" pressable=true focusable=true direction=Horizontal align=Center height=Px(44.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0)><Box width=Px(16.0)/><Text id="recenter_text"/><Box width=Px(16.0)/></Box>
+</Box>

@@ -1,0 +1,10 @@
+<Box id="window_buttons" direction=Horizontal align=Center>
+  <Box id="fullscreen" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="fullscreen_icon" icon=Maximize font_size=Px(16.0)/></Box>
+  <Box width=Px(8.0)/>
+  <Box id="minimize" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=Minus font_size=Px(14.0)/></Box>
+  <Box width=Px(8.0)/>
+  <Box id="maximize" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=Square font_size=Px(12.0)/></Box>
+  <Box width=Px(8.0)/>
+  <Box id="close" pressable=true focusable=true width=Px(24.0) height=Px(24.0) radius=Px(12.0) align=Center justify=Center background=Raised><Icon icon=X font_size=Px(14.0)/></Box>
+  <Box width=Px(4.0)/>
+</Box>

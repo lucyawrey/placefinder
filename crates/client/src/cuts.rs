@@ -55,7 +55,52 @@ pub struct Cuts {
     /// The camera the Portals are seen from.
     pub viewer: Entity,
     pub kind: Cut,
-    pub portals: Vec<Rect3d>,
+    pub portals: Vec<Opening>,
+}
+
+/// A Portal's shape as one camera sees it.
+#[derive(Clone, Copy)]
+pub struct Opening {
+    /// In order around it.
+    pub corners: [Vec3; 4],
+    /// The way through it, 1 long.
+    pub into: Vec3,
+}
+
+/// The nearest a Portal is drawn to a camera, in meters.
+const NEAREST: f32 = 0.002;
+/// Far enough to the sides to cover all a camera sees past a Portal's edges, in meters.
+const WIDE: f32 = 100.0;
+
+/// How far `eye` is past a Portal at `point`, which it goes through along `into`.
+pub fn past(eye: Vec3, point: Vec3, into: Vec3) -> f32 {
+    (eye - point).dot(into)
+}
+
+impl Opening {
+    /// The triangles that cover all `eye` sees of the destination. One of a headset's eyes goes
+    /// through before the head does and the other after it, and an eye that's through sees the
+    /// destination everywhere but back through the opening.
+    fn triangles(&self, eye: Vec3) -> Vec<Vec3> {
+        let Opening { corners, into } = *self;
+        let past = past(eye, corners[0], into);
+        if past <= 0.0 {
+            let ahead = into * (past + NEAREST).max(0.0);
+            return [0, 1, 2, 0, 2, 3].map(|i| corners[i] + ahead).into();
+        }
+        let center = (corners[0] + corners[2]) / 2.0;
+        let wide = corners.map(|c| center + (c - center).normalize() * WIDE);
+        let tip = eye + into * NEAREST;
+        [(0, 1), (1, 2), (2, 3), (3, 0)]
+            .into_iter()
+            .flat_map(|(a, b)| {
+                let around = [
+                    corners[a], corners[b], wide[b], corners[a], wide[b], wide[a],
+                ];
+                around.into_iter().chain([tip, wide[a], wide[b]])
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,14 +112,11 @@ pub enum Cut {
     Hole,
 }
 
-/// A Portal's corners, in order around it.
-pub type Rect3d = [Vec3; 4];
-
 #[derive(Component)]
 struct ExtractedCuts {
     viewer: Entity,
     kind: Cut,
-    portals: Vec<Rect3d>,
+    portals: Vec<Opening>,
 }
 
 #[derive(Component)]
@@ -177,17 +219,19 @@ fn prepare(
         let clip_from_world =
             viewer.clip_from_view * Mat4::from(viewer.world_from_view.affine().inverse());
         let start = vertices.0.len() as u32;
-        for corners in &cuts.portals {
-            let corners = corners.map(|corner| {
-                let mut position = clip_from_world * corner.extend(1.0);
-                if cuts.kind == Cut::Window {
+        let eye = viewer.world_from_view.translation();
+        for portal in &cuts.portals {
+            let through = past(eye, portal.corners[0], portal.into) > 0.0;
+            for point in portal.triangles(eye) {
+                let mut position = clip_from_world * point.extend(1.0);
+                match cuts.kind {
                     // The farthest depth, which everything can be drawn over.
-                    position.z = 0.0;
+                    Cut::Window => position.z = 0.0,
+                    // The nearest, which also hides what's between the eye and the Portal.
+                    Cut::Hole if through => position.z = position.w,
+                    Cut::Hole => {}
                 }
-                position
-            });
-            for index in [0, 1, 2, 0, 2, 3] {
-                vertices.0.push([corners[index], color]);
+                vertices.0.push([position, color]);
             }
         }
         let key = (cuts.kind, view.target_format, msaa.samples());
@@ -226,4 +270,38 @@ fn draw(
     pass.set_render_pipeline(pipeline);
     pass.set_vertex_buffer(0, buffer.slice(..));
     pass.draw(cuts.vertices.clone(), 0..1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_eye_that_went_through_first_sees_back_only_through_the_opening() {
+        let opening = Opening {
+            corners: [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .map(|(x, y)| Vec3::new(x, y, 0.0)),
+            into: Vec3::NEG_Z,
+        };
+        let eye = Vec3::NEG_Z * 0.03;
+        let triangles = opening.triangles(eye);
+        let covered = |toward: Vec3| {
+            triangles.chunks(3).any(|t| {
+                let sides = [(0, 1), (1, 2), (2, 0)]
+                    .map(|(a, b)| (t[a] - eye).cross(t[b] - eye).dot(toward));
+                let ahead = (t[0] - eye).dot((t[1] - t[0]).cross(t[2] - t[0]))
+                    * toward.dot((t[1] - t[0]).cross(t[2] - t[0]));
+                ahead > 0.0 && (sides.iter().all(|s| *s > 0.0) || sides.iter().all(|s| *s < 0.0))
+            })
+        };
+        for (x, z, destination) in [
+            (0.1, -1.0, true),
+            (1.0, 0.0, true),
+            (1.1, 0.03, true),
+            (0.9, 0.03, false),
+            (0.1, 1.0, false),
+        ] {
+            assert_eq!(covered(Vec3::new(x, 0.05, z)), destination, "{x}, {z}");
+        }
+    }
 }

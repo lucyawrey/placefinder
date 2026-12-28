@@ -1,4 +1,4 @@
-use bevy::picking::pointer::PointerInput;
+use bevy::picking::pointer::{PointerButton, PointerInput};
 use bevy::prelude::*;
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::view::{ColorGrading, ExtractedView};
@@ -19,29 +19,34 @@ use bevy_mod_xr::session::{
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
+use ui::{Event, EventKind, UiRoot};
 
 use crate::loading::{Loading, loading};
 use crate::panels::{self, Panel};
-use crate::places::Arrived;
+use crate::places::{Arrived, Status};
 use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Showing, Walking};
-use crate::portals::{LastEye, Looks, Pose};
+use crate::portals::{LastEye, Looks, Portal, Pose};
+use crate::reach::Reaches;
 use crate::settings::PanelSizes;
 use crate::sky;
 use crate::views::{self, Exit, View, Viewer};
+use crate::vr_ui::{VrScreen, VrUiPlugin, has_page};
+use crate::window_mode;
 
 /// Plays in a headset through OpenXR: the headset's floor follows the player's feet and yaw.
 pub struct VrPlugin;
 
 impl Plugin for VrPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Recenter>()
+        app.add_plugins(VrUiPlugin)
+            .init_resource::<Recenter>()
             .init_resource::<SnapTurn>()
             .init_resource::<Room>()
             .add_systems(Startup, unavailable.run_if(not(session_available)))
             .init_resource::<Laser>()
             .add_systems(Startup, create_actions.run_if(session_available))
-            .add_systems(Startup, panels::spawn)
             .add_systems(PostStartup, follow_player)
+            .add_systems(Update, ask_recenter.after(window_mode::act))
             .add_systems(OxrSendActionBindings, suggest_bindings)
             .add_systems(XrSessionCreated, start)
             .add_systems(XrPreDestroySession, (end, panels::give_back_roots))
@@ -62,10 +67,12 @@ impl Plugin for VrPlugin {
                 Update,
                 (
                     arrive,
+                    stand_under_head.run_if(openxr_session_running),
                     (
                         recenter,
                         point,
                         summon,
+                        resize_panel.run_if(resource_changed::<PanelSizes>),
                         scroll,
                         turn.run_if(not(loading)),
                         walk,
@@ -76,7 +83,6 @@ impl Plugin for VrPlugin {
                     )
                         .chain()
                         .run_if(openxr_session_running),
-                    panels::show,
                 )
                     .chain()
                     .after(Arriving)
@@ -88,7 +94,11 @@ impl Plugin for VrPlugin {
                     .after(Walking)
                     .run_if(openxr_session_running.and_then(not(loading))),
             )
-            .add_systems(Update, fade.after(Showing).run_if(openxr_session_running))
+            .add_systems(
+                Update,
+                fade.after(views::update_views)
+                    .run_if(openxr_session_running),
+            )
             .add_observer(camera_added);
         app.sub_app_mut(RenderApp)
             .add_systems(ExtractSchedule, extract_eye_views)
@@ -146,6 +156,20 @@ fn follow_eyes(
 #[derive(Resource, Default)]
 struct Recenter(bool);
 
+/// Recenters from the window's button.
+fn ask_recenter(
+    mut events: MessageReader<Event>,
+    screen: Single<(Entity, &UiRoot), With<VrScreen>>,
+    mut recenter: ResMut<Recenter>,
+) {
+    let (root, ui) = *screen;
+    recenter.0 |= events.read().any(|e| {
+        e.root == root
+            && e.kind == EventKind::Activate
+            && ui.tree.element(e.element).id == "recenter"
+    });
+}
+
 /// The tracking root's offset from the feet, in the player's frame, at the last two ticks.
 #[derive(Resource, Default)]
 struct Room {
@@ -171,6 +195,8 @@ const NEAR: f32 = 0.1;
 /// How near, in meters, what each eye sees up to its near plane comes to a wall before the view
 /// starts to darken. It is black once they touch, before the wall is cut away.
 const FADE: f32 = 0.07;
+/// How far from an eye, in meters, a wall can darken its view.
+const REACH: f32 = 0.25;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
@@ -196,6 +222,8 @@ struct Actions {
     menu: Action<bool>,
     /// The triggers.
     select: [Action<bool>; 2],
+    /// The grips' buttons, which are the laser's right button.
+    squeeze: [Action<bool>; 2],
     /// Vive trackpad clicks, which a Vive trackpad needs held to scroll.
     pad_click: [Action<bool>; 2],
     hands: [Path; 2],
@@ -268,6 +296,11 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
             ("right_select", "Right select"),
         ]
         .map(|(name, label)| set.create_action(name, label, &[]).expect("valid action")),
+        squeeze: [
+            ("left_squeeze", "Left squeeze"),
+            ("right_squeeze", "Right squeeze"),
+        ]
+        .map(|(name, label)| set.create_action(name, label, &[]).expect("valid action")),
         pad_click: [
             ("left_pad", "Left pad click"),
             ("right_pad", "Right pad click"),
@@ -286,24 +319,33 @@ const VIVE: &str = "/interaction_profiles/htc/vive_controller";
 fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSuggestActionBinding>) {
     // Vive wands have trackpads where the others have thumbsticks. Index has no menu button, so
     // B opens the panel there. Triggers bind to their value, which the runtime thresholds for a
-    // bool action, since Touch controllers have no trigger click.
-    for (profile, stick, menu) in [
+    // bool action, since Touch controllers have no trigger click. Holding an Index controller
+    // already gives its squeeze a value, so there it's bound to the force.
+    for (profile, stick, menu, squeeze) in [
         (
             "/interaction_profiles/oculus/touch_controller",
             "thumbstick",
             "/user/hand/left/input/menu/click",
+            "value",
         ),
         (
             "/interaction_profiles/valve/index_controller",
             "thumbstick",
             "/user/hand/right/input/b/click",
+            "force",
         ),
         (
             "/interaction_profiles/microsoft/motion_controller",
             "thumbstick",
             "/user/hand/left/input/menu/click",
+            "click",
         ),
-        (VIVE, "trackpad", "/user/hand/left/input/menu/click"),
+        (
+            VIVE,
+            "trackpad",
+            "/user/hand/left/input/menu/click",
+            "click",
+        ),
     ] {
         let mut paths = vec![
             (actions.menu.as_raw(), menu.to_string()),
@@ -316,6 +358,10 @@ fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSugges
             paths.push((
                 actions.select[hand].as_raw(),
                 format!("/user/hand/{side}/input/trigger/value"),
+            ));
+            paths.push((
+                actions.squeeze[hand].as_raw(),
+                format!("/user/hand/{side}/input/squeeze/{squeeze}"),
             ));
             if profile == VIVE {
                 paths.push((
@@ -414,6 +460,7 @@ fn start(
         commands
             .spawn((grip, Grip, XrTracker, Visibility::default()))
             .with_child((
+                Reaches,
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material.clone()),
                 Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
@@ -503,13 +550,30 @@ fn arrive(
         };
         player.arrive(transform, &pose, Vec3::ZERO);
         panel.size = sizes.ui_place;
+        panel.turn_to(true, &mut pointer);
         panel.place(Vec3::Y * EYE, Vec3::NEG_Z, &mut transforms);
     } else {
         panel.size = sizes.menu;
+        panel.turn_to(false, &mut pointer);
         panel.close(&mut pointer);
     }
     // A crossing carries the whole floor through the Portal, so the head already lands right.
     recenter.0 |= arrived.crossing.is_none();
+}
+
+/// A crossing brings the feet to where the head was over the floor, so the room moves back by as
+/// much and the head stays put.
+fn stand_under_head(
+    mut arrived: MessageReader<Arrived>,
+    head: Single<&Transform, With<Head>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    mut room: ResMut<Room>,
+) {
+    if arrived.read().last().is_some_and(|a| a.crossing.is_some()) {
+        let lean = flat(root.transform_point(head.translation));
+        room.now -= lean;
+        room.previous -= lean;
+    }
 }
 
 /// The room's floor, to walk on.
@@ -580,12 +644,14 @@ fn follow_head(
 }
 
 /// Darkens the view as either eye nears a wall, and keeps it black while the head is in one the
-/// body couldn't follow it through.
+/// body couldn't follow it through. What's behind an open Portal isn't in an eye's way.
 fn fade(
     collision: Res<Collision>,
     loading: Res<Loading>,
     head: Single<&Transform, With<Head>>,
-    mut eyes: Query<(&Transform, &Projection, &mut ColorGrading), With<XrCamera>>,
+    mut eyes: Query<(Entity, &Transform, &Projection, &mut ColorGrading), With<XrCamera>>,
+    views: Query<&View>,
+    portals: Query<(&Portal, &GlobalTransform)>,
     root: Single<&Transform, With<XrTrackingRoot>>,
     player: Single<&Transform, With<Player>>,
 ) {
@@ -596,8 +662,17 @@ fn fade(
             let body = player.translation + Vec3::Y * head.translation.y;
             let clearance = eyes
                 .iter()
-                .map(|(eye, projection, _)| {
+                .map(|(entity, eye, projection, _)| {
                     let eye = room.mul_transform(*eye);
+                    let at_a_portal = views.iter().filter(|v| v.viewer == entity).any(|view| {
+                        portals.get(view.portal).is_ok_and(|(portal, at)| {
+                            let into = at.affine().inverse().transform_point3(eye.translation);
+                            into.xy().abs().cmple(portal.half_size).all() && into.z.abs() < REACH
+                        })
+                    });
+                    if at_a_portal {
+                        return f32::INFINITY;
+                    }
                     let corners = &projection.get_frustum_corners(-NEAR, -NEAR)[..4];
                     let points: Vec<Vec3> = std::iter::once(eye.translation)
                         .chain(corners.iter().map(|&c| eye.transform_point(c.into())))
@@ -613,7 +688,7 @@ fn fade(
         }
         _ => 0.0,
     };
-    for (_, _, mut grading) in &mut eyes {
+    for (.., mut grading) in &mut eyes {
         grading.global.exposure = (1.0 - dark).log2().max(-30.0);
     }
 }
@@ -723,9 +798,11 @@ fn walk(
     session: Res<OxrSession>,
     laser: Res<Laser>,
     loading: Res<Loading>,
-    aim: Single<&GlobalTransform, With<LeftAim>>,
-    mut player: Single<&mut Player>,
+    aim: Single<&Transform, With<LeftAim>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    mut player: Single<(&Transform, &mut Player)>,
 ) {
+    let (transform, player) = &mut *player;
     if loading.0 || (laser.on_panel && laser.hand == 0) {
         player.wish(Vec3::ZERO);
         return;
@@ -734,6 +811,8 @@ fn walk(
         return;
     };
     let Vector2f { x, y } = stick.current_state;
+    // Its `GlobalTransform` is last frame's, from before a Portal turned the player.
+    let aim = transform.mul_transform(**root).mul_transform(**aim);
     let forward = flat(*aim.forward()).normalize_or_zero();
     let right = Vec3::new(-forward.z, 0.0, forward.x);
     player.wish((forward * y + right * x).clamp_length_max(1.0));
@@ -752,11 +831,13 @@ fn held(action: &Action<bool>, session: &OxrSession) -> bool {
         .is_ok_and(|s| s.current_state)
 }
 
-/// The menu button opens the panel in front of the head, or closes it.
+/// The menu button opens the panel in front of the head, or closes it. In a Place that's only a
+/// page, it turns the panel to the menu and back.
 fn summon(
     actions: Res<Actions>,
     session: Res<OxrSession>,
     head: Single<&GlobalTransform, With<Head>>,
+    status: Res<Status>,
     mut panel: ResMut<Panel>,
     mut pointer: MessageWriter<PointerInput>,
     mut transforms: Query<&mut Transform>,
@@ -764,14 +845,37 @@ fn summon(
     if !pressed(&actions.menu, &session) {
         return;
     }
-    if panel.open {
-        panel.close(&mut pointer);
-    } else {
+    let has_page = has_page(&status);
+    if !panel.open {
+        panel.turn_to(has_page, &mut pointer);
         panel.open(&head, &mut transforms);
+    } else if has_page {
+        let page = !panel.page;
+        panel.turn_to(page, &mut pointer);
+    } else {
+        panel.close(&mut pointer);
     }
 }
 
-/// Points the laser from the hand whose trigger was pressed last, and presses with its trigger.
+/// Shows the open menu panel at the size and distance just set.
+fn resize_panel(
+    sizes: Res<PanelSizes>,
+    status: Res<Status>,
+    head: Single<&GlobalTransform, With<Head>>,
+    mut panel: ResMut<Panel>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let has_scene = (status.current.as_ref()).is_some_and(|c| c.manifest.spawn.is_some());
+    if has_scene {
+        panel.size = sizes.menu;
+        if panel.open {
+            panel.open(&head, &mut transforms);
+        }
+    }
+}
+
+/// Points the laser from the hand whose trigger was pressed last. Its trigger presses, and its
+/// grip is the right button.
 fn point(
     actions: Res<Actions>,
     session: Res<OxrSession>,
@@ -814,10 +918,12 @@ fn point(
     laser.on_panel = hit.is_some();
     panel.point(hit.map(|(pixel, _)| pixel), &mut pointer);
     // Only a trigger pulled on the panel presses, not one held while sweeping onto it.
-    let select = &actions.select[laser.hand];
+    let (select, squeeze) = (&actions.select[laser.hand], &actions.squeeze[laser.hand]);
     if pressed(select, &session) {
-        panel.press(&mut pointer);
-    } else if !held(select, &session) {
+        panel.press(PointerButton::Primary, &mut pointer);
+    } else if pressed(squeeze, &session) {
+        panel.press(PointerButton::Secondary, &mut pointer);
+    } else if !held(select, &session) && !held(squeeze, &session) {
         panel.release(&mut pointer);
     }
 }

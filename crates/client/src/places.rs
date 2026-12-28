@@ -7,12 +7,12 @@ use bevy::gltf::{Gltf, GltfLoaderSettings};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::world_serialization::WorldAssetRoot;
-use place::manifest::DEFAULT_LOAD_DISTANCE;
 use place::{Address, Base, Manifest};
 use ui::{FollowLink, Tree, UiRoot};
 
 use crate::player::{Player, Showing};
 use crate::portals::{Crossing, Portal};
+use crate::settings::PortalDistances;
 use crate::source::{Bases, SOURCE};
 
 /// Loads Places and moves between them. Travel only swaps Places once the new one has fully
@@ -23,11 +23,13 @@ pub struct PlacesPlugin;
 impl Plugin for PlacesPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Travel>()
+            .add_message::<Stop>()
             .add_message::<Arrived>()
             .add_message::<Spawned>()
             .init_resource::<Status>()
+            .init_resource::<PortalDistances>()
             .init_resource::<Failed>()
-            .init_resource::<UiOnly>()
+            .init_resource::<Unseen>()
             .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
             // A Place's scene would show in every view for a frame before it has its layer.
             .configure_sets(
@@ -36,7 +38,13 @@ impl Plugin for PlacesPlugin {
             )
             .add_systems(
                 Update,
-                (follow_links, start_travel, fetch_manifest, finish_travel)
+                (
+                    follow_links,
+                    start_travel,
+                    stop,
+                    fetch_manifest,
+                    finish_travel,
+                )
                     .chain()
                     .in_set(Traveling),
             )
@@ -55,6 +63,9 @@ const PAGE_LAYER: i32 = -2;
 const FIRST_PLACE_LAYER: usize = 1;
 /// A destination is dropped at this many times its Portal's load distance. A placeholder.
 const UNLOAD: f32 = 1.5;
+/// The time between dropping one Place and the next. Dropping many at once, as when a crossing
+/// leaves a Place with many Portals, makes for a slow frame, which shows as a jump in a headset.
+const DROP_GAP: Duration = Duration::from_millis(500);
 /// How long a failed destination waits before it's tried again. A placeholder.
 const RETRY: Duration = Duration::from_secs(30);
 
@@ -74,7 +85,33 @@ pub struct Travel {
     pub from_portal: bool,
     /// How the player stepped into the Portal, for coming out of a linked one.
     pub crossing: Option<Crossing>,
+    /// The entry in `History` this goes back or forward to.
+    pub entry: Option<usize>,
 }
+
+impl Travel {
+    /// To a typed address.
+    pub fn to(target: impl Into<String>) -> Travel {
+        Travel {
+            target: target.into(),
+            from_portal: false,
+            crossing: None,
+            entry: None,
+        }
+    }
+
+    /// Back or forward to an entry in `History`.
+    pub fn step(address: &Address, entry: usize) -> Travel {
+        Travel {
+            entry: Some(entry),
+            ..Travel::to(address.to_string())
+        }
+    }
+}
+
+/// A request to stop the travel underway and stay in the current Place.
+#[derive(Message)]
+pub struct Stop;
 
 /// A Place's root spawned, whether the player arrives in it now or it loaded beside the current
 /// one.
@@ -92,14 +129,35 @@ pub struct Arrived {
     pub root: Entity,
     pub manifest: Manifest,
     pub crossing: Option<Crossing>,
+    /// The entry in `History` the player went back or forward to.
+    pub entry: Option<usize>,
 }
 
-/// The current Place and what's happening to it, for the address bar to show.
+/// The current Place and what's happening to it, for the top bar to show.
 #[derive(Resource, Default)]
 pub struct Status {
     pub current: Option<Current>,
     pub loading: Option<String>,
+    /// Why the last travel failed.
     pub error: Option<String>,
+    /// Where the last travel was to, if it failed.
+    pub failed: Option<String>,
+    /// Where the last travel was to, if it was stopped with no Place to stay in.
+    pub stopped: Option<String>,
+    /// Where the last Portal opened was to, if there was no room for it.
+    pub no_room: Option<String>,
+}
+
+impl Status {
+    pub fn clear_problems(&mut self) {
+        (self.error, self.failed, self.no_room) = (None, None, None);
+        self.stopped = None;
+    }
+
+    /// Whether the current Place is explored with the mouse captured.
+    pub fn captures_mouse(&self) -> bool {
+        (self.current.as_ref()).is_some_and(|c| c.manifest.capture_mouse)
+    }
 }
 
 pub struct Current {
@@ -132,19 +190,28 @@ impl Failed {
     fn note(&mut self, address: Address) {
         self.0.push((address, Timer::new(RETRY, TimerMode::Once)));
     }
+
+    /// Lets the destination be tried again right away.
+    pub fn clear(&mut self, address: &Address) {
+        self.0.retain(|(a, _)| a != address);
+    }
 }
 
-/// The Places last found to be UI-only, which never show through a Portal.
+/// The Places last found to refuse seamless visits, which never show through other Places' Portals.
 #[derive(Resource, Default)]
-pub struct UiOnly(pub Vec<Address>);
+pub struct Unseen(Vec<Address>);
 
-impl UiOnly {
-    /// Notes whether the Place at `address` is UI-only.
-    pub fn note(&mut self, address: &Address, ui_only: bool) {
+impl Unseen {
+    /// Notes whether the Place at `address` refuses them.
+    pub fn note(&mut self, address: &Address, manifest: &Manifest) {
         self.0.retain(|a| a != address);
-        if ui_only {
+        if !manifest.seamless_visits {
             self.0.push(address.clone());
         }
+    }
+
+    pub fn contains(&self, address: &Address) -> bool {
+        self.0.contains(address)
     }
 }
 
@@ -153,7 +220,10 @@ type Loaded = Result<(Base, Manifest, Option<Tree>), String>;
 
 #[derive(Clone, Copy)]
 enum Purpose {
-    Travel(Option<Crossing>),
+    Travel {
+        crossing: Option<Crossing>,
+        entry: Option<usize>,
+    },
     /// Loading beside the current Place.
     Prefetch,
 }
@@ -183,9 +253,8 @@ struct Pending {
 fn follow_links(mut links: MessageReader<FollowLink>, mut travel: MessageWriter<Travel>) {
     for link in links.read() {
         travel.write(Travel {
-            target: link.target.clone(),
             from_portal: true,
-            crossing: None,
+            ..Travel::to(link.target.clone())
         });
     }
 }
@@ -204,6 +273,7 @@ fn start_travel(
         target,
         from_portal,
         crossing,
+        entry,
     }) = requests.read().last()
     else {
         return;
@@ -215,13 +285,18 @@ fn start_travel(
     let address = match address {
         Ok(a) => a,
         Err(e) => {
+            status.clear_problems();
             status.error = Some(e.to_string());
+            status.failed = Some(target.clone());
             return;
         }
     };
-    status.error = None;
+    status.clear_problems();
     let key = address.without_fragment();
-    let purpose = Purpose::Travel(*crossing);
+    let purpose = Purpose::Travel {
+        crossing: *crossing,
+        entry: *entry,
+    };
     let mut underway = false;
     for (entity, mut fetch) in &mut fetching {
         if fetch.address.without_fragment() == key {
@@ -243,6 +318,7 @@ fn start_travel(
     }
     // Opening the address the player is at loads it again, as a browser does.
     let reload = !from_portal
+        && entry.is_none()
         && status
             .current
             .as_ref()
@@ -267,6 +343,34 @@ fn start_travel(
     status.loading = Some(address.to_string());
     if !underway {
         commands.spawn(fetch(address, purpose));
+    }
+}
+
+fn stop(
+    mut commands: Commands,
+    mut stops: MessageReader<Stop>,
+    mut status: ResMut<Status>,
+    fetching: Query<(Entity, &Fetching)>,
+    pending: Query<(Entity, &Pending)>,
+    bases: Res<Bases>,
+) {
+    if stops.read().count() == 0 {
+        return;
+    }
+    let stopped = status.loading.take();
+    if status.current.is_none() {
+        status.stopped = stopped;
+    }
+    for (entity, fetch) in &fetching {
+        if let Purpose::Travel { .. } = fetch.purpose {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (entity, Pending { visit, .. }) in &pending {
+        if let Purpose::Travel { .. } = visit.purpose {
+            commands.entity(entity).despawn();
+            bases.remove(visit.number);
+        }
     }
 }
 
@@ -302,7 +406,7 @@ fn fetch_manifest(
     mut fetching: Query<(Entity, &mut Fetching)>,
     mut status: ResMut<Status>,
     mut failed: ResMut<Failed>,
-    mut ui_only: ResMut<UiOnly>,
+    mut unseen: ResMut<Unseen>,
     mut next_number: Local<u32>,
     mut arrived: MessageWriter<Arrived>,
     mut spawned: MessageWriter<Spawned>,
@@ -322,8 +426,8 @@ fn fetch_manifest(
                 continue;
             }
         };
-        ui_only.note(&address.without_fragment(), tree.is_some());
-        if tree.is_some() && matches!(purpose, Purpose::Prefetch) {
+        unseen.note(&address.without_fragment(), &manifest);
+        if !manifest.seamless_visits && matches!(purpose, Purpose::Prefetch) {
             continue;
         }
         *next_number += 1;
@@ -341,18 +445,21 @@ fn fetch_manifest(
                     Name::new(visit.manifest.name.clone()),
                     UiRoot {
                         tree,
+                        theme: ui::Theme::default(),
                         assets: place_files,
                         tab_group: 0,
+                        see_through: false,
                     },
-                    // The address bar sets `top`.
+                    // The top bar sets its padding.
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(0),
                         right: px(0),
+                        top: px(0),
                         bottom: px(0),
                         ..default()
                     },
-                    // Under the address bar's status line, and the loading screen.
+                    // Under the top bar and the loading screen.
                     GlobalZIndex(PAGE_LAYER),
                 ))
                 .id();
@@ -449,7 +556,7 @@ fn finish_travel(
             address,
             manifest: visit.manifest.clone(),
         });
-        if let Purpose::Travel(_) = visit.purpose {
+        if let Purpose::Travel { .. } = visit.purpose {
             arrive(
                 &mut commands,
                 &mut status,
@@ -467,7 +574,7 @@ pub struct Way {
     pub address: Address,
     pub distance: f32,
     load_distance: f32,
-    see_through: bool,
+    seamless: bool,
 }
 
 /// The ways out of `current`, nearest first. None without a player.
@@ -475,6 +582,7 @@ pub fn ways(
     current: &Current,
     player: Option<&Transform>,
     portals: &Query<(&Portal, &Transform, &ChildOf)>,
+    distances: &PortalDistances,
 ) -> Vec<Way> {
     let Some(player) = player else {
         return Vec::new();
@@ -491,8 +599,8 @@ pub fn ways(
                     .ok()?
                     .without_fragment(),
                 distance: portal.distance(transform, player.translation),
-                load_distance: portal.load_distance,
-                see_through: portal.see_through,
+                load_distance: portal.load_distance.unwrap_or(distances.load),
+                seamless: portal.seamless,
             })
         })
         .collect();
@@ -507,28 +615,34 @@ fn prefetch(
     mut commands: Commands,
     status: Res<Status>,
     mut failed: ResMut<Failed>,
-    ui_only: Res<UiOnly>,
+    unseen: Res<Unseen>,
     player: Option<Single<&Transform, With<Player>>>,
     portals: Query<(&Portal, &Transform, &ChildOf)>,
     places: Query<(Entity, &Place)>,
     fetching: Query<(Entity, &Fetching)>,
     pending: Query<(Entity, &Pending)>,
     bases: Res<Bases>,
+    distances: Res<PortalDistances>,
     time: Res<Time>,
+    mut until_drop: Local<Duration>,
 ) {
     let Some(current) = &status.current else {
         return;
     };
-    let ways = ways(current, player.as_deref().copied(), &portals);
+    let ways = ways(current, player.as_deref().copied(), &portals, &distances);
     let within = |address: &Address, times: f32| {
         ways.iter()
             .any(|w| w.address == *address && w.distance <= w.load_distance * times)
     };
-    for (root, place) in &places {
-        if root != current.root && !within(&place.address, UNLOAD) {
-            commands.entity(root).despawn();
-            bases.remove(place.number);
-        }
+    *until_drop = until_drop.saturating_sub(time.delta());
+    if until_drop.is_zero()
+        && let Some((root, place)) = places
+            .iter()
+            .find(|(root, place)| *root != current.root && !within(&place.address, UNLOAD))
+    {
+        commands.entity(root).despawn();
+        bases.remove(place.number);
+        *until_drop = DROP_GAP;
     }
     let mut underway = Vec::new();
     for (entity, fetch) in &fetching {
@@ -553,8 +667,8 @@ fn prefetch(
     failed
         .0
         .retain_mut(|(a, wait)| !wait.tick(time.delta()).is_finished() && within(a, 1.0));
-    // A Portal within the default distance doesn't wait for the load of one beyond it.
-    let near = DEFAULT_LOAD_DISTANCE.metres();
+    // A Portal within the player's own load distance doesn't wait for the load of one beyond it.
+    let near = distances.load;
     let far_only = !ways
         .iter()
         .any(|w| w.distance <= near && underway.contains(&w.address));
@@ -569,13 +683,13 @@ fn prefetch(
     }
     let loaded = |address: &Address| places.iter().any(|(_, p)| p.address == *address);
     let next = ways.iter().find(|w| {
-        w.see_through
+        w.seamless
             && w.distance <= w.load_distance
             && (underway.is_empty() || w.distance <= near)
             && !underway.contains(&w.address)
             && !loaded(&w.address)
             && !failed.contains(&w.address)
-            && !ui_only.0.contains(&w.address)
+            && !unseen.contains(&w.address)
     });
     if let Some(way) = next {
         commands.spawn(fetch(way.address.clone(), Purpose::Prefetch));
@@ -609,13 +723,14 @@ fn arrive(
     });
     info!("arrived at {}", visit.address);
     status.loading = None;
-    let Purpose::Travel(crossing) = visit.purpose else {
+    let Purpose::Travel { crossing, entry } = visit.purpose else {
         unreachable!("only travel arrives");
     };
     arrived.write(Arrived {
         root,
         manifest: visit.manifest.clone(),
         crossing,
+        entry,
     });
 }
 
@@ -627,10 +742,11 @@ fn fail(
     reason: String,
 ) {
     match purpose {
-        Purpose::Travel(_) => {
+        Purpose::Travel { .. } => {
             warn!("failed to load a Place: {reason}");
             status.loading = None;
             status.error = Some(reason);
+            status.failed = Some(address.to_string());
         }
         Purpose::Prefetch => {
             warn!("failed to load {address} beside the current Place: {reason}");
@@ -719,15 +835,11 @@ pub(crate) mod tests {
 
     /// Travels to `target` and runs the app until the load finishes.
     pub(crate) fn travel(app: &mut App, target: &str) {
-        app.world_mut().write_message(Travel {
-            target: target.into(),
-            from_portal: false,
-            crossing: None,
-        });
+        app.world_mut().write_message(Travel::to(target));
         run_until_loaded(app, target);
     }
 
-    fn run_until_loaded(app: &mut App, target: &str) {
+    pub(crate) fn run_until_loaded(app: &mut App, target: &str) {
         app.update();
         let start = Instant::now();
         while app.world().resource::<Status>().loading.is_some() {
@@ -802,7 +914,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_missing_or_invalid_ui_fails_like_a_missing_scene() {
-        let manifest = "version = \"0.3.0\"\nname = \"A\"\nui = \"page.cml\"";
+        let manifest = "version = \"0.4.0\"\nname = \"A\"\nui = \"page.cml\"";
         let failing = [
             temp_place("missing-ui", &[("place.con", manifest)]),
             temp_place(
@@ -824,7 +936,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_failed_load_keeps_the_current_place() {
-        let manifest = "version = \"0.3.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))";
+        let manifest = "version = \"0.4.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))";
         let failing = [
             temp_place("missing-scene", &[("place.con", manifest)]),
             temp_place("invalid", &[("place.con", "name = 3")]),
@@ -879,7 +991,7 @@ pub(crate) mod tests {
     }
 
     /// Puts the player's feet at `feet`, at rest.
-    fn stand(app: &mut App, feet: Vec3) {
+    pub(crate) fn stand(app: &mut App, feet: Vec3) {
         let mut query = app.world_mut().query::<(&mut Transform, &mut Player)>();
         let (mut transform, mut player) = query.single_mut(app.world_mut()).unwrap();
         let pose = crate::portals::Pose {
@@ -909,6 +1021,11 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(5));
             app.update();
         }
+    }
+
+    /// Sets how near a Portal without its own distance loads.
+    pub(crate) fn load_within(app: &mut App, metres: f32) {
+        app.world_mut().resource_mut::<PortalDistances>().load = metres;
     }
 
     // Home's Portal to the Meadow is at (0, 1, -6), and its spawn 10 m from it.
@@ -967,7 +1084,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_closed_portal_shows_whether_its_destination_is_loading_failed_or_ui_only() {
-        let ui = "version = \"0.3.0\"\nname = \"A\"\nui = \"page.cml\"";
+        let ui = "version = \"0.4.0\"\nname = \"A\"\nui = \"page.cml\"";
         let ui = temp_place(
             "look-ui",
             &[("place.con", ui), ("page.cml", "<Text>A</Text>")],
@@ -977,7 +1094,7 @@ pub(crate) mod tests {
             format!("(target = {target:?}, center = (0.0, 1.0, {z:?}), size = (1.0, 2.0))")
         };
         let from = format!(
-            "version = \"0.3.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{}, {}]",
+            "version = \"0.4.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{}, {}]",
             portal(&ui, -3.0),
             portal(&missing, 3.0)
         );
@@ -1035,6 +1152,69 @@ pub(crate) mod tests {
         assert_eq!(loaded(&mut app, ""), home);
     }
 
+    #[test]
+    fn the_slightest_step_back_through_a_portal_crosses_again() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        // Home's Portal to Clearcoat is at -8 and faces +X.
+        let [before, at] = [-7.9, -8.0].map(|x| Vec3::new(x, 0.0, -1.0));
+        run_until(&mut app, before, |app| {
+            loaded(app, "materials/clearcoat").is_some()
+        });
+        for feet in [before, at] {
+            stand(&mut app, feet);
+            app.update();
+        }
+        assert!(current(&app).ends_with("clearcoat#home"));
+        // Clearcoat's own is at 19.78 and faces -Z.
+        let arrived = player(&mut app).1;
+        assert!(arrived.z < 19.78, "{arrived}");
+        stand(&mut app, arrived.with_z(19.781));
+        app.update();
+        assert!(
+            !current(&app).contains("clearcoat#home"),
+            "{}",
+            current(&app)
+        );
+    }
+
+    #[test]
+    fn a_leaning_head_brings_the_body_through_a_portal() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        let mut eyes =
+            (app.world_mut()).query_filtered::<&mut Transform, With<crate::player::Eye>>();
+        // Home's Portal to Clearcoat is at -8 and faces +X.
+        eyes.single_mut(app.world_mut()).unwrap().translation.x = -0.2;
+        let [before, past] = [-7.7, -7.9].map(|x| Vec3::new(x, 0.0, -1.0));
+        run_until(&mut app, before, |app| {
+            loaded(app, "materials/clearcoat").is_some()
+        });
+        for feet in [before, past] {
+            stand(&mut app, feet);
+            app.update();
+        }
+        assert!(current(&app).ends_with("clearcoat#home"));
+        let place = app
+            .world()
+            .resource::<Status>()
+            .current
+            .as_ref()
+            .unwrap()
+            .root;
+        let feet = player(&mut app).1;
+        let mut portals = app
+            .world_mut()
+            .query::<(&crate::portals::Portal, &Transform, &ChildOf)>();
+        let (_, at, _) = portals
+            .iter(app.world())
+            .find(|(portal, _, parent)| {
+                parent.parent() == place && portal.name.as_deref() == Some("home")
+            })
+            .unwrap();
+        assert_eq!(crate::portals::side(at, feet), 1.0, "{feet} at {at:?}");
+    }
+
     /// Home, loading the Meadow through a Portal that isn't ready to open.
     fn at_a_shut_portal() -> App {
         let mut app = walking_app();
@@ -1069,10 +1249,10 @@ pub(crate) mod tests {
 
     /// A Place whose one Portal, 3 m ahead of its spawn, leads to the Meadow and has `portal`
     /// besides, with `place` among the Place's own fields.
-    fn to_the_meadow(name: &str, place: &str, portal: &str) -> String {
+    pub(crate) fn to_the_meadow(name: &str, place: &str, portal: &str) -> String {
         let meadow = example("meadow");
         let manifest = format!(
-            "version = \"0.3.0\"\nname = \"A\"\nscene = \"scene.glb\"\n{place}\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [(target = {meadow:?}, center = (0.0, 1.0, -3.0), size = (1.5, 2.0){portal})]"
+            "version = \"0.4.0\"\nname = \"A\"\nscene = \"scene.glb\"\n{place}\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [(target = {meadow:?}, center = (0.0, 1.0, -3.0), size = (1.5, 2.0){portal})]"
         );
         let folder = temp_place(name, &[("place.con", &manifest)]);
         let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../places/meadow/scene.glb");
@@ -1096,15 +1276,20 @@ pub(crate) mod tests {
 
     /// Presses `key` and lets go within a frame, with the mouse captured.
     pub(crate) fn tap(app: &mut App, key: KeyCode) {
+        let mut cursor = app.world_mut().query::<&mut CursorOptions>();
+        cursor.single_mut(app.world_mut()).unwrap().grab_mode = CursorGrabMode::Locked;
+        press_and_release(app, key, Key::Unidentified(NativeKey::Unidentified));
+    }
+
+    pub(crate) fn press_and_release(app: &mut App, key: KeyCode, name: Key) {
         let mut window = app
             .world_mut()
-            .query_filtered::<(Entity, &mut CursorOptions), With<PrimaryWindow>>();
-        let (window, mut cursor) = window.single_mut(app.world_mut()).unwrap();
-        cursor.grab_mode = CursorGrabMode::Locked;
+            .query_filtered::<Entity, With<PrimaryWindow>>();
+        let window = window.single(app.world()).unwrap();
         for state in [ButtonState::Pressed, ButtonState::Released] {
             app.world_mut().write_message(KeyboardInput {
                 key_code: key,
-                logical_key: Key::Unidentified(NativeKey::Unidentified),
+                logical_key: name.clone(),
                 state,
                 text: None,
                 repeat: false,
@@ -1170,11 +1355,10 @@ pub(crate) mod tests {
     fn put(app: &mut App, feet: Vec3, mode: Mode) {
         let mut players = app.world_mut().query::<(&mut Transform, &mut Player)>();
         players.single_mut(app.world_mut()).unwrap().1.fly(false);
-        if mode != Mode::Walking {
-            tap(app, KeyCode::KeyF);
-        }
-        if mode == Mode::Noclip {
-            tap(app, KeyCode::KeyV);
+        match mode {
+            Mode::Walking => {}
+            Mode::Flying => tap(app, KeyCode::KeyF),
+            Mode::Noclip => tap(app, KeyCode::KeyV),
         }
         let (mut transform, mut player) = players.single_mut(app.world_mut()).unwrap();
         assert_eq!(player.mode(), mode);
@@ -1186,8 +1370,6 @@ pub(crate) mod tests {
         let mut app = walking_app();
         travel(&mut app, &example(""));
         ticks(&mut app, 10);
-        tap(&mut app, KeyCode::KeyV);
-        assert_eq!(player(&mut app).0, Mode::Walking);
         put(&mut app, Vec3::new(0.0, 0.1, 4.0), Mode::Flying);
         let mut eyes = app
             .world_mut()
@@ -1219,6 +1401,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn noclip_goes_back_to_what_it_was_turned_on_from() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        ticks(&mut app, 1);
+        for before in [Mode::Walking, Mode::Flying] {
+            put(&mut app, Vec3::new(0.0, 0.1, 4.0), before);
+            tap(&mut app, KeyCode::KeyV);
+            assert_eq!(player(&mut app).0, Mode::Noclip);
+            tap(&mut app, KeyCode::KeyV);
+            assert_eq!(player(&mut app).0, before);
+        }
+    }
+
+    #[test]
     fn walls_stop_a_flying_player_unless_in_noclip() {
         let mut app = walking_app();
         travel(&mut app, &example(""));
@@ -1233,8 +1429,8 @@ pub(crate) mod tests {
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
             .release(KeyCode::KeyA);
-        put(&mut app, Vec3::new(-2.4, 0.1, -3.0), Mode::Noclip);
-        tap(&mut app, KeyCode::KeyV);
+        put(&mut app, Vec3::new(-2.4, 0.1, -3.0), Mode::Flying);
+        (0..2).for_each(|_| tap(&mut app, KeyCode::KeyV));
         assert_eq!(player(&mut app).0, Mode::Flying);
         assert_eq!(ticks(&mut app, 2)[1].x, -2.4);
         tap(&mut app, KeyCode::KeyF);
@@ -1254,8 +1450,10 @@ pub(crate) mod tests {
         let mut app = walking_app();
         travel(&mut app, &ruled("no-flying", "locked = true"));
         ticks(&mut app, 1);
-        tap(&mut app, KeyCode::KeyF);
-        assert_eq!(player(&mut app).0, Mode::Walking);
+        for key in [KeyCode::KeyF, KeyCode::KeyV] {
+            tap(&mut app, key);
+            assert_eq!(player(&mut app).0, Mode::Walking);
+        }
     }
 
     #[test]
@@ -1274,7 +1472,9 @@ pub(crate) mod tests {
                     offset: Vec3::Y * height,
                     yaw: 0.0,
                     velocity: Vec3::Y * 8.0,
+                    ..default()
                 }),
+                entry: None,
             });
             app.update();
             run_until_loaded(&mut app, &there);
@@ -1377,7 +1577,9 @@ pub(crate) mod tests {
                 offset: Vec3::ZERO,
                 yaw: 0.0,
                 velocity: Vec3::Y * 6.0,
+                ..default()
             }),
+            entry: None,
         });
         run_until_loaded(&mut app, &museum);
         let feet = ticks(&mut app, 30);
@@ -1411,6 +1613,36 @@ pub(crate) mod tests {
             app.update();
         }
         assert_eq!(current(&app), example("meadow"));
+    }
+
+    #[test]
+    fn walking_through_a_portal_never_pauses() {
+        let mut app = slow_app("steady-walk");
+        // Faster than the ticks, so the player is drawn between them.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(7)));
+        hold_key(&mut app, KeyCode::KeyW);
+        let mut drawn = app.world_mut().query_filtered::<&Transform, With<Player>>();
+        let mut last = None;
+        let mut crossed = 0;
+        for frame in 0..200 {
+            app.update();
+            let at = drawn.single(app.world()).unwrap().translation;
+            let place = current(&app);
+            if let Some((was, from)) = last.replace((at, place.clone()))
+                && frame > 20
+            {
+                let gone: Vec3 = at - was;
+                if from == place {
+                    assert!(
+                        (gone.with_y(0.0).length() - 0.028).abs() < 0.003,
+                        "{frame}: {gone}"
+                    );
+                } else {
+                    crossed = frame;
+                }
+            }
+        }
+        assert!((1..190).contains(&crossed));
     }
 
     #[test]
@@ -1461,8 +1693,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_portal_that_isnt_see_through_doesnt_load_ahead_but_crosses() {
-        let from = to_the_meadow("not-see-through", "", ", see_through = false");
+    fn a_portal_that_isnt_seamless_doesnt_load_ahead_but_crosses() {
+        let from = to_the_meadow("not-seamless-portal", "", ", seamless = false");
         let mut app = walking_app();
         travel(&mut app, &from);
         for _ in 0..20 {
@@ -1501,7 +1733,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_portal_loads_ahead_within_its_own_distance() {
-        let edge = DEFAULT_LOAD_DISTANCE.metres() - 3.0;
+        let edge = PortalDistances::default().load - 3.0;
         assert!(loads_ahead("distance-default", "", edge - 0.5));
         assert!(!loads_ahead("distance-default", "", edge + 0.5));
         let two = ", load_distance = Within(2.0)";
@@ -1596,6 +1828,7 @@ pub(crate) mod tests {
     #[test]
     fn a_near_portal_doesnt_wait_for_a_far_one_to_load() {
         let mut app = walking_app();
+        load_within(&mut app, 10.0);
         travel(&mut app, &example(""));
         run_until(&mut app, FAR_AWAY, |app| loaded(app, "meadow").is_none());
         let root = app
@@ -1608,7 +1841,7 @@ pub(crate) mod tests {
         let mut portals = app.world_mut().query::<(&mut Portal, &ChildOf)>();
         for (mut portal, parent) in portals.iter_mut(app.world_mut()) {
             if parent.parent() == root && portal.target.contains("volume") {
-                portal.load_distance = f32::INFINITY;
+                portal.load_distance = Some(f32::INFINITY);
             }
         }
         let loading = |app: &mut App| {
@@ -1644,11 +1877,7 @@ pub(crate) mod tests {
             (entity, fetch.address.without_fragment().to_string())
         };
         let ahead = load(&mut app);
-        app.world_mut().write_message(Travel {
-            target: ahead.1.clone(),
-            from_portal: false,
-            crossing: None,
-        });
+        app.world_mut().write_message(Travel::to(ahead.1.clone()));
         // Only starting the travel, before the load can finish.
         use bevy::ecs::system::RunSystemOnce;
         app.world_mut().run_system_once(start_travel).unwrap();
@@ -1667,11 +1896,8 @@ pub(crate) mod tests {
         app.world_mut().entity_mut(root).insert(Ready);
         app.update();
         assert!(!up(&app));
-        app.world_mut().write_message(Travel {
-            target: temp_place("loading-missing", &[]),
-            from_portal: false,
-            crossing: None,
-        });
+        app.world_mut()
+            .write_message(Travel::to(temp_place("loading-missing", &[])));
         let start = Instant::now();
         while app.world().resource::<Status>().error.is_none() {
             assert!(start.elapsed() < Duration::from_secs(20), "timed out");

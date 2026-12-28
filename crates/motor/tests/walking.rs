@@ -1,4 +1,4 @@
-use motor::{Input, Settings, State, Vec3, World, fly, shift, spawn, step};
+use motor::{Input, Settings, State, Vec3, World, fly, path, shift, spawn, step};
 use parry3d::glamx::Quat;
 
 const DT: f32 = 1.0 / 64.0;
@@ -188,6 +188,18 @@ fn a_shift_stops_at_a_wall() {
 }
 
 #[test]
+fn a_path_climbs_a_ramp_and_ends_at_a_wall_or_where_the_ground_does() {
+    let to = |world: &World, across| path(world, &Settings::default(), Vec3::ZERO, across);
+    let up = to(&ramp(20.0), Vec3::NEG_Z * 2.0).unwrap();
+    assert!((up.z + 2.0).abs() < 0.05 && up.y > 0.6, "{up}");
+    let wall = wall_at_x_one();
+    assert!(to(&wall, Vec3::X * 0.6).is_some());
+    assert_eq!(to(&wall, Vec3::X * 1.5), None);
+    let small = Shapes::default().floor(0.0, 1).world();
+    assert_eq!(to(&small, Vec3::X * 2.5), None);
+}
+
+#[test]
 fn sees_how_far_a_point_is_behind_a_wall() {
     let world = wall_at_x_one();
     let eye = Vec3::new(0.0, 1.6, 0.0);
@@ -338,6 +350,19 @@ fn spawns_on_top_of_a_solid_mesh_it_starts_inside() {
         state.standing && (state.feet.y - 2.0).abs() < 0.05,
         "{state:?}"
     );
+}
+
+#[test]
+fn fits_on_the_ground_and_beside_a_box_but_not_in_it() {
+    let world = Shapes::default()
+        .floor(0.0, 10)
+        .block(Vec3::new(2.0, 0.0, -3.0), Vec3::new(8.0, 6.0, 3.0))
+        .world();
+    let fits = |x| motor::fits(&world, &Settings::default(), Vec3::new(x, 0.01, 0.0));
+    assert!(fits(0.0));
+    assert!(fits(1.69));
+    assert!(!fits(1.9), "partly in it");
+    assert!(!fits(5.0), "deep in it");
 }
 
 #[test]

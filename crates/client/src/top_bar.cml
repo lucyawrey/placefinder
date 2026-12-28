@@ -1,0 +1,17 @@
+<Box direction=Horizontal gap=L padding=M align=Center width=Fill>
+  <Box grow=true direction=Horizontal>
+    <Box id="left" direction=Horizontal align=Center height=Px(44.0) padding=Px(5.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true gap=Xs>
+      <Box id="window_buttons_space" width=Px(62.0)/>
+{steps}      <Box width=Px(4.0)/>
+    </Box>
+  </Box>
+{address}  <Box grow=true direction=Horizontal justify=End>
+    <Box id="right" direction=Horizontal align=Center height=Px(44.0) padding=Px(5.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true>
+      <Box id="flying_room" direction=Horizontal align=Center><Box width=Px(4.0)/><Box id="flying" pressable=true focusable=true height=Px(24.0) direction=Horizontal gap=Xs align=Center background=Accent radius=Px(12.0) color=Background><Box width=Px(4.0)/><Icon id="flying_icon" icon=Navigation font_size=Px(14.0)/><Text id="flying_text" bold=true font_size=S/><Box width=Px(5.0)/></Box><Box width=Px(8.0)/></Box>
+      <Box id="settings_room" width=Px(4.0)/>
+      <Box id="settings" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="settings_icon" icon=Settings2 font_size=Px(18.0)/></Box>
+      <Box id="portals" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="portals_icon" icon=Portal font_size=Px(18.0)/></Box>
+      <Box id="mode" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=SquareChevronUp font_size=Px(18.0)/></Box>
+{window_buttons}    </Box>
+  </Box>
+{choices}</Box>

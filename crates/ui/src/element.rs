@@ -3,6 +3,8 @@ use std::fmt;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use crate::icon::IconName;
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 pub enum Kind {
     #[default]
@@ -13,6 +15,7 @@ pub enum Kind {
     Button,
     Link,
     TextInput,
+    Icon,
     Image,
     Toggle,
     Select,
@@ -21,8 +24,8 @@ pub enum Kind {
 }
 
 /// One element's fields, as `ui.check` declares them. Fields an element's kind doesn't
-/// declare stay at their defaults. A `None` style field takes its default, or for `color` and
-/// `font_size` the nearest ancestor's.
+/// declare stay at their defaults. A `None` style field takes its default, or for `color`,
+/// `font_size`, `font` and `bold` the nearest ancestor's.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Element {
@@ -44,6 +47,19 @@ pub struct Element {
     pub step: f32,
     pub disabled: bool,
     pub select_all_on_focus: bool,
+    /// Fills a pressable element only while it's hovered or pressed.
+    pub quiet: bool,
+    /// Shown when it's hovered for a moment, and its accessible name if it has no words.
+    pub tooltip: String,
+    pub shadow: bool,
+    /// Takes no space and isn't drawn, nor are its children.
+    pub hidden: bool,
+    /// Shares the space its siblings leave along their parent's direction.
+    pub grow: bool,
+    /// Shows a `Select`'s items side by side instead of in a list that opens.
+    pub row: bool,
+    /// An `Icon`'s, or one before an `Item`'s text in a `row`.
+    pub icon: Option<IconName>,
     pub heading: Option<Heading>,
     pub pressable: bool,
     pub focusable: bool,
@@ -64,6 +80,8 @@ pub struct Element {
     pub background: Option<Color>,
     pub color: Option<Color>,
     pub font_size: Option<TextSize>,
+    pub font: Option<Font>,
+    pub bold: Option<bool>,
     pub border: Option<Space>,
     pub border_color: Option<Color>,
     pub radius: Option<Space>,
@@ -85,6 +103,11 @@ impl Element {
             Heading::H2 => TextSize::L,
             _ => TextSize::M,
         }))
+    }
+
+    /// Its own `font`, else the heading font for a heading.
+    pub fn own_font(&self) -> Option<Font> {
+        self.font.or(self.heading.map(|_| Font::Heading))
     }
 
     /// The words it adds to its `Text`: a line break for a `Break`.
@@ -188,15 +211,15 @@ pub enum Position {
     Absolute,
 }
 
-// Token values are placeholders until the maintainer picks them.
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum Space {
+    Xxs,
     Xs,
     S,
     M,
     L,
     Xl,
+    Xxl,
     Px(f32),
 }
 
@@ -210,19 +233,6 @@ pub enum Heading {
     H6,
 }
 
-impl Space {
-    pub fn px(self) -> f32 {
-        match self {
-            Space::Xs => 2.0,
-            Space::S => 4.0,
-            Space::M => 8.0,
-            Space::L => 16.0,
-            Space::Xl => 32.0,
-            Space::Px(px) => px,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum TextSize {
     S,
@@ -232,43 +242,25 @@ pub enum TextSize {
     Px(f32),
 }
 
-impl TextSize {
-    pub fn px(self) -> f32 {
-        match self {
-            TextSize::S => 13.0,
-            TextSize::M => 16.0,
-            TextSize::L => 22.0,
-            TextSize::Xl => 32.0,
-            TextSize::Px(px) => px,
-        }
-    }
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub enum Font {
+    Heading,
+    Text,
+    Mono,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum Color {
     Background,
     Surface,
+    Raised,
+    Line,
     Foreground,
     Muted,
     Accent,
+    Danger,
     Clear,
     Rgb(u8, u8, u8),
-}
-
-impl Color {
-    /// sRGB channels from 0 to 1, and alpha.
-    pub fn rgba(self) -> [f32; 4] {
-        let rgb = |r: u8, g: u8, b: u8| [r, g, b, 255].map(|c| c as f32 / 255.0);
-        match self {
-            Color::Background => rgb(24, 24, 28),
-            Color::Surface => rgb(44, 44, 52),
-            Color::Foreground => rgb(230, 230, 236),
-            Color::Muted => rgb(150, 150, 160),
-            Color::Accent => rgb(90, 140, 240),
-            Color::Clear => [0.0; 4],
-            Color::Rgb(r, g, b) => rgb(r, g, b),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]

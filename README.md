@@ -23,7 +23,7 @@ cargo build
 
 ## Run
 
-Started without a command, the client opens the home Place, by default the example Places hosted at `place://lucyawrey.github.io/placefinder`. To use another home, set `home = "<address>"` in `settings.con` in the config folder: `~/.config/placefinder/` on Linux, `~/Library/Application Support/Placefinder/` on macOS, `%APPDATA%\Placefinder\` on Windows.
+Started without a command, the client opens the home Place, by default the example Places hosted at `place://lucyawrey.github.io/placefinder`. To use another home, change it in the settings, which are saved in `settings.con` in the config folder: `~/.config/placefinder/` on Linux, `~/Library/Application Support/Placefinder/` on macOS, `%APPDATA%\Placefinder\` on Windows.
 
 ```
 cargo run --release -p client
@@ -37,7 +37,7 @@ cargo run --release -p client -- open places
 
 A Place's folder holds its manifest as `place.con`, or as `place.json` instead.
 
-Play in a VR headset with `--vr`, which needs an OpenXR runtime (such as SteamVR, Monado or WiVRn). Without one, the client runs on the desktop.
+Play in a VR headset with `--vr`, which needs an OpenXR runtime (such as SteamVR, Monado or WiVRn). Without one, the client runs on the desktop. Once a headset is found, later launches use VR without `--vr`, until one finds no headset or the app is restarted on the desktop from its VR settings.
 
 ```
 cargo run --release -p client -- --vr open places
@@ -50,7 +50,7 @@ cargo run -p server -- places 8080
 cargo run -p client -- open place://localhost:8080
 ```
 
-In the client, click the scene to look around, move with WASD, and press Esc to release the mouse. In a Place that doesn't lock movement, F starts and stops flying, and V, while flying, goes through walls. To use other letters, set `fly_key` and `noclip_key` in `settings.con`. Type an address in the bar at the top to go there.
+In the client, click the scene to look around, move with WASD, and press Esc to release the mouse. In a Place that doesn't lock movement, F starts and stops flying, and V does the same for flying through walls. Ctrl+, opens the settings, Alt+Home goes Home, and Ctrl+Shift+F switches to immersive mode and back (Cmd+, Cmd+Shift+H and Cmd+Shift+F on macOS). All five can be changed in the settings. The button beside the settings also switches to immersive mode, which hides the bar at the top; Esc then opens a menu. F11 switches fullscreen on Windows and Linux. Type an address in the bar at the top and press Enter to go there, or Shift+Enter to open a Portal to it in front of the player.
 
 ### Developer MCP
 

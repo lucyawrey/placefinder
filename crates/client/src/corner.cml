@@ -1,0 +1,16 @@
+<Box direction=Horizontal padding=M width=Fill justify=End>
+  <Box id="corner" direction=Horizontal align=Center height=Px(44.0) padding=Px(5.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true>
+    <Box id="lights_room"><Box id="window_buttons_space" width=Px(62.0)/></Box>
+    <Box direction=Horizontal align=Center>
+      <Box id="menu" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=Menu font_size=Px(18.0)/></Box>
+      <Box id="settings" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="settings_icon" icon=Settings2 font_size=Px(18.0)/></Box>
+      <Box id="portals" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="portals_icon" icon=Portal font_size=Px(18.0)/></Box>
+      <Box id="mode" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=SquareChevronDown font_size=Px(18.0)/></Box>
+    </Box>
+{window_buttons}  </Box>
+  <Box id="hint" position=Absolute top=Px(12.0) right=Px(12.0) direction=Horizontal align=Center gap=S height=Px(44.0) padding=Px(5.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true>
+    <Box direction=Horizontal align=Center height=Px(32.0) background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text font=Mono font_size=S>Esc</Text><Box width=Px(11.0)/></Box>
+    <Text id="hint_text"/>
+    <Box width=Px(3.0)/>
+  </Box>
+</Box>

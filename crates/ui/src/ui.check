@@ -1,11 +1,13 @@
 namespace ui
 
 enum Space {
+  Xxs
   Xs
   S
   M
   L
   Xl
+  Xxl
   Px(Float)
 }
 
@@ -29,9 +31,12 @@ enum Heading {
 enum Color {
   Background
   Surface
+  Raised
+  Line
   Foreground
   Muted
   Accent
+  Danger
   Clear
   Rgb(Int, Int, Int)
 }
@@ -73,12 +78,51 @@ enum Justify {
   Between
 }
 
+enum Font {
+  Heading
+  Text
+  Mono
+}
+
+enum IconName {
+  ArrowRight
+  ChevronDown
+  ChevronLeft
+  ChevronRight
+  Clock
+  Ghost
+  House
+  Keyboard
+  Locate
+  Maximize
+  Menu
+  Minimize
+  Minus
+  Navigation
+  Portal
+  Power
+  RectangleGoggles
+  RotateCw
+  Settings2
+  Square
+  SquareChevronDown
+  SquareChevronUp
+  TriangleAlert
+  X
+}
+
 interface Element {}
 
 class Box: Element {
   let id: String = ""
+  let hidden: Bool = false
+  let grow: Bool = false
   let pressable: Bool = false
   let focusable: Bool = false
+  let quiet: Bool = false
+  let disabled: Bool = false
+  let tooltip: String = ""
+  let shadow: Bool = false
   let scroll: Scroll? = None
   let children: Element[] = []
   let direction: Direction? = None
@@ -97,6 +141,8 @@ class Box: Element {
   let background: Color? = None
   let color: Color? = None
   let font_size: TextSize? = None
+  let font: Font? = None
+  let bold: Bool? = None
   let border: Space? = None
   let border_color: Color? = None
   let radius: Space? = None
@@ -104,7 +150,11 @@ class Box: Element {
 
 class Button: Element {
   let id: String = ""
+  let hidden: Bool = false
   let text: String = ""
+  let quiet: Bool = false
+  let disabled: Bool = false
+  let tooltip: String = ""
   let children: Element[] = []
   let direction: Direction? = None
   let gap: Space? = None
@@ -122,6 +172,8 @@ class Button: Element {
   let background: Color? = None
   let color: Color? = None
   let font_size: TextSize? = None
+  let font: Font? = None
+  let bold: Bool? = None
   let border: Space? = None
   let border_color: Color? = None
   let radius: Space? = None
@@ -129,6 +181,7 @@ class Button: Element {
 
 class Text: Element {
   let id: String = ""
+  let hidden: Bool = false
   let text: String = ""
   let heading: Heading? = None
   let children: Element[] = []
@@ -148,6 +201,8 @@ class Text: Element {
   let background: Color? = None
   let color: Color? = None
   let font_size: TextSize? = None
+  let font: Font? = None
+  let bold: Bool? = None
   let border: Space? = None
   let border_color: Color? = None
   let radius: Space? = None
@@ -162,6 +217,8 @@ class Span: Element {
   let text: String
   let color: Color? = None
   let font_size: TextSize? = None
+  let font: Font? = None
+  let bold: Bool? = None
 }
 
 class Link: Element {
@@ -184,6 +241,8 @@ class Link: Element {
   let background: Color? = None
   let color: Color? = None
   let font_size: TextSize? = None
+  let font: Font? = None
+  let bold: Bool? = None
   let border: Space? = None
   let border_color: Color? = None
   let radius: Space? = None
@@ -191,6 +250,7 @@ class Link: Element {
 
 class TextInput: Element {
   let id: String = ""
+  let grow: Bool = false
   let value: String = ""
   let select_all_on_focus: Bool = false
   let padding: Space? = None
@@ -205,9 +265,24 @@ class TextInput: Element {
   let background: Color? = None
   let color: Color? = None
   let font_size: TextSize? = None
+  let font: Font? = None
+  let bold: Bool? = None
   let border: Space? = None
   let border_color: Color? = None
   let radius: Space? = None
+}
+
+class Icon: Element {
+  let id: String = ""
+  let icon: IconName
+  let margin: Space? = None
+  let position: Position? = None
+  let top: Length? = None
+  let left: Length? = None
+  let right: Length? = None
+  let bottom: Length? = None
+  let color: Color? = None
+  let font_size: TextSize? = None
 }
 
 class Image: Element {
@@ -233,6 +308,7 @@ class Toggle: Element {
   let checked: Bool = false
   let text: String = ""
   let disabled: Bool = false
+  let justify: Justify? = None
   let margin: Space? = None
   let position: Position? = None
   let top: Length? = None
@@ -244,6 +320,8 @@ class Toggle: Element {
   let background: Color? = None
   let color: Color? = None
   let font_size: TextSize? = None
+  let font: Font? = None
+  let bold: Bool? = None
   let border: Space? = None
   let border_color: Color? = None
   let radius: Space? = None
@@ -252,6 +330,7 @@ class Toggle: Element {
 class Select: Element {
   let id: String = ""
   let value: String = ""
+  let row: Bool = false
   let disabled: Bool = false
   let children: Element[] = []
   let margin: Space? = None
@@ -265,6 +344,8 @@ class Select: Element {
   let background: Color? = None
   let color: Color? = None
   let font_size: TextSize? = None
+  let font: Font? = None
+  let bold: Bool? = None
   let border: Space? = None
   let border_color: Color? = None
   let radius: Space? = None
@@ -274,6 +355,7 @@ class Item: Element {
   let id: String = ""
   let value: String
   let text: String
+  let icon: IconName? = None
 }
 
 class Slider: Element {
@@ -294,6 +376,8 @@ class Slider: Element {
   let background: Color? = None
   let color: Color? = None
   let font_size: TextSize? = None
+  let font: Font? = None
+  let bold: Bool? = None
   let border: Space? = None
   let border_color: Color? = None
   let radius: Space? = None

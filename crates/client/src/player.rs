@@ -10,11 +10,13 @@ use bevy_mod_xr::session::session_running;
 use motor::{Input, Settings, State};
 use place::manifest;
 
+use crate::history::History;
+use crate::keybinds::{Action, Keybinds};
 use crate::labels::TextQuad;
+use crate::last_place::LastPlace;
 use crate::loading::{Loading, loading};
 use crate::places::{Arrived, Place, Status, Traveling};
 use crate::portals::{self, PortalBack, PortalPanel, Pose};
-use crate::settings::FlyKeys;
 use crate::sky;
 use crate::views::Viewer;
 
@@ -25,7 +27,7 @@ impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movement>()
             .init_resource::<Collision>()
-            .init_resource::<FlyKeys>()
+            .init_resource::<Keybinds>()
             .add_systems(Startup, spawn)
             .add_systems(Update, show.in_set(Placing).before(Traveling))
             .add_systems(
@@ -57,6 +59,11 @@ pub struct Player {
     input: Input,
     reach: f32,
     mode: Mode,
+    /// Whether noclip was turned on while flying.
+    flew: bool,
+    /// The usual arrival point, for a player put back where they left from until it's known
+    /// whether there's still room for them there.
+    otherwise: Option<Pose>,
 }
 
 /// How the player moves.
@@ -138,13 +145,17 @@ impl Player {
         eye.rotation = Quat::from_rotation_x(self.pitch);
     }
 
-    /// Turns noclip on or off, for a player who flies.
+    /// Turns noclip on, or off to go back to walking or flying, whichever it was turned on from.
     pub fn noclip(&mut self, on: bool) {
-        self.mode = match (self.mode, on) {
-            (Mode::Flying, true) => Mode::Noclip,
-            (Mode::Noclip, false) => Mode::Flying,
-            (mode, _) => mode,
-        };
+        match (self.mode, on) {
+            (Mode::Walking | Mode::Flying, true) => {
+                self.flew = self.mode == Mode::Flying;
+                self.mode = Mode::Noclip;
+            }
+            (Mode::Noclip, false) if self.flew => self.mode = Mode::Flying,
+            (Mode::Noclip, false) => self.fly(false),
+            _ => {}
+        }
     }
 
     pub fn standing(&self) -> bool {
@@ -254,6 +265,8 @@ fn spawn(mut commands: Commands) {
                 input: Input::default(),
                 reach: 0.0,
                 mode: Mode::default(),
+                flew: false,
+                otherwise: None,
             },
             Transform::default(),
             Visibility::default(),
@@ -277,6 +290,8 @@ fn place_on_arrival(
     mut collision: ResMut<Collision>,
     solids: Query<&Solids>,
     mut movement: ResMut<Movement>,
+    history: Option<Res<History>>,
+    last: Option<ResMut<LastPlace>>,
 ) {
     let Some(arrived) = arrived.read().last() else {
         return;
@@ -291,9 +306,17 @@ fn place_on_arrival(
     if lands {
         player.fly(false);
     }
+    let started = last
+        .zip(status.current.as_ref())
+        .and_then(|(mut last, current)| last.arrive(&current.address));
     if arrived.manifest.spawn.is_none() {
         return;
     }
+    // Back where the player stood when they left.
+    let left = history
+        .filter(|_| arrived.entry.is_some())
+        .and_then(|h| h.get(arrived.entry?)?.left);
+    let left = left.or(started);
     let fragment = status.current.as_ref().and_then(|c| c.address.fragment());
     let arrival =
         |name, crossing| portals::arrival(&arrived.manifest, name, crossing, movement.0.radius);
@@ -301,17 +324,31 @@ fn place_on_arrival(
     // A jump begun under another Place's rules rises no higher than one begun here.
     pose.velocity.y = pose.velocity.y.min(movement.0.jump_speed());
     // Someone who flew, or fell from flying, could otherwise come out past a ceiling or floor.
-    let foot = arrival(fragment, None).feet.y;
-    if lands {
+    let out = arrived.crossing.and_then(|c| Some((c.out?, c.half_size)));
+    let foot = out.map_or_else(
+        || arrival(fragment, None).feet.y,
+        |(out, half_size)| out.translation.y - half_size.y,
+    );
+    player.otherwise = left.map(|_| arrival(fragment, None));
+    if let Some(left) = left {
+        pose = left;
+    } else if lands {
         pose.feet.y = foot;
         pose.velocity = Vec3::ZERO;
     } else if locked {
         pose.feet.y = pose.feet.y.clamp(foot, foot + movement.0.jump_height);
         pose.velocity.y = pose.velocity.y.min(0.0);
     }
+    // Drawn partway through a tick, which a crossing carries on with.
+    let turn = Quat::from_rotation_y(pose.yaw - player.yaw);
+    let tick = [player.previous, player.state.feet].map(|at| turn * (at - transform.translation));
     player.arrive(transform, &pose, arrival(None, None).feet);
     if let Ok(Solids(world)) = solids.get(arrived.root) {
-        land(player, world);
+        if arrived.crossing.is_some() && !lands {
+            player.previous += tick[0];
+            player.state.feet += tick[1];
+        }
+        land(transform, player, world, &movement.0);
         *collision = Collision::Built(world.clone());
     }
 }
@@ -328,13 +365,20 @@ fn rules(own: &manifest::Movement) -> Settings {
     }
 }
 
-/// Puts the feet on the ground beneath them, unless they're flying.
-fn land(player: &mut Player, world: &motor::World) {
+/// Puts the feet on the ground beneath them, unless they're flying. A player put back where they
+/// left from goes to the usual arrival point if there's no room for them there now.
+fn land(transform: &mut Transform, player: &mut Player, world: &motor::World, settings: &Settings) {
+    if let Some(usual) = player.otherwise.take()
+        && !motor::fits(world, settings, player.state.feet)
+    {
+        player.arrive(transform, &usual, player.state.spawn);
+    }
     if player.mode != Mode::Walking {
         return;
     }
-    player.state.feet = motor::lift(world, player.state.feet);
-    player.previous = player.state.feet;
+    let lifted = motor::lift(world, player.state.feet);
+    player.previous += lifted - player.state.feet;
+    player.state.feet = lifted;
 }
 
 /// Lights a scene that brings no lights of its own with a sun, which leaves with the Place.
@@ -402,18 +446,20 @@ fn build_world(
 /// Place's.
 fn finish_world(
     mut collision: ResMut<Collision>,
-    mut player: Single<&mut Player>,
+    player: Single<(&mut Transform, &mut Player)>,
+    settings: Res<Movement>,
     status: Res<Status>,
     mut building: Query<(Entity, &mut Building)>,
     mut commands: Commands,
 ) {
+    let (mut transform, mut player) = player.into_inner();
     for (root, mut task) in &mut building {
         let Some(world) = block_on(poll_once(&mut task.0)) else {
             continue;
         };
         let world = Arc::new(world);
         if status.current.as_ref().is_some_and(|c| c.root == root) {
-            land(&mut player, &world);
+            land(&mut transform, &mut player, &world, &settings.0);
             *collision = Collision::Built(world.clone());
         }
         commands
@@ -482,7 +528,7 @@ fn read_input(
     loading: Res<Loading>,
     keys: Res<ButtonInput<KeyCode>>,
     cursor: Single<&CursorOptions>,
-    fly_keys: Res<FlyKeys>,
+    binds: Res<Keybinds>,
     status: Res<Status>,
     mut player: Single<&mut Player>,
 ) {
@@ -502,12 +548,12 @@ fn read_input(
             .current
             .as_ref()
             .is_some_and(|c| c.manifest.movement.locked);
-        if keys.just_pressed(fly_keys.fly) {
+        if binds.get(Action::Fly).just_pressed(&keys) {
             let on = player.mode == Mode::Walking && !locked;
             player.fly(on);
         }
-        if keys.just_pressed(fly_keys.noclip) {
-            let on = player.mode == Mode::Flying && !locked;
+        if binds.get(Action::Noclip).just_pressed(&keys) {
+            let on = player.mode != Mode::Noclip && !locked;
             player.noclip(on);
         }
         player.input.jump |= player.mode == Mode::Walking && keys.just_pressed(KeyCode::Space);

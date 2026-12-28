@@ -35,7 +35,7 @@ struct Screen;
 #[derive(Component)]
 struct Rectangle;
 
-/// Over a UI-only Place's page, and under the address bar.
+/// Over a UI-only Place's page, and under the top bar.
 const LAYER: i32 = -1;
 /// In logical pixels.
 const SIZE: Vec2 = Vec2::new(60.0, 80.0);

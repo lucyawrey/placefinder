@@ -31,10 +31,10 @@ class Portal(
   yaw: Float = 0.0
   label: String? = None
   show_label: Sides = Sides.Both
-  see_through: Bool = true
+  seamless: Bool = true
   cross_early: Bool? = None
   back: Back = Back.Portal
-  load_distance: LoadDistance = LoadDistance.Within(10.0)
+  load_distance: LoadDistance? = None
 )
 
 class Spawn(center: (Float, Float, Float)? = None, yaw: Float = 0.0, portal: String? = None)
@@ -58,6 +58,7 @@ class Place(
   labels: Label[] = []
   capture_mouse: Bool = false
   cross_early: Bool = false
+  seamless_visits: Bool = true
   sky: Sky = Sky.Atmosphere
   movement: Movement = Movement()
 )

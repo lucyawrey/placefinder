@@ -5,7 +5,9 @@ use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::EditableText;
 use bevy::ui_widgets::{Activate, Button, ValueChange};
-use ui::{Drawn, Element, Event, EventKind, FollowLink, Kind, Tree, UiPlugin, UiRoot, Value};
+use ui::{
+    Drawn, Element, Event, EventKind, FollowLink, Kind, Theme, Tree, UiPlugin, UiRoot, Value,
+};
 
 fn texts(app: &mut App, root: Entity) -> Vec<String> {
     let world = app.world_mut();
@@ -43,8 +45,10 @@ fn the_bevy_nodes_follow_the_tree() {
             Node::default(),
             UiRoot {
                 tree,
+                theme: Theme::default(),
                 assets: String::new(),
                 tab_group: 0,
+                see_through: false,
             },
         ))
         .id();
@@ -93,8 +97,10 @@ fn activating_a_link_follows_it_and_activating_a_box_reports_it() {
             Node::default(),
             UiRoot {
                 tree,
+                theme: Theme::default(),
                 assets: String::new(),
                 tab_group: 0,
+                see_through: false,
             },
         ))
         .id();
@@ -143,11 +149,22 @@ fn input_app() -> (App, Entity) {
         UiPlugin,
     ));
     // Tab skips what isn't visible, which these plugins don't work out.
-    app.add_systems(Last, |mut shown: Query<&mut InheritedVisibility>| {
-        shown
-            .iter_mut()
-            .for_each(|mut v| *v = InheritedVisibility::VISIBLE)
-    });
+    app.add_systems(
+        Last,
+        |mut shown: Query<(Entity, &mut InheritedVisibility)>,
+         own: Query<&Visibility>,
+         parents: Query<&ChildOf>| {
+            for (entity, mut inherited) in &mut shown {
+                let hidden = std::iter::once(entity)
+                    .chain(parents.iter_ancestors(entity))
+                    .any(|e| own.get(e).is_ok_and(|v| *v == Visibility::Hidden));
+                *inherited = match hidden {
+                    true => InheritedVisibility::HIDDEN,
+                    false => InheritedVisibility::VISIBLE,
+                };
+            }
+        },
+    );
     let window = app
         .world_mut()
         .spawn((Window::default(), bevy::window::PrimaryWindow))
@@ -163,8 +180,10 @@ fn spawn_root(app: &mut App, tree: Tree, tab_group: i32) -> Entity {
             Node::default(),
             UiRoot {
                 tree,
+                theme: Theme::default(),
                 assets: String::new(),
                 tab_group,
+                see_through: false,
             },
         ))
         .id();
@@ -215,6 +234,27 @@ fn tab_visits_a_lower_tab_group_first_then_the_page() {
     assert_eq!(focused(&app), Some(entity(&app, bar, field)));
     press(&mut app, window, KeyCode::Tab, Key::Tab);
     assert_eq!(focused(&app), Some(entity(&app, page, button)));
+}
+
+#[test]
+fn tab_skips_what_isnt_laid_out() {
+    let (mut app, window) = input_app();
+    let (hidden, _) = one(Kind::Button);
+    let hidden = spawn_root(&mut app, hidden, -1);
+    app.world_mut().get_mut::<Node>(hidden).unwrap().display = Display::None;
+    let (mut tree, group) = one(Kind::Box);
+    tree.update(group, |e| e.hidden = true);
+    let inside = tree.append(group, Element::new(Kind::Button));
+    let after = tree.append(tree.root(), Element::new(Kind::Button));
+    let page = spawn_root(&mut app, tree, 0);
+    press(&mut app, window, KeyCode::Tab, Key::Tab);
+    assert_eq!(focused(&app), Some(entity(&app, page, after)));
+
+    let mut root = app.world_mut().get_mut::<UiRoot>(page).unwrap();
+    root.tree.update(group, |e| e.hidden = false);
+    app.update();
+    press(&mut app, window, KeyCode::Tab, Key::Tab);
+    assert_eq!(focused(&app), Some(entity(&app, page, inside)));
 }
 
 #[test]
@@ -422,4 +462,55 @@ fn space_turns_a_focused_toggle_on_and_off() {
             EventKind::Change(Value::Bool(false))
         ]
     );
+}
+
+#[test]
+fn pressing_a_choice_in_a_row_picks_it() {
+    let (mut app, _) = input_app();
+    let (mut tree, select) = one(Kind::Select);
+    tree.update(select, |e| {
+        e.row = true;
+        e.value = Value::Text("home".into());
+    });
+    let [home, last] = ["home", "last"].map(|value| {
+        let item = Element {
+            value: Value::Text(value.into()),
+            text: value.into(),
+            ..Element::new(Kind::Item)
+        };
+        tree.append(select, item)
+    });
+    let root = spawn_root(&mut app, tree, 0);
+    let filled = |app: &App, id| {
+        let fill = app.world().get::<BackgroundColor>(entity(app, root, id));
+        fill.unwrap().0 != Color::NONE
+    };
+    assert!(filled(&app, home) && !filled(&app, last));
+
+    let entity = entity(&app, root, last);
+    app.world_mut().trigger(Activate { entity });
+    app.update();
+    let picked = Value::Text("last".into());
+    assert_eq!(events(&mut app), [EventKind::Change(picked)]);
+    assert!(!filled(&app, home) && filled(&app, last));
+}
+
+#[test]
+fn a_button_with_only_an_icon_is_named_by_its_tooltip() {
+    let (mut app, _) = input_app();
+    let (mut tree, button) = one(Kind::Box);
+    tree.update(button, |e| {
+        e.pressable = true;
+        e.tooltip = "Back".into();
+    });
+    let icon = Element {
+        icon: Some(ui::IconName::ChevronLeft),
+        ..Element::new(Kind::Icon)
+    };
+    tree.append(button, icon);
+    let root = spawn_root(&mut app, tree, 0);
+    let node = app
+        .world()
+        .get::<AccessibilityNode>(entity(&app, root, button));
+    assert_eq!(node.unwrap().label(), Some("Back"));
 }

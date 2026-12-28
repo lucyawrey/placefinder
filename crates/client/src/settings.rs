@@ -1,32 +1,196 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bevy::log::error;
-use bevy::prelude::{KeyCode, Resource};
+use bevy::prelude::Resource;
 use check_core::modules::MemFiles;
 use place::Address;
 use serde::Deserialize;
+
+use crate::keybinds::{Action, Keybind, Keybinds};
 
 pub const OFFICIAL_HOME: &str = "place://lucyawrey.github.io/placefinder";
 
 const CLASS: &str = include_str!("settings.check");
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 struct File {
     home: Option<String>,
+    start_at_last_place: bool,
+    enter_opens_portals: bool,
+    vr: bool,
+    immersive: bool,
+    vr_preview: bool,
+    portal_load_distance: Option<f32>,
+    opened_portal_distance: Option<f32>,
     menu_panel_width: Option<f32>,
     menu_panel_distance: Option<f32>,
     ui_place_panel_width: Option<f32>,
     ui_place_panel_distance: Option<f32>,
+    settings_key: Option<String>,
+    home_key: Option<String>,
+    immersive_key: Option<String>,
     fly_key: Option<String>,
     noclip_key: Option<String>,
 }
 
+/// The address the Home button goes to.
+#[derive(Resource)]
+pub struct Home(pub String);
+
+impl Default for Home {
+    fn default() -> Self {
+        Home(OFFICIAL_HOME.into())
+    }
+}
+
+/// Whether Enter in the address opens a Portal and Shift+Enter goes there, not the other way around.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct EnterOpens(pub bool);
+
+impl EnterOpens {
+    pub fn turn(&mut self, on: bool, saving: &mut Saving) {
+        self.0 = on;
+        saving.flag("enter_opens_portals", on);
+    }
+}
+
+/// Whether the window shows only the Place, without the top bar.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Immersive(pub bool);
+
+impl Immersive {
+    pub fn turn(&mut self, on: bool, saving: &mut Saving) {
+        self.0 = on;
+        saving.flag("immersive", on);
+    }
+}
+
+/// Whether the window shows the headset's view in VR. That's drawn once more for it, so it's off
+/// unless asked for.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct VrPreview(pub bool);
+
+/// In metres.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct PortalDistances {
+    /// How near the player comes to a Portal that sets no `load_distance` before its destination
+    /// loads.
+    pub load: f32,
+    /// How far from the player a Portal they open stands.
+    pub opened: f32,
+}
+
+impl Default for PortalDistances {
+    fn default() -> Self {
+        PortalDistances {
+            load: 20.0,
+            opened: 2.5,
+        }
+    }
+}
+
 pub struct Settings {
     pub home: String,
+    pub start_at_last_place: bool,
+    pub enter: EnterOpens,
+    /// Whether the last launch in VR found a headset.
+    pub vr: bool,
+    pub immersive: Immersive,
+    pub vr_preview: VrPreview,
+    pub portals: PortalDistances,
     pub panels: PanelSizes,
-    pub fly_keys: FlyKeys,
+    pub keybinds: Keybinds,
+    pub saving: Saving,
+}
+
+/// Writes changed settings to `settings.con`.
+#[derive(Resource, Default)]
+pub struct Saving {
+    /// `None` saves nothing.
+    path: Option<PathBuf>,
+    /// Why the file couldn't be read or written last.
+    pub problem: Option<String>,
+}
+
+impl Saving {
+    pub fn text(&mut self, field: &str, value: &str) {
+        let value = value.replace('\\', "\\\\").replace('"', "\\\"");
+        self.save(field, &format!("\"{value}\""));
+    }
+
+    pub fn flag(&mut self, field: &str, value: bool) {
+        self.save(field, &value.to_string());
+    }
+
+    /// Keeps one decimal.
+    pub fn number(&mut self, field: &str, value: f32) {
+        self.save(field, &format!("{value:.1}"));
+    }
+
+    fn save(&mut self, field: &str, value: &str) {
+        if let Some(path) = &self.path {
+            self.problem = write(path, field, value).err();
+        }
+    }
+}
+
+/// Changes one field, and leaves the file alone if it's broken or would be.
+fn write(path: &Path, field: &str, value: &str) -> Result<(), String> {
+    // Renaming onto a link would replace the link instead of the file it leads to.
+    let path = &path.canonicalize().unwrap_or_else(|_| path.into());
+    let old = read_text(path)?;
+    parse(path, &old)?;
+    let new = with_field(&old, field, value);
+    parse(path, &new)?;
+    replace(path, &new).map_err(|e| e.to_string())
+}
+
+/// Writes a file in one step, so it's never left half written.
+pub fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+    let written = path.with_added_extension("new");
+    std::fs::create_dir_all(path.parent().expect("a file is in a folder"))?;
+    std::fs::write(&written, text)?;
+    std::fs::rename(&written, path)
+}
+
+/// `text` with the field's value replaced on its line, or with a line for it added.
+fn with_field(text: &str, field: &str, value: &str) -> String {
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let old = (line.trim_start().strip_prefix(field))
+            .and_then(|rest| rest.trim_start().strip_prefix('='))
+            .map(str::trim_start);
+        if let Some(old) = old {
+            let at = start + line.len() - old.len();
+            return format!("{}{value}{}", &text[..at], &old[value_end(old)..])
+                + &text[start + line.len()..];
+        }
+        start += line.len();
+    }
+    let gap = if text.is_empty() || text.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    format!("{text}{gap}{field} = {value}\n")
+}
+
+/// Where a string or number at the start of `text` ends.
+fn value_end(text: &str) -> usize {
+    let Some(string) = text.strip_prefix('"') else {
+        return text
+            .find(|c: char| c.is_whitespace() || c == ',' || c == '/')
+            .unwrap_or(text.len());
+    };
+    let mut escaped = false;
+    let end = string.find(|c| {
+        let ends = c == '"' && !escaped;
+        escaped = c == '\\' && !escaped;
+        ends
+    });
+    end.map_or(text.len(), |end| end + 2)
 }
 
 /// The VR panel's size and distance from the head: the menu panel in Places with a scene, and
@@ -59,62 +223,68 @@ pub struct PanelSize {
     pub distance: f32,
 }
 
-/// The keys that turn flying on and off, and noclip while flying.
-#[derive(Resource, Clone, Copy, Debug, PartialEq)]
-pub struct FlyKeys {
-    pub fly: KeyCode,
-    pub noclip: KeyCode,
-}
-
-impl Default for FlyKeys {
-    fn default() -> Self {
-        FlyKeys {
-            fly: KeyCode::KeyF,
-            noclip: KeyCode::KeyV,
-        }
-    }
-}
-
 /// The settings in `settings.con` in the OS's config folder. Anything unset, or broken, is the
 /// default, and the home is then the official one.
 pub fn read() -> Settings {
     match crate::folders::config() {
         Some(folder) => read_from(&folder.join("settings.con")),
-        None => from_file(File::default(), Path::new("")),
+        None => from_file(defaults(), Path::new("")),
     }
 }
 
-fn read_from(path: &Path) -> Settings {
-    let file = match std::fs::read_to_string(path) {
-        Ok(text) => parse(path, &text),
-        Err(e) if e.kind() == ErrorKind::NotFound => File::default(),
-        Err(e) => {
-            error!("couldn't read {}: {e}", path.display());
-            File::default()
-        }
-    };
-    from_file(file, path)
+/// Whether to start in VR without being asked to. The rest is read once the log is set up, which
+/// VR has to be decided before.
+pub fn starts_in_vr() -> bool {
+    let path = crate::folders::config().map(|folder| folder.join("settings.con"));
+    path.is_some_and(|path| {
+        let file = read_text(&path).and_then(|text| parse(&path, &text));
+        file.is_ok_and(|file| file.vr)
+    })
 }
 
-fn parse(path: &Path, text: &str) -> File {
+fn defaults() -> File {
+    parse(Path::new("settings.con"), "").expect("every setting has a default")
+}
+
+fn read_from(path: &Path) -> Settings {
+    let (file, problem) = match read_text(path).and_then(|text| parse(path, &text)) {
+        Ok(file) => (file, None),
+        Err(e) => {
+            error!("couldn't read {}: {e}", path.display());
+            (defaults(), Some(e))
+        }
+    };
+    let mut settings = from_file(file, path);
+    settings.saving = Saving {
+        path: Some(path.into()),
+        problem,
+    };
+    settings
+}
+
+/// The file's text, empty if there's no file.
+fn read_text(path: &Path) -> Result<String, String> {
+    match std::fs::read_to_string(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        read => read.map_err(|e| e.to_string()),
+    }
+}
+
+fn parse(path: &Path, text: &str) -> Result<File, String> {
     let files = MemFiles(HashMap::from([(
         "settings/settings.check".into(),
         CLASS.into(),
     )]));
-    match check_serde::from_str_with_class::<File>(
+    check_serde::from_str_with_class::<File>(
         &files,
         "settings/",
         "settings",
         &path.display().to_string(),
         text,
         "settings.Settings",
-    ) {
-        Ok((file, _)) => file,
-        Err(e) => {
-            error!("invalid {}: {e}", path.display());
-            File::default()
-        }
-    }
+    )
+    .map(|(file, _)| file)
+    .map_err(|e| e.to_string())
 }
 
 fn from_file(file: File, path: &Path) -> Settings {
@@ -135,13 +305,41 @@ fn from_file(file: File, path: &Path) -> Settings {
         }
         None => default,
     };
+    let portals = PortalDistances::default();
     let size = |name: &str, width, distance, default: PanelSize| PanelSize {
         width: length(&format!("{name}_width"), width, default.width),
         distance: length(&format!("{name}_distance"), distance, default.distance),
     };
     Settings {
         home,
-        fly_keys: fly_keys(file.fly_key, file.noclip_key, path),
+        start_at_last_place: file.start_at_last_place,
+        enter: EnterOpens(file.enter_opens_portals),
+        vr: file.vr,
+        immersive: Immersive(file.immersive),
+        vr_preview: VrPreview(file.vr_preview),
+        saving: Saving::default(),
+        keybinds: keybinds(
+            [
+                file.settings_key,
+                file.home_key,
+                file.immersive_key,
+                file.fly_key,
+                file.noclip_key,
+            ],
+            path,
+        ),
+        portals: PortalDistances {
+            load: length(
+                "portal_load_distance",
+                file.portal_load_distance,
+                portals.load,
+            ),
+            opened: length(
+                "opened_portal_distance",
+                file.opened_portal_distance,
+                portals.opened,
+            ),
+        },
         panels: PanelSizes {
             menu: size(
                 "menu_panel",
@@ -159,45 +357,28 @@ fn from_file(file: File, path: &Path) -> Settings {
     }
 }
 
-fn fly_keys(fly: Option<String>, noclip: Option<String>, path: &Path) -> FlyKeys {
-    let default = FlyKeys::default();
-    let key = |name: &str, letter: Option<String>, default| match letter {
-        Some(letter) => free_key(&letter).unwrap_or_else(|| {
+/// The defaults, with what the file sets in place of them.
+fn keybinds(set: [Option<String>; 5], path: &Path) -> Keybinds {
+    let read = set.each_ref().map(|text| Keybind::read(text.as_ref()?));
+    let binds = Keybinds::with(read);
+    for (action, text) in Action::ALL.into_iter().zip(set) {
+        let Some(text) = text else { continue };
+        if Keybind::read(&text) != Some(binds.get(action)) {
             error!(
-                "{name} in {} must be a letter other than W, A, S or D, not {letter:?}",
+                "{} in {} can't be used, or another control has it: {text:?}",
+                action.field(),
                 path.display()
             );
-            default
-        }),
-        None => default,
-    };
-    let keys = FlyKeys {
-        fly: key("fly_key", fly, default.fly),
-        noclip: key("noclip_key", noclip, default.noclip),
-    };
-    if keys.fly == keys.noclip {
-        error!("fly_key and noclip_key in {} are the same", path.display());
-        return default;
+        }
     }
-    keys
-}
-
-/// The key for a letter that walking doesn't use.
-fn free_key(letter: &str) -> Option<KeyCode> {
-    use KeyCode::*;
-    let free = [
-        KeyB, KeyC, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ,
-        KeyR, KeyT, KeyU, KeyV, KeyX, KeyY, KeyZ,
-    ];
-    let name = format!("Key{}", letter.to_ascii_uppercase());
-    free.into_iter().find(|key| format!("{key:?}") == name)
+    binds
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn read_text(name: &str, text: Option<&str>) -> Settings {
+    fn settings_from(name: &str, text: Option<&str>) -> Settings {
         let dir = std::env::temp_dir().join(format!("placefinder-settings-test-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -209,7 +390,7 @@ mod tests {
     }
 
     fn home_from(name: &str, text: Option<&str>) -> String {
-        read_text(name, text).home
+        settings_from(name, text).home
     }
 
     #[test]
@@ -234,25 +415,31 @@ mod tests {
     }
 
     #[test]
-    fn flying_uses_the_letters_set_or_its_own_when_they_cant_be_used() {
+    fn keys_are_the_ones_set_or_the_usual_ones_when_they_cant_be_used() {
         let keys = |text: &str| {
-            let keys = read_text("fly-keys", Some(text)).fly_keys;
-            (keys.fly, keys.noclip)
+            let binds = settings_from("keys", Some(text)).keybinds;
+            [Action::Fly, Action::Noclip].map(|action| binds.get(action).to_string())
         };
-        let default = (KeyCode::KeyF, KeyCode::KeyV);
-        assert_eq!(keys(""), default);
-        let set = keys("fly_key = \"g\"\nnoclip_key = \"N\"");
-        assert_eq!(set, (KeyCode::KeyG, KeyCode::KeyN));
-        for bad in ["W", "FF", "", "1"] {
+        assert_eq!(keys(""), ["F", "V"]);
+        assert_eq!(
+            keys("fly_key = \"g\"\nnoclip_key = \"Ctrl+N\""),
+            ["G", "Ctrl+N"]
+        );
+        for bad in ["W", "FF", ""] {
             let text = format!("fly_key = {bad:?}\nnoclip_key = \"N\"");
-            assert_eq!(keys(&text), (KeyCode::KeyF, KeyCode::KeyN), "{bad}");
+            assert_eq!(keys(&text), ["F", "N"], "{bad}");
         }
-        assert_eq!(keys("fly_key = \"V\""), default);
+        assert_eq!(keys("fly_key = \"V\""), ["F", "V"]);
+        // Each has the other's default, or one does.
+        for [fly, noclip] in [["V", "F"], ["V", "N"]] {
+            let text = format!("fly_key = {fly:?}\nnoclip_key = {noclip:?}");
+            assert_eq!(keys(&text), [fly, noclip]);
+        }
     }
 
     #[test]
     fn panel_sizes_default_unless_set_above_zero() {
-        let panels = read_text(
+        let panels = settings_from(
             "panels",
             Some("menu_panel_width = 2.0\nui_place_panel_distance = -1.0"),
         )
@@ -261,5 +448,45 @@ mod tests {
         assert_eq!(panels.menu.width, 2.0);
         assert_eq!(panels.menu.distance, default.menu.distance);
         assert_eq!(panels.ui_place, default.ui_place);
+    }
+
+    #[test]
+    fn portal_distances_default_unless_set_above_zero() {
+        let text = "portal_load_distance = 35.0\nopened_portal_distance = -1.0\n";
+        let portals = settings_from("portal-distances", Some(text)).portals;
+        let default = PortalDistances::default();
+        assert_eq!((portals.load, portals.opened), (35.0, default.opened));
+    }
+
+    #[test]
+    fn saving_a_field_keeps_the_rest_of_the_file() {
+        let saved = |name: &str, text: Option<&str>| {
+            let mut saving = settings_from(name, text).saving;
+            saving.text("home", r"C:\a");
+            saving.number("menu_panel_width", 0.9);
+            assert_eq!(saving.problem, None);
+            std::fs::read_to_string(saving.path.unwrap()).unwrap()
+        };
+        let new = "home = \"C:\\\\a\"\nmenu_panel_width = 0.9\n";
+        assert_eq!(saved("save-new", None), new);
+        assert_eq!(
+            saved(
+                "save-old",
+                Some(
+                    "// Mine\nfly_key = \"G\"\n  home = \"place://a.com\" // work\nmenu_panel_width = 2"
+                )
+            ),
+            "// Mine\nfly_key = \"G\"\n  home = \"C:\\\\a\" // work\nmenu_panel_width = 0.9"
+        );
+    }
+
+    #[test]
+    fn a_broken_file_isnt_overwritten() {
+        let mut saving = settings_from("save-broken", Some("home = 3")).saving;
+        assert!(saving.problem.is_some());
+        saving.text("fly_key", "G");
+        assert!(saving.problem.is_some());
+        let text = std::fs::read_to_string(saving.path.unwrap()).unwrap();
+        assert_eq!(text, "home = 3");
     }
 }

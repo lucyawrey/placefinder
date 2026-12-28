@@ -224,10 +224,11 @@ mod tests {
         pressed["structuredContent"]["hit"].clone()
     }
 
-    /// Runs the app until the travel it's on ends.
+    /// Runs the app until the travel it's on ends and the top bar shows that, a frame later.
     fn finish(app: &mut App) {
         for _ in 0..4000 {
             if app.world().resource::<Status>().loading.is_none() {
+                app.update();
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -306,8 +307,8 @@ mod tests {
         let (mut app, port) = mcp_app();
         resize(&mut app, 1280, 10, 1.0);
         app.update();
-        let go = find(&mut app, port, "Button", Text::go_button.get());
-        assert_eq!(go["press_at"], Value::Null, "{go}");
+        let home = find(&mut app, port, "Button", Text::home.get());
+        assert_eq!(home["press_at"], Value::Null, "{home}");
     }
 
     #[test]
@@ -347,6 +348,30 @@ mod tests {
     }
 
     #[test]
+    fn a_long_address_shows_its_start_unless_the_caret_is_further_along() {
+        let (mut app, port) = mcp_app();
+        resize(&mut app, 700, 600, 1.0);
+        load(&mut app, port, "materials/emissive-strength");
+        press(&mut app, port, "TextInput", "");
+        let address = app.world().resource::<InputFocus>().get().unwrap();
+        let offset = |app: &mut App| {
+            (0..3).for_each(|_| app.update());
+            let input = app.world().get::<EditableText>(address).unwrap();
+            input.viewport.offset
+        };
+        assert_eq!(offset(&mut app), Vec2::ZERO);
+        let mut input = app.world_mut().get_mut::<EditableText>(address).unwrap();
+        let selected = input.editor().raw_selection().text_range();
+        assert_eq!(selected, 0..input.value().to_string().len());
+
+        input.queue_edit(TextEdit::TextEnd(false));
+        let end = offset(&mut app);
+        assert!(end.x > 0.0 && end.y == 0.0, "{end}");
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        assert_eq!(offset(&mut app), Vec2::ZERO);
+    }
+
+    #[test]
     fn typing_an_address_travels_there_or_says_why_not() {
         let (mut app, port) = mcp_app();
         load(&mut app, port, "ui-test");
@@ -359,7 +384,7 @@ mod tests {
         finish(&mut app);
         assert_eq!(current(&app), example("meadow"));
 
-        press(&mut app, port, "Button", Text::go_button.get());
+        press(&mut app, port, "Button", Text::reload.get());
         finish(&mut app);
         press(&mut app, port, "TextInput", "");
         call(

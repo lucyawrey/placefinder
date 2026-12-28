@@ -213,6 +213,19 @@ pub fn lift(world: &World, at: Vec3) -> Vec3 {
     feet
 }
 
+/// Whether a player's body has room with its feet here, neither touching nor inside anything.
+pub fn fits(world: &World, settings: &Settings, feet: Vec3) -> bool {
+    let pose = Body { world, settings }.pose(feet);
+    let body = Capsule::new_y(
+        settings.height / 2.0 - settings.radius,
+        settings.radius - SKIN,
+    );
+    let touches = world.solids().any(|solid| {
+        query::distance(&pose, &body, &Pose::IDENTITY, solid).is_ok_and(|d| d.distance == 0.0)
+    });
+    !touches && lift(world, pose.translation) == pose.translation
+}
+
 /// Advances the player by `dt` seconds.
 pub fn step(world: &World, settings: &Settings, state: State, input: Input, dt: f32) -> State {
     let state = match world.solids().next() {
@@ -241,6 +254,25 @@ pub fn shift(world: &World, settings: &Settings, state: State, by: Vec3) -> Stat
         }
     };
     State { feet, ..state }
+}
+
+/// Where walking straight `across` from `feet` leads, if nothing is in the way and there's ground
+/// all along.
+pub fn path(world: &World, settings: &Settings, feet: Vec3, across: Vec3) -> Option<Vec3> {
+    let body = Body { world, settings };
+    let steps = (across.length() / settings.radius).ceil();
+    let step = across / steps;
+    let mut at = feet;
+    for _ in 0..steps as usize {
+        let next = body.walk(at, step);
+        let gone = Vec3::new(next.x - at.x, 0.0, next.z - at.z);
+        if gone.distance(step) > SKIN {
+            return None;
+        }
+        let (drop, _) = body.ground(next, settings.step_height)?;
+        at = next - Vec3::Y * drop;
+    }
+    Some(at)
 }
 
 /// Moves the player at `velocity`, free of gravity: colliding with `world`, or through everything

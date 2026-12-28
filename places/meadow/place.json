@@ -1,9 +1,9 @@
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "name": "Meadow",
   "scene": "scene.glb",
   "capture_mouse": true,
-  "spawn": { "center": [0, 0, 4] },
+  "spawn": { "portal": "home" },
   "portals": [
     { "target": "..#meadow", "name": "home", "center": [0, 1, -6], "size": [1.5, 2], "load_distance": "Unlimited" }
   ]

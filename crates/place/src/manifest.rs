@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::RangeInclusive;
-use std::sync::LazyLock;
 
 use check_core::modules::MemFiles;
 use serde::ser::SerializeStruct;
@@ -10,24 +9,9 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::Text;
 
 /// The manifest version this client reads: manifests with the same `x.y` and any `z`.
-pub const VERSION: &str = "0.3.0";
+pub const VERSION: &str = "0.4.0";
 
 const CLASS: &str = include_str!("place.check");
-
-/// What `place.check` gives a Portal that sets no `load_distance`.
-pub static DEFAULT_LOAD_DISTANCE: LazyLock<LoadDistance> = LazyLock::new(|| {
-    let bare = "target = \"\"\ncenter = (0.0, 0.0, 0.0)\nsize = (1.0, 1.0)";
-    let (portal, _): (Portal, _) = check_serde::from_str_with_class(
-        &class_files(),
-        "place/",
-        "place",
-        "portal.con",
-        bare,
-        "place.Portal",
-    )
-    .expect("place.check reads a bare Portal");
-    portal.load_distance
-});
 
 fn class_files() -> MemFiles {
     MemFiles(HashMap::from([("place/place.check".into(), CLASS.into())]))
@@ -51,6 +35,9 @@ pub struct Manifest {
     pub capture_mouse: bool,
     /// Whether players can walk into this Place's Portals before their destinations are ready.
     pub cross_early: bool,
+    /// Whether other Places' seamless Portals to this one show it, and players walk straight in.
+    /// Never for a Place with only a UI.
+    pub seamless_visits: bool,
     pub sky: Sky,
     pub movement: Movement,
 }
@@ -157,12 +144,14 @@ pub struct Portal {
     /// Replaces the target Place's name on the Portal's sign.
     pub label: Option<String>,
     pub show_label: Sides,
-    /// Whether the destination loads ahead and shows through the Portal.
-    pub see_through: bool,
+    /// Whether the destination loads ahead and shows through the Portal, if it allows seamless
+    /// visits.
+    pub seamless: bool,
     /// Replaces the Place's own `cross_early`.
     pub cross_early: Option<bool>,
     pub back: Back,
-    pub load_distance: LoadDistance,
+    /// `None` leaves it to the player's setting.
+    pub load_distance: Option<LoadDistance>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -296,7 +285,7 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
         return Err(ManifestError::PortalSize(bad));
     }
     for portal in &manifest.portals {
-        if let LoadDistance::Within { metres } = portal.load_distance
+        if let Some(LoadDistance::Within { metres }) = portal.load_distance
             && metres <= 0.0
         {
             return Err(ManifestError::LoadDistance(metres));
@@ -334,6 +323,7 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
                 return Err(ManifestError::NeedsScene(field));
             }
             manifest.capture_mouse = false;
+            manifest.seamless_visits = false;
         }
     }
     Ok((manifest, class.as_deref() == Some("place.Place")))

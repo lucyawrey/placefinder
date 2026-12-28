@@ -2,14 +2,19 @@ use std::collections::HashMap;
 
 use accesskit::{Node as Access, Role, Toggled};
 use bevy::a11y::AccessibilityNode;
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::input::keyboard::KeyboardInput;
 use bevy::input_focus::tab_navigation::{NavAction, TabGroup, TabIndex, TabNavigationPlugin};
 use bevy::input_focus::{
-    FocusCause, FocusedInput, InputFocus, InputFocusPlugin, InputFocusVisible,
+    FocusCause, FocusLost, FocusedInput, InputFocus, InputFocusPlugin, InputFocusVisible,
 };
 use bevy::picking::hover::Hovered;
+use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
-use bevy::text::{EditableText, FontSize, TextCursorStyle};
+use bevy::text::{
+    EditableText, EditableTextSystems, FontSize, FontSource, FontWeight, LineHeight,
+    TextCursorStyle, TextEdit,
+};
 use bevy::ui::{Checked, InteractionDisabled, OverrideClip, Pressed, UiSystems};
 use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
 use bevy::ui_widgets::{
@@ -22,6 +27,8 @@ use bevy::ui_widgets::{
 use crate::element::{
     self, Align, Direction, Element, Justify, Kind, Length, Position, Scroll, Space, Value,
 };
+use crate::icon;
+use crate::theme::Theme;
 use crate::tree::{Id, Tree};
 
 /// Draws each `UiRoot`'s tree with Bevy UI, redrawing only what changed.
@@ -37,6 +44,8 @@ impl Plugin for UiPlugin {
         }
         app.add_message::<FollowLink>()
             .add_message::<Event>()
+            .init_resource::<LastPress>()
+            .add_systems(Startup, icon::load)
             .add_systems(
                 PostUpdate,
                 (
@@ -47,15 +56,61 @@ impl Plugin for UiPlugin {
                     show_focus,
                     scroll_to_focus,
                     show_scrollbars,
+                    show_tooltip,
+                    skip_hidden,
                 )
                     .chain()
-                    .before(UiSystems::Prepare),
+                    .before(UiSystems::Prepare)
+                    .before(VisibilitySystems::VisibilityPropagate),
             )
+            .add_systems(PostUpdate, select_from_end.before(EditableTextSystems))
+            .add_observer(note_press)
+            .add_observer(undo_press)
+            .add_observer(right_click)
             .add_observer(activate)
+            .add_observer(show_start)
             .add_observer(submit)
             .add_observer(toggle)
             .add_observer(slide)
+            .add_observer(slider_released)
             .add_observer(open_select);
+    }
+}
+
+/// Makes what isn't laid out invisible as well, since Tab only skips what's invisible.
+fn skip_hidden(
+    mut nodes: Query<(&Node, &mut Visibility), (Changed<Node>, Or<(With<UiRoot>, With<Draws>)>)>,
+) {
+    for (node, mut visibility) in &mut nodes {
+        visibility.set_if_neq(match node.display {
+            Display::None => Visibility::Hidden,
+            _ => Visibility::Inherited,
+        });
+    }
+}
+
+/// A text input that loses focus goes back to showing the start of its text. Setting its scroll
+/// offset wouldn't last, since Bevy queues edits then too, and each one scrolls to the caret.
+fn show_start(lost: On<FocusLost>, mut inputs: Query<&mut EditableText>) {
+    if let Ok(mut input) = inputs.get_mut(lost.event_target()) {
+        input.queue_edit(TextEdit::TextStart(false));
+    }
+}
+
+/// Selecting everything on focus ends at the start of the text, so that's the part that shows. Bevy
+/// ends at the end, and scrolls there.
+fn select_from_end(mut inputs: Query<&mut EditableText, With<SelectAllOnFocus>>) {
+    for mut input in &mut inputs {
+        let collapsed = input.editor().raw_selection().is_collapsed();
+        let all = input.pending_edits.iter().position(|edit| match edit {
+            TextEdit::SelectAll => true,
+            TextEdit::SelectAllIfCollapsed => collapsed,
+            _ => false,
+        });
+        if let Some(at) = all {
+            let backward = [TextEdit::TextEnd(false), TextEdit::TextStart(true)];
+            input.pending_edits.splice(at..=at, backward);
+        }
     }
 }
 
@@ -63,10 +118,13 @@ impl Plugin for UiPlugin {
 #[derive(Component)]
 pub struct UiRoot {
     pub tree: Tree,
+    pub theme: Theme,
     /// What images' `src` is joined to for loading: an asset path ending in `/`.
     pub assets: String,
     /// Where its elements come in Tab order: groups with lower numbers come first.
     pub tab_group: i32,
+    /// Whether what's behind shows between its elements, instead of the theme's background.
+    pub see_through: bool,
 }
 
 /// A link was followed. The client decides what its target means.
@@ -87,8 +145,12 @@ pub struct Event {
 pub enum EventKind {
     /// A pressable element was pressed.
     Activate,
+    /// A pressable element was right-clicked, here in the window, in logical pixels.
+    RightClick(Vec2),
     /// A control's value changed: typing in a text input, or using a toggle, select or slider.
     Change(Value),
+    /// A slider was let go, or moved without dragging, at this value.
+    Settle(f32),
     /// Enter was pressed in a text input, which holds this text.
     Submit(String),
 }
@@ -136,26 +198,30 @@ enum Shape {
     Plain,
     /// The scrolling area, the box inside it holding the children, then a scrollbar for each axis.
     Scroll(Scroll),
-    /// The box that shows the state, then the text.
+    /// The box that shows the state, the text, then a switch's knob, inside the box.
     Toggle,
-    /// The thumb.
+    /// The line, the part of it before the thumb, then the thumb. The first two only if rounded.
     Slider,
     /// The chosen item's text, then the popup list.
     Select,
+    /// An item in a row: its icon, then its text.
+    Choice,
 }
 
 impl Shape {
-    fn of(element: &Element) -> Shape {
+    fn of(tree: &Tree, id: Id) -> Shape {
+        let element = tree.element(id);
         match (element.kind, element.scroll) {
             (Kind::Box, Some(scroll)) => Shape::Scroll(scroll),
             (Kind::Toggle, _) => Shape::Toggle,
             (Kind::Slider, _) => Shape::Slider,
-            (Kind::Select, _) => Shape::Select,
+            (Kind::Select, _) if !element.row => Shape::Select,
+            (Kind::Item, _) if in_row(tree, id) => Shape::Choice,
             _ => Shape::Plain,
         }
     }
 
-    fn parts(self, entity: Entity, commands: &mut Commands) -> Vec<Entity> {
+    fn parts(self, entity: Entity, theme: &Theme, commands: &mut Commands) -> Vec<Entity> {
         let mut part = |bundle: Node| commands.spawn((bundle, ChildOf(entity))).id();
         match self {
             Shape::Plain => vec![],
@@ -188,7 +254,7 @@ impl Shape {
                                     border_radius: BorderRadius::all(px(BAR / 2.0)),
                                     ..default()
                                 },
-                                BackgroundColor(color(element::Color::Muted)),
+                                BackgroundColor(theme.color(element::Color::Muted)),
                             )],
                         ))
                         .id();
@@ -196,11 +262,16 @@ impl Shape {
                 }
                 parts
             }
-            Shape::Toggle => vec![part(Node::default()), part(Node::default())],
+            Shape::Toggle => {
+                let mut parts = vec![part(Node::default()), part(Node::default())];
+                parts.push(commands.spawn((Node::default(), ChildOf(parts[0]))).id());
+                parts
+            }
+            Shape::Choice => vec![part(Node::default()), part(Node::default())],
             Shape::Slider => {
-                let thumb = part(Node::default());
-                commands.entity(thumb).insert(SliderThumb);
-                vec![thumb]
+                let parts: Vec<_> = (0..3).map(|_| part(Node::default())).collect();
+                commands.entity(parts[2]).insert(SliderThumb);
+                parts
             }
             Shape::Select => {
                 let label = part(Node::default());
@@ -208,7 +279,7 @@ impl Shape {
                 let below = |side| PopoverPlacement {
                     side,
                     align: PopoverAlign::Start,
-                    gap: Space::Xs.px(),
+                    gap: theme.space(Space::Xxs),
                 };
                 commands.entity(popup).insert((
                     MenuPopup::default(),
@@ -217,7 +288,7 @@ impl Shape {
                     OverrideClip,
                     Popover {
                         positions: vec![below(PopoverSide::Bottom), below(PopoverSide::Top)],
-                        window_margin: Space::M.px(),
+                        window_margin: theme.space(Space::S),
                     },
                 ));
                 vec![label, popup]
@@ -235,6 +306,12 @@ const SELECT_LAYER: i32 = 100;
 /// A slider thumb's width, in pixels.
 const THUMB: f32 = 16.0;
 
+/// How thick a rounded slider's line is, in pixels.
+const LINE: f32 = 4.0;
+
+/// How long an element is hovered before its tooltip shows, in seconds.
+const TOOLTIP_DELAY: f32 = 0.5;
+
 #[derive(Component)]
 pub(crate) struct Draws {
     pub(crate) root: Entity,
@@ -246,7 +323,10 @@ fn start(new: Query<(Entity, &UiRoot), Added<UiRoot>>, mut commands: Commands) {
         commands.entity(root).insert((
             Drawn::default(),
             TabGroup::new(ui.tab_group),
-            BackgroundColor(color(element::Color::Background)),
+            BackgroundColor(match ui.see_through {
+                true => Color::NONE,
+                false => ui.theme.color(element::Color::Background),
+            }),
         ));
     }
 }
@@ -296,22 +376,30 @@ fn draw(
             .flatten()
             .filter(|&id| ui.tree.element(id).kind == Kind::Select)
             .collect();
+        // An item in a row looks chosen or not, by its select's value.
+        let choices: Vec<Id> = selects
+            .iter()
+            .filter(|&&id| ui.tree.element(id).row)
+            .flat_map(|&id| ui.tree.children(id))
+            .copied()
+            .collect();
         changes.updated.extend(selects);
+        changes.updated.extend(choices);
         let mut stale = Vec::new();
         for &id in &changes.updated {
-            let shape = Shape::of(ui.tree.element(id));
+            let shape = Shape::of(&ui.tree, id);
             let drawing = drawn.0.entry(id).or_insert_with(|| {
                 let entity = commands.spawn(Draws { root, id }).id();
                 Drawing {
                     entity,
                     shape,
-                    parts: shape.parts(entity, &mut commands),
+                    parts: shape.parts(entity, &ui.theme, &mut commands),
                 }
             });
             if drawing.shape != shape {
                 stale.append(&mut drawing.parts);
                 drawing.shape = shape;
-                drawing.parts = shape.parts(drawing.entity, &mut commands);
+                drawing.parts = shape.parts(drawing.entity, &ui.theme, &mut commands);
                 changes.reordered.insert(id);
             }
             let image = &ui.tree.element(id).src;
@@ -325,7 +413,15 @@ fn draw(
                     focused: focus.get() == Some(drawing.entity),
                 },
             );
-            draw_element(&mut commands, drawing, &ui.tree, id, image, current);
+            draw_element(
+                &mut commands,
+                drawing,
+                &ui.tree,
+                &ui.theme,
+                id,
+                image,
+                current,
+            );
         }
         for parent in changes.reordered {
             let children: Vec<Entity> = ui
@@ -407,6 +503,7 @@ fn draw_element(
     commands: &mut Commands,
     drawing: &Drawing,
     tree: &Tree,
+    theme: &Theme,
     id: Id,
     image: Option<Handle<Image>>,
     current: Current,
@@ -418,52 +515,111 @@ fn draw_element(
         hovered: current.hovered,
         disabled: element.disabled,
     };
+    let chosen = drawing.shape == Shape::Choice && is_chosen(tree, id);
     let font = TextFont {
-        font_size: FontSize::Px(tree.font_size(id).px()),
+        font: match kind {
+            Kind::Icon => FontSource::family(icon::FAMILY),
+            _ => theme.font(tree.font(id)),
+        },
+        font_size: FontSize::Px(theme.text_size(tree.font_size(id))),
+        weight: match tree.bold(id) || chosen {
+            true => FontWeight::BOLD,
+            false => FontWeight::NORMAL,
+        },
         ..default()
     };
-    let words = (font, TextColor(look.shade(color(text_color(tree, id)))));
+    let words = (font, TextColor(look.shade(text_color(tree, theme, id))));
     let inline = tree
         .parent(id)
         .is_some_and(|p| tree.element(p).kind == Kind::Text);
     let node = match drawing.shape {
         Shape::Scroll(scroll) => {
-            let (outer, area, inner) = scroll_nodes(node(element), scroll);
+            let (outer, area, inner) = scroll_nodes(node(element, theme), scroll);
             commands.entity(drawing.parts[0]).insert(area);
             commands.entity(drawing.parts[1]).insert(inner);
             outer
         }
-        _ => node(element),
+        Shape::Choice => Node {
+            flex_direction: FlexDirection::Row,
+            flex_grow: 1.0,
+            flex_basis: px(0),
+            column_gap: px(theme.space(Space::S)),
+            padding: UiRect::axes(px(theme.space(Space::S)), px(theme.space(Space::Xs))),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            border_radius: BorderRadius::all(px(theme.control_radius)),
+            ..default()
+        },
+        _ => node(element, theme),
     };
-    draw_parts(commands, drawing, tree, id, look, &words);
+    draw_parts(commands, drawing, tree, theme, id, look, &words);
+    let fill = match element.background {
+        None if element.quiet && (look.pressed || look.hovered) => {
+            theme.color(element::Color::Raised)
+        }
+        None if element.quiet => Color::NONE,
+        None if chosen => theme.color(element::Color::Line),
+        None if drawing.shape == Shape::Choice => Color::NONE,
+        _ => background(element, theme),
+    };
+    let words_inside = matches!(kind, Kind::Text | Kind::Button | Kind::Link)
+        || (kind == Kind::Item && drawing.shape != Shape::Choice);
+    // A quiet element's fill is what shows it's hovered.
+    let fill_look = Look {
+        hovered: look.hovered && !element.quiet,
+        ..look
+    };
     let mut entity = commands.entity(drawing.entity);
     if inline {
         entity.insert(TextSpan::new(element.words()));
     } else {
         entity.insert((
             node,
-            BackgroundColor(look.shade(background(element))),
-            BorderColor::all(element.border_color.map_or(Color::NONE, color)),
+            BackgroundColor(fill_look.shade(fill)),
+            BorderColor::all(element.border_color.map_or(Color::NONE, |c| theme.color(c))),
         ));
-        if matches!(kind, Kind::Text | Kind::Button | Kind::Link | Kind::Item) {
+        if words_inside {
             entity.insert(Text::new(element.text.clone()));
         }
+        let fill = fill_look.shade(fill);
+        let mut shadows = vec![];
+        if element.shadow {
+            shadows.push(ShadowStyle {
+                color: Color::BLACK.with_alpha(0.25),
+                x_offset: px(0),
+                y_offset: px(8),
+                spread_radius: px(0),
+                blur_radius: px(24),
+            });
+        }
+        // Bevy fills only up to the border's inner edge, so on rounded corners what's behind shows
+        // through between the two. This puts the fill under half of the border as well.
+        if let Some(border) = element.border.filter(|_| fill.is_fully_opaque()) {
+            shadows.push(ShadowStyle {
+                color: fill,
+                x_offset: px(0),
+                y_offset: px(0),
+                spread_radius: px(-theme.space(border)),
+                blur_radius: px(0.25),
+            });
+        }
+        if shadows.is_empty() {
+            entity.remove::<BoxShadow>();
+        } else {
+            entity.insert(BoxShadow(shadows));
+        }
     }
-    if inline
-        || matches!(
-            kind,
-            Kind::Text | Kind::Button | Kind::Link | Kind::TextInput | Kind::Item
-        )
-    {
+    if inline || words_inside || matches!(kind, Kind::TextInput | Kind::Icon) {
         entity.insert(words);
     }
     match kind {
         Kind::TextInput => {
+            let [red, green, blue] = theme.selection;
             entity.insert((
                 Editable,
                 TextCursorStyle {
-                    color: color(element::Color::Foreground),
-                    selection_color: color(element::Color::Accent),
+                    color: theme.color(element::Color::Foreground),
+                    selection_color: Color::srgb_u8(red, green, blue),
                     ..default()
                 },
             ));
@@ -471,12 +627,13 @@ fn draw_element(
             let value = element.value.text().to_string();
             match current.text {
                 None => {
-                    entity.insert(EditableText::new(value));
+                    entity.insert((EditableText::new(value), TextLayout::no_wrap()));
                 }
                 Some(shown) if !current.focused && shown != value => {
-                    entity
-                        .entry::<EditableText>()
-                        .and_modify(move |mut text| text.editor_mut().set_text(&value));
+                    entity.entry::<EditableText>().and_modify(move |mut text| {
+                        text.editor_mut().set_text(&value);
+                        text.queue_edit(TextEdit::TextStart(false));
+                    });
                 }
                 Some(_) => {}
             }
@@ -485,6 +642,12 @@ fn draw_element(
             } else {
                 entity.remove::<SelectAllOnFocus>();
             }
+        }
+        Kind::Icon => {
+            entity.insert((
+                Text::new(element.icon.map(|i| i.glyph()).unwrap_or_default()),
+                LineHeight::RelativeToFont(1.0),
+            ));
         }
         Kind::Image => {
             entity.insert(ImageNode::new(image.unwrap_or_default()));
@@ -515,10 +678,10 @@ fn draw_element(
                 SliderStep(step),
             ));
         }
-        Kind::Select => {
+        Kind::Select if !element.row => {
             entity.insert(MenuButton);
         }
-        Kind::Item => {
+        Kind::Item if drawing.shape != Shape::Choice => {
             entity.insert(MenuItem);
         }
         _ => {}
@@ -528,17 +691,23 @@ fn draw_element(
         entity.insert(AccessibilityNode(access));
     }
     // A select's button is pressed to open it.
-    if element.pressable() || kind == Kind::Select {
+    let opens = drawing.shape == Shape::Select;
+    if element.pressable() || opens || drawing.shape == Shape::Choice {
         entity.insert(Pressable);
     } else {
         entity.remove::<Pressable>();
     }
-    if element.pressable() || matches!(kind, Kind::Toggle | Kind::Select | Kind::Item) {
-        entity.insert(Hovered::default());
+    if element.pressable()
+        || opens
+        || matches!(kind, Kind::Toggle | Kind::Item)
+        || !element.tooltip.is_empty()
+    {
+        // Resetting it would redraw a hovered element every frame.
+        entity.insert_if_new(Hovered::default());
     } else {
         entity.remove::<Hovered>();
     }
-    if element.focusable() {
+    if element.focusable() && !(kind == Kind::Select && element.row) {
         entity.insert(TabIndex(0));
     } else {
         entity.remove::<TabIndex>();
@@ -555,6 +724,7 @@ fn draw_parts(
     commands: &mut Commands,
     drawing: &Drawing,
     tree: &Tree,
+    theme: &Theme,
     id: Id,
     look: Look,
     words: &(TextFont, TextColor),
@@ -562,26 +732,41 @@ fn draw_parts(
     let element = tree.element(id);
     match drawing.shape {
         Shape::Toggle => {
-            let size = px(tree.font_size(id).px());
-            let fill = if element.checked {
-                element::Color::Accent
+            let accent = theme.color(element::Color::Accent);
+            let fill = if element.checked { accent } else { Color::NONE };
+            let (track, knob) = if theme.rounded {
+                switch(element.checked)
             } else {
-                element::Color::Clear
+                (
+                    check_box(theme, theme.text_size(tree.font_size(id))),
+                    hidden(),
+                )
+            };
+            let (edge, knob_fill) = match (theme.rounded, element.checked) {
+                (false, _) => (theme.color(tree.color(id)), Color::NONE),
+                (true, false) => (
+                    theme.color(element::Color::Muted),
+                    theme.color(element::Color::Foreground),
+                ),
+                (true, true) => (accent, theme.color(element::Color::Background)),
             };
             commands.entity(drawing.parts[0]).insert((
-                Node {
-                    width: size,
-                    height: size,
-                    border: UiRect::all(px(Space::Xs.px())),
-                    border_radius: BorderRadius::all(px(Space::S.px())),
-                    ..default()
-                },
-                BackgroundColor(look.shade(color(fill))),
-                BorderColor::all(look.shade(color(tree.color(id)))),
+                track,
+                BackgroundColor(look.shade(fill)),
+                BorderColor::all(look.shade(edge)),
+            ));
+            let text = match element.text.is_empty() {
+                true => hidden(),
+                false => Node::default(),
+            };
+            commands.entity(drawing.parts[1]).insert((
+                text,
+                Text::new(element.text.clone()),
+                words.clone(),
             ));
             commands
-                .entity(drawing.parts[1])
-                .insert((Text::new(element.text.clone()), words.clone()));
+                .entity(drawing.parts[2])
+                .insert((knob, BackgroundColor(look.shade(knob_fill))));
         }
         Shape::Slider => {
             let span = element.max - element.min;
@@ -590,19 +775,67 @@ fn draw_parts(
             } else {
                 0.0
             };
-            // The thumb travels the track's width less its own, as `Slider` expects.
+            let line = |width| match theme.rounded {
+                true => Node {
+                    position_type: PositionType::Absolute,
+                    width: percent(width * 100.0),
+                    height: px(LINE),
+                    top: px((THUMB - LINE) / 2.0),
+                    border_radius: BorderRadius::MAX,
+                    ..default()
+                },
+                false => hidden(),
+            };
             commands.entity(drawing.parts[0]).insert((
+                line(1.0),
+                BackgroundColor(look.shade(theme.color(element::Color::Line))),
+            ));
+            commands.entity(drawing.parts[1]).insert((
+                line(at),
+                BackgroundColor(look.shade(theme.color(element::Color::Accent))),
+            ));
+            let (radius, fill) = match theme.rounded {
+                true => (BorderRadius::MAX, element::Color::Foreground),
+                false => (
+                    BorderRadius::all(px(theme.space(Space::Xs))),
+                    element::Color::Accent,
+                ),
+            };
+            // The thumb travels the track's width less its own, as `Slider` expects.
+            commands.entity(drawing.parts[2]).insert((
                 Node {
                     position_type: PositionType::Absolute,
                     width: px(THUMB),
                     height: percent(100),
                     left: percent(at * 100.0),
                     margin: UiRect::left(px(-THUMB * at)),
-                    border_radius: BorderRadius::all(px(Space::S.px())),
+                    border_radius: radius,
                     ..default()
                 },
-                BackgroundColor(look.shade(color(element::Color::Accent))),
+                BackgroundColor(look.shade(theme.color(fill))),
             ));
+        }
+        Shape::Choice => {
+            let glyph = element.icon.map(|i| i.glyph());
+            let icon = match glyph {
+                Some(_) => Node::default(),
+                None => hidden(),
+            };
+            let (font, color) = words;
+            commands.entity(drawing.parts[0]).insert((
+                icon,
+                Text::new(glyph.unwrap_or_default()),
+                TextFont {
+                    font: FontSource::family(icon::FAMILY),
+                    weight: FontWeight::NORMAL,
+                    ..font.clone()
+                },
+                *color,
+                LineHeight::RelativeToFont(1.0),
+            ));
+            commands
+                .entity(drawing.parts[1])
+                .insert((Text::new(element.text.clone()), words.clone()));
         }
         Shape::Select => {
             commands
@@ -613,15 +846,66 @@ fn draw_parts(
                     position_type: PositionType::Absolute,
                     flex_direction: FlexDirection::Column,
                     min_width: percent(100),
-                    padding: UiRect::vertical(px(Space::S.px())),
-                    border_radius: BorderRadius::all(px(Space::S.px())),
+                    padding: UiRect::vertical(px(theme.space(Space::Xs))),
+                    border_radius: BorderRadius::all(px(theme.list_radius)),
                     ..default()
                 },
-                BackgroundColor(color(element::Color::Surface)),
+                BackgroundColor(theme.color(element::Color::Surface)),
             ));
         }
         Shape::Plain | Shape::Scroll(_) => {}
     }
+}
+
+fn hidden() -> Node {
+    Node {
+        display: Display::None,
+        ..default()
+    }
+}
+
+fn check_box(theme: &Theme, size: f32) -> Node {
+    Node {
+        width: px(size),
+        height: px(size),
+        border: UiRect::all(px(theme.space(Space::Xxs))),
+        border_radius: BorderRadius::all(px(theme.space(Space::Xs))),
+        ..default()
+    }
+}
+
+/// A switch's track, and the knob in it.
+fn switch(on: bool) -> (Node, Node) {
+    let track = Node {
+        width: px(44),
+        height: px(26),
+        flex_shrink: 0.0,
+        padding: UiRect::all(px(3)),
+        border: UiRect::all(px(1)),
+        border_radius: BorderRadius::MAX,
+        justify_content: match on {
+            true => JustifyContent::FlexEnd,
+            false => JustifyContent::FlexStart,
+        },
+        ..default()
+    };
+    let knob = Node {
+        width: px(18),
+        height: px(18),
+        border_radius: BorderRadius::MAX,
+        ..default()
+    };
+    (track, knob)
+}
+
+/// Whether an item is in a select that shows its items in a row.
+fn in_row(tree: &Tree, id: Id) -> bool {
+    tree.parent(id).is_some_and(|p| tree.element(p).row)
+}
+
+fn is_chosen(tree: &Tree, id: Id) -> bool {
+    tree.parent(id)
+        .is_some_and(|p| tree.element(p).value == tree.element(id).value)
 }
 
 pub(crate) fn slider_value(element: &Element) -> f32 {
@@ -642,7 +926,7 @@ pub(crate) fn chosen_text(tree: &Tree, id: Id) -> &str {
 /// text input.
 fn access(tree: &Tree, id: Id) -> Option<Access> {
     let element = tree.element(id);
-    let mut access = Access::new(role(element)?);
+    let mut access = Access::new(role(tree, id)?);
     let label = label(tree, id);
     if !label.is_empty() {
         access.set_label(label);
@@ -665,46 +949,57 @@ fn access(tree: &Tree, id: Id) -> Option<Access> {
             access.set_max_numeric_value(element.max.into());
         }
         Kind::Select => access.set_value(chosen_text(tree, id)),
+        Kind::Item if in_row(tree, id) => access.set_toggled(is_chosen(tree, id).into()),
         _ => {}
     }
     Some(access)
 }
 
-pub(crate) fn role(element: &Element) -> Option<Role> {
+pub(crate) fn role(tree: &Tree, id: Id) -> Option<Role> {
+    let element = tree.element(id);
     match element.kind {
         Kind::Box if element.pressable() => Some(Role::Button),
         Kind::Box => Some(Role::GenericContainer),
         Kind::Text if element.heading.is_some() => Some(Role::Heading),
         Kind::Text => Some(Role::Paragraph),
-        Kind::Span | Kind::Break => None,
+        Kind::Span | Kind::Break | Kind::Icon => None,
         Kind::Button => Some(Role::Button),
         Kind::Link => Some(Role::Link),
         Kind::TextInput => None,
         Kind::Image => Some(Role::Image),
         Kind::Toggle => Some(Role::CheckBox),
+        Kind::Select if element.row => Some(Role::RadioGroup),
         Kind::Select => Some(Role::ComboBox),
+        Kind::Item if in_row(tree, id) => Some(Role::RadioButton),
         Kind::Item => Some(Role::MenuItem),
         Kind::Slider => Some(Role::Slider),
     }
 }
 
-/// An element's words, with a `Text`'s spans and links joined.
+/// An element's words, with a `Text`'s spans and links joined, or its tooltip if it has none.
 pub(crate) fn label(tree: &Tree, id: Id) -> String {
-    let own = tree.element(id).text.clone();
-    match tree.element(id).kind {
+    let element = tree.element(id);
+    let own = element.text.clone();
+    let words = match element.kind {
         Kind::Select => own,
         _ => tree
             .children(id)
             .iter()
             .fold(own, |words, &child| words + tree.element(child).words()),
+    };
+    if words.is_empty() {
+        element.tooltip.clone()
+    } else {
+        words
     }
 }
 
-fn node(element: &Element) -> Node {
-    let space = |s: Option<Space>| px(s.map_or(0.0, Space::px));
+fn node(element: &Element, theme: &Theme) -> Node {
+    let space = |s: Option<Space>| px(s.map_or(0.0, |s| theme.space(s)));
     let default_padding = match element.kind {
-        Kind::Button | Kind::TextInput | Kind::Select => Some(Space::M),
-        Kind::Item => Some(Space::S),
+        Kind::Select if element.row => Some(Space::Xxs),
+        Kind::Button | Kind::TextInput | Kind::Select => Some(Space::S),
+        Kind::Item => Some(Space::Xs),
         _ => None,
     };
     let (default_width, default_height) = match element.kind {
@@ -712,12 +1007,26 @@ fn node(element: &Element) -> Node {
         _ => (None, None),
     };
     let (default_direction, default_gap, default_align) = match element.kind {
-        Kind::Toggle => (Direction::Horizontal, Some(Space::M), Align::Center),
+        Kind::Toggle if element.text.is_empty() => (Direction::Horizontal, None, Align::Center),
+        Kind::Toggle => (Direction::Horizontal, Some(Space::S), Align::Center),
+        Kind::Select if element.row => (Direction::Horizontal, None, Align::Stretch),
         _ => (Direction::Vertical, None, Align::Stretch),
+    };
+    let default_radius = match element.kind {
+        Kind::Button | Kind::TextInput | Kind::Select | Kind::Slider => {
+            Some(Space::Px(theme.control_radius))
+        }
+        _ => None,
     };
     let gap = space(element.gap.or(default_gap));
     Node {
         flex_direction: match element.direction.unwrap_or(default_direction) {
+            // With room between them, a toggle's text comes first and its switch last.
+            Direction::Horizontal
+                if element.kind == Kind::Toggle && element.justify == Some(Justify::Between) =>
+            {
+                FlexDirection::RowReverse
+            }
             Direction::Horizontal => FlexDirection::Row,
             Direction::Vertical => FlexDirection::Column,
         },
@@ -747,8 +1056,18 @@ fn node(element: &Element) -> Node {
             Some(Justify::End) => JustifyContent::FlexEnd,
             Some(Justify::Between) => JustifyContent::SpaceBetween,
         },
+        display: match element.hidden {
+            true => Display::None,
+            false => Display::Flex,
+        },
+        flex_grow: if element.grow { 1.0 } else { 0.0 },
+        flex_basis: if element.grow { px(0) } else { Val::Auto },
+        min_width: match element.kind {
+            Kind::TextInput if element.grow => px(0),
+            _ => Val::Auto,
+        },
         border: UiRect::all(space(element.border)),
-        border_radius: BorderRadius::all(space(element.radius)),
+        border_radius: BorderRadius::all(space(element.radius.or(default_radius))),
         ..default()
     }
 }
@@ -796,7 +1115,10 @@ fn scroll_nodes(node: Node, scroll: Scroll) -> (Node, Node, Node) {
         ..default()
     };
     let outer = Node {
-        display: Display::Grid,
+        display: match node.display {
+            Display::None => Display::None,
+            _ => Display::Grid,
+        },
         grid_template_columns: vec![fill(), GridTrack::auto()],
         grid_template_rows: vec![fill(), GridTrack::auto()],
         padding: UiRect::ZERO,
@@ -816,26 +1138,27 @@ fn length(length: Option<Length>) -> Val {
     }
 }
 
-fn background(element: &Element) -> Color {
+fn background(element: &Element, theme: &Theme) -> Color {
     let default = match element.kind {
         Kind::Button => Some(element::Color::Accent),
+        Kind::Slider if theme.rounded => None,
         Kind::TextInput | Kind::Select | Kind::Item | Kind::Slider => Some(element::Color::Surface),
         _ => None,
     };
-    element.background.or(default).map_or(Color::NONE, color)
+    element
+        .background
+        .or(default)
+        .map_or(Color::NONE, |c| theme.color(c))
 }
 
-/// Links are accent-colored unless they set a color.
-fn text_color(tree: &Tree, id: Id) -> element::Color {
-    match (tree.element(id).kind, tree.element(id).color) {
-        (Kind::Link, None) => element::Color::Accent,
-        _ => tree.color(id),
+/// Links are accent-colored, and buttons take the theme's button text, unless they set a color.
+fn text_color(tree: &Tree, theme: &Theme, id: Id) -> Color {
+    let element = tree.element(id);
+    match (element.kind, element.color, theme.button_text) {
+        (Kind::Link, None, _) => theme.color(element::Color::Accent),
+        (Kind::Button, None, Some([r, g, b])) => Color::srgb_u8(r, g, b),
+        _ => theme.color(tree.color(id)),
     }
-}
-
-fn color(token: element::Color) -> Color {
-    let [r, g, b, a] = token.rgba();
-    Color::srgba(r, g, b, a)
 }
 
 /// Writes what's typed into the focused text input's `value`. Only a focused input is read, as
@@ -888,7 +1211,8 @@ fn show_focus(
     focus: Res<InputFocus>,
     visible: Res<InputFocusVisible>,
     marked: Query<Entity, Or<(With<Outline>, With<TextBackgroundColor>)>>,
-    nodes: Query<Has<Node>>,
+    drawn: Query<(&Draws, Has<Node>)>,
+    roots: Query<&UiRoot>,
     mut commands: Commands,
 ) {
     if !focus.is_changed() && !visible.is_changed() {
@@ -902,21 +1226,23 @@ fn show_focus(
     let Some(entity) = focus.get().filter(|_| visible.0) else {
         return;
     };
-    let accent = color(element::Color::Accent);
-    match nodes.get(entity) {
-        Ok(true) => {
-            commands.entity(entity).insert(Outline {
-                width: px(2),
-                offset: px(2),
-                color: accent,
-            });
-        }
-        Ok(false) => {
-            commands
-                .entity(entity)
-                .insert(TextBackgroundColor(accent.with_alpha(0.3)));
-        }
-        Err(_) => {}
+    let Ok((draws, boxed)) = drawn.get(entity) else {
+        return;
+    };
+    let Ok(ui) = roots.get(draws.root) else {
+        return;
+    };
+    let accent = ui.theme.color(element::Color::Accent);
+    if boxed {
+        commands.entity(entity).insert(Outline {
+            width: px(2),
+            offset: px(2),
+            color: accent,
+        });
+    } else {
+        commands
+            .entity(entity)
+            .insert(TextBackgroundColor(accent.with_alpha(0.3)));
     }
 }
 
@@ -948,10 +1274,127 @@ fn show_scrollbars(
     }
 }
 
+#[derive(Component)]
+struct Tooltip;
+
+/// Shows the hovered element's tooltip once it's been hovered a moment, until it's pressed or left.
+fn show_tooltip(
+    time: Res<Time>,
+    hovered: Query<(Entity, &Hovered, &Draws, Has<Pressed>)>,
+    roots: Query<&UiRoot>,
+    shown: Query<Entity, With<Tooltip>>,
+    mut over: Local<Option<(Entity, f32)>>,
+    mut commands: Commands,
+) {
+    let on = hovered
+        .iter()
+        .find_map(|(entity, hovered, draws, pressed)| {
+            let ui = roots.get(draws.root).ok()?;
+            let shows = hovered.get() && !pressed && ui.tree.contains(draws.id);
+            let tooltip = shows.then(|| &ui.tree.element(draws.id).tooltip)?;
+            (!tooltip.is_empty()).then_some((entity, &ui.theme, tooltip))
+        });
+    let before = *over;
+    *over = on.map(|(entity, ..)| match before {
+        Some((last, seconds)) if last == entity => (entity, seconds + time.delta_secs()),
+        _ => (entity, 0.0),
+    });
+    let due = over.is_some_and(|(_, seconds)| seconds >= TOOLTIP_DELAY);
+    let moved = before.map(|(entity, _)| entity) != over.map(|(entity, _)| entity);
+    if !due || moved {
+        for tooltip in &shown {
+            commands.entity(tooltip).try_despawn();
+        }
+    }
+    let Some((entity, theme, tooltip)) = on.filter(|_| due && shown.is_empty()) else {
+        return;
+    };
+    let placed = |side, align| PopoverPlacement {
+        side,
+        align,
+        gap: theme.space(Space::S),
+    };
+    commands.spawn((
+        Tooltip,
+        Node {
+            position_type: PositionType::Absolute,
+            padding: UiRect::axes(px(theme.space(Space::M)), px(theme.space(Space::S))),
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(theme.space(Space::M))),
+            ..default()
+        },
+        BackgroundColor(theme.color(element::Color::Raised)),
+        BorderColor::all(theme.color(element::Color::Line)),
+        GlobalZIndex(SELECT_LAYER),
+        OverrideClip,
+        Pickable::IGNORE,
+        Popover {
+            positions: vec![
+                placed(PopoverSide::Bottom, PopoverAlign::Center),
+                placed(PopoverSide::Bottom, PopoverAlign::End),
+                placed(PopoverSide::Bottom, PopoverAlign::Start),
+                placed(PopoverSide::Top, PopoverAlign::Center),
+            ],
+            window_margin: theme.space(Space::S),
+        },
+        ChildOf(entity),
+        children![(
+            Text::new(tooltip.clone()),
+            TextLayout::no_wrap(),
+            TextFont {
+                font: theme.font(element::Font::Text),
+                font_size: FontSize::Px(theme.text_size(element::TextSize::M)),
+                ..default()
+            },
+            TextColor(theme.color(element::Color::Foreground)),
+            Pickable::IGNORE,
+        )],
+    ));
+}
+
 /// Scrolls what takes focus into view.
 fn scroll_to_focus(focus: Res<InputFocus>, mut commands: Commands) {
     if let Some(entity) = focus.get().filter(|_| focus.is_changed()) {
         commands.trigger(ScrollIntoView { entity });
+    }
+}
+
+/// The mouse button pressed last.
+#[derive(Resource, Default)]
+struct LastPress(Option<PointerButton>);
+
+fn note_press(press: On<PointerPress>, mut last: ResMut<LastPress>) {
+    last.0 = Some(press.button);
+}
+
+/// Bevy presses buttons with any mouse button. Undone right away, it neither shows nor activates.
+fn undo_press(
+    pressed: On<Add<Pressed>>,
+    last: Res<LastPress>,
+    drawn: Query<(), With<Draws>>,
+    mut commands: Commands,
+) {
+    let other = last
+        .0
+        .is_some_and(|button| button != PointerButton::Primary);
+    if other && drawn.contains(pressed.entity) {
+        commands.entity(pressed.entity).remove::<Pressed>();
+    }
+}
+
+fn right_click(
+    click: On<PointerClick>,
+    buttons: Query<&Draws, (With<Pressable>, Without<InteractionDisabled>)>,
+    mut events: MessageWriter<Event>,
+) {
+    if let Ok(draws) = buttons.get(click.entity)
+        && click.button == PointerButton::Secondary
+    {
+        events.write(Event {
+            root: draws.root,
+            element: draws.id,
+            kind: EventKind::RightClick(click.pointer.position),
+        });
     }
 }
 
@@ -1020,10 +1463,10 @@ fn toggle(
     change: On<ValueChange<bool>>,
     drawn: Query<&Draws>,
     mut roots: Query<&mut UiRoot>,
-    events: MessageWriter<Event>,
+    mut events: MessageWriter<Event>,
 ) {
     let checked = change.value;
-    record(change.source, &drawn, &mut roots, events, |e| {
+    record(change.source, &drawn, &mut roots, &mut events, |e| {
         e.checked = checked;
         Value::Bool(checked)
     });
@@ -1033,10 +1476,10 @@ fn slide(
     change: On<ValueChange<f32>>,
     drawn: Query<&Draws>,
     mut roots: Query<&mut UiRoot>,
-    events: MessageWriter<Event>,
+    mut events: MessageWriter<Event>,
 ) {
     let value = change.value;
-    record(change.source, &drawn, &mut roots, events, |e| {
+    record(change.source, &drawn, &mut roots, &mut events, |e| {
         let snapped = if e.step > 0.0 {
             e.min + ((value - e.min) / e.step).round() * e.step
         } else {
@@ -1045,6 +1488,41 @@ fn slide(
         e.value = Value::Number(snapped.clamp(e.min, e.max));
         e.value.clone()
     });
+    if change.is_final {
+        settle(change.source, &drawn, &roots, events);
+    }
+}
+
+/// A click on a slider's line, without dragging, is never reported as final.
+fn slider_released(
+    released: On<Remove<Pressed>>,
+    drawn: Query<&Draws>,
+    roots: Query<&mut UiRoot>,
+    events: MessageWriter<Event>,
+) {
+    settle(released.entity, &drawn, &roots, events);
+}
+
+fn settle(
+    slider: Entity,
+    drawn: &Query<&Draws>,
+    roots: &Query<&mut UiRoot>,
+    mut events: MessageWriter<Event>,
+) {
+    let Ok(draws) = drawn.get(slider) else {
+        return;
+    };
+    let Ok(ui) = roots.get(draws.root) else {
+        return;
+    };
+    if !ui.tree.contains(draws.id) || ui.tree.element(draws.id).kind != Kind::Slider {
+        return;
+    }
+    events.write(Event {
+        root: draws.root,
+        element: draws.id,
+        kind: EventKind::Settle(slider_value(ui.tree.element(draws.id))),
+    });
 }
 
 /// Applies a control's change to its element and reports the new value.
@@ -1052,7 +1530,7 @@ fn record(
     source: Entity,
     drawn: &Query<&Draws>,
     roots: &mut Query<&mut UiRoot>,
-    mut events: MessageWriter<Event>,
+    events: &mut MessageWriter<Event>,
     change: impl FnOnce(&mut Element) -> Value,
 ) {
     let Ok(draws) = drawn.get(source) else {

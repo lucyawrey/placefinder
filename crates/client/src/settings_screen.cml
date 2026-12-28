@@ -1,0 +1,129 @@
+<Box width=Fill height=Fill align=Center justify=Center>
+  <Box id="sheet" direction=Horizontal background=Surface border=Px(1.0) border_color=Line radius=Px(28.0) shadow=true>
+    <Box width=Px(216.0) padding=L gap=Xs>
+      <Box height=Px(4.0)/>
+      <Box direction=Horizontal><Box width=Px(12.0)/><Text id="title" bold=true heading=H2/></Box>
+      <Box height=Px(8.0)/>
+      <Box id="to_general" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(44.0) radius=Px(22.0)><Box width=Px(4.0)/><Icon id="general_icon" icon=Settings2 font_size=Px(18.0)/><Text id="general_name"/></Box>
+      <Box id="to_movement" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(44.0) radius=Px(22.0)><Box width=Px(4.0)/><Icon id="movement_icon" icon=Navigation font_size=Px(18.0)/><Text id="movement_name"/></Box>
+      <Box id="to_controls" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(44.0) radius=Px(22.0)><Box width=Px(4.0)/><Icon id="controls_icon" icon=Keyboard font_size=Px(18.0)/><Text id="controls_name"/></Box>
+      <Box id="to_vr" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(44.0) radius=Px(22.0)><Box width=Px(4.0)/><Icon id="vr_icon" icon=RectangleGoggles font_size=Px(18.0)/><Text id="vr_name"/></Box>
+      <Box grow=true/>
+      <Text id="problem" color=Danger font_size=S/>
+    </Box>
+    <Box width=Px(1.0) background=Line/>
+    <Box grow=true>
+      <Box direction=Horizontal align=Center height=Px(64.0)>
+        <Box width=Px(40.0)/>
+        <Text id="page" bold=true heading=H3/>
+        <Box grow=true/>
+        <Text id="note" color=Muted font_size=S/>
+        <Box width=Px(16.0)/>
+        <Box id="done" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=X font_size=Px(18.0)/></Box>
+        <Box width=Px(16.0)/>
+      </Box>
+      <Box grow=true direction=Horizontal>
+        <Box grow=true scroll=Vertical direction=Horizontal padding=S>
+          <Box width=Px(16.0)/>
+          <Box grow=true gap=Xl>
+            <Box id="controls" gap=S>
+              <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Settings</Text>
+                <Box id="settings_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="settings_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Home</Text>
+                <Box id="home_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="home_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Immersive</Text>
+                <Box id="immersive_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="immersive_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Flying</Text>
+                <Box id="fly_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="fly_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Noclip</Text>
+                <Box id="noclip_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="noclip_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+              </Box>
+              </Box><Box width=Px(16.0)/></Box>
+            </Box>
+            <Box id="movement" gap=S>
+              <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
+              <Toggle id="fly" text="Flying" justify=Between height=Px(56.0)/>
+              <Box height=Px(1.0) background=Line/>
+              <Toggle id="noclip" text="Noclip" justify=Between height=Px(56.0)/>
+              </Box><Box width=Px(16.0)/></Box>
+            </Box>
+            <Box id="general" gap=S>
+              <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="mode_name"/>
+                <Select id="immersive" row=true width=Px(380.0)>
+                  <Item id="mode_browser" value="browser" text="Browser" icon=SquareChevronDown/>
+                  <Item id="mode_immersive" value="immersive" text="Immersive" icon=SquareChevronUp/>
+                </Select>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Toggle id="start_at_last_place" text="Open Previous Place on Start" justify=Between height=Px(56.0)/>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Home</Text>
+                <Box direction=Horizontal align=Center width=Px(380.0) height=Px(32.0) background=Background radius=Px(16.0)>
+                  <Box id="homes" position=Absolute top=Px(-1.0) left=Px(-1.0) right=Px(-1.0) padding=Xs background=Background border=Px(2.0) border_color=Accent radius=Px(17.0) shadow=true><Box height=Px(27.0)/></Box>
+                  <Box width=Px(8.0)/>
+                  <TextInput id="home" grow=true background=Clear color=Rgb(203,208,196) font=Mono font_size=S/>
+                  <Box width=Px(8.0)/>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="enter_name"/>
+                <Select id="enter" row=true width=Px(380.0)>
+                  <Item id="enter_goes" value="go" text="" icon=ArrowRight/>
+                  <Item id="enter_opens" value="open" text="" icon=Portal/>
+                </Select>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Portal Load Distance</Text>
+                <Box direction=Horizontal align=Center><Slider id="portal_load_distance" width=Px(280.0) min=5.0 max=50.0 step=5.0/><Box width=Px(56.0) align=End><Text id="portal_load_distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Portal Spawn Distance</Text>
+                <Box direction=Horizontal align=Center><Slider id="opened_portal_distance" width=Px(280.0) min=1.5 max=5.0 step=0.5/><Box width=Px(56.0) align=End><Text id="opened_portal_distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
+              </Box>
+              </Box><Box width=Px(16.0)/></Box>
+            </Box>
+            <Box id="vr" gap=S>
+              <Box id="restart" pressable=true focusable=true direction=Horizontal align=Center justify=Center gap=S height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Icon id="restart_icon" icon=RectangleGoggles font_size=Px(18.0)/><Text id="restart_text"/></Box>
+              <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
+              <Toggle id="vr_preview" text="VR Preview in Window" justify=Between height=Px(56.0)/>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Menu Panel Width</Text>
+                <Box direction=Horizontal align=Center><Slider id="width" width=Px(280.0) min=0.6 max=2.0 step=0.1/><Box width=Px(56.0) align=End><Text id="width_shown" color=Muted font=Mono font_size=S/></Box></Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Menu Panel Distance</Text>
+                <Box direction=Horizontal align=Center><Slider id="distance" width=Px(280.0) min=0.5 max=2.0 step=0.1/><Box width=Px(56.0) align=End><Text id="distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
+              </Box>
+              </Box><Box width=Px(16.0)/></Box>
+            </Box>
+          </Box>
+          <Box width=Px(2.0)/>
+        </Box>
+        <Box width=Px(6.0)/>
+      </Box>
+      <Box height=Px(16.0)/>
+    </Box>
+  </Box>
+</Box>

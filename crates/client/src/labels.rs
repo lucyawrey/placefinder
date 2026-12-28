@@ -3,6 +3,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 
 use crate::places::Spawned;
+use crate::ready::{Compiling, QUIET};
 
 /// Draws `WorldText` as flat signs in the world, and spawns each Place's `labels`.
 pub struct LabelsPlugin;
@@ -10,7 +11,10 @@ pub struct LabelsPlugin;
 impl Plugin for LabelsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SignFont>()
-            .add_systems(Update, (spawn_labels, draw, start_drawing, show).chain())
+            .add_systems(
+                Update,
+                (spawn_labels, draw, start_drawing, show, rest).chain(),
+            )
             .add_observer(clean_up);
     }
 }
@@ -73,9 +77,7 @@ pub fn sign_height(line_height: f32) -> f32 {
 /// after its panel.
 const FRAMES_BEFORE_SHOWING: u32 = 1;
 
-/// The camera, UI and meshes drawing one `WorldText` into its texture. The camera renders every
-/// frame: one that renders only after a change can run before Bevy has the text's shaders and
-/// glyphs ready, leaving the sign blank.
+/// The camera, UI and meshes drawing one `WorldText` into its texture.
 #[derive(Component)]
 struct Drawing {
     material: Handle<StandardMaterial>,
@@ -89,6 +91,8 @@ struct Drawing {
     measuring: bool,
     /// A texture being drawn and the mesh sized for it, which the sign shows once it is ready.
     pending: Option<Pending>,
+    /// Frames in a row the shown texture was drawn into with nothing compiling.
+    quiet: u32,
 }
 
 struct Pending {
@@ -124,6 +128,7 @@ fn start_drawing(
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut cameras: Query<&mut Camera>,
     font: Res<SignFont>,
 ) {
     for (entity, world_text, drawing) in &mut changed {
@@ -140,6 +145,7 @@ fn start_drawing(
             commands
                 .entity(drawing.camera)
                 .insert(RenderTarget::Image(image.into()));
+            cameras.get_mut(drawing.camera).unwrap().is_active = true;
             drawing.scale = 1.0;
             drawing.measuring = true;
             drawing.pending = None;
@@ -211,6 +217,7 @@ fn start_drawing(
             scale: 1.0,
             measuring: true,
             pending: None,
+            quiet: 0,
         });
     }
 }
@@ -283,9 +290,72 @@ fn show(
     }
 }
 
+/// Turns off the cameras of finished signs, since each costs time every frame. Bevy leaves out
+/// text whose shaders or glyphs aren't ready, so one turned off sooner could leave its sign blank.
+fn rest(
+    mut drawings: Query<&mut Drawing>,
+    mut cameras: Query<&mut Camera>,
+    compiling: Res<Compiling>,
+) {
+    for mut drawing in &mut drawings {
+        let mut camera = cameras.get_mut(drawing.camera).unwrap();
+        if !camera.is_active {
+            continue;
+        }
+        if drawing.measuring || drawing.pending.is_some() || compiling.any() {
+            drawing.quiet = 0;
+            continue;
+        }
+        drawing.quiet += 1;
+        if drawing.quiet > QUIET {
+            camera.is_active = false;
+        }
+    }
+}
+
 /// The camera and UI aren't in the sign's hierarchy, so they go when it does.
 fn clean_up(remove: On<Remove<Drawing>>, drawings: Query<&Drawing>, mut commands: Commands) {
     let drawing = drawings.get(remove.entity).unwrap();
     commands.entity(drawing.camera).despawn();
     commands.entity(drawing.panel).despawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sign_is_only_drawn_until_it_shows_its_text() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Font>()
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<StandardMaterial>()
+            .init_resource::<Compiling>()
+            .add_message::<Spawned>()
+            .add_plugins(LabelsPlugin);
+        let sign = app.world_mut().spawn(WorldText::sign("Meadow", 0.1)).id();
+        app.update();
+        let drawing = app.world().get::<Drawing>(sign).unwrap();
+        let (camera, nodes) = (drawing.camera, [drawing.panel, drawing.text]);
+        for node in nodes {
+            // As the UI layout would measure them.
+            app.world_mut().entity_mut(node).insert(ComputedNode {
+                size: Vec2::new(100.0, 50.0),
+                ..default()
+            });
+        }
+        let drawn = |app: &App| app.world().get::<Camera>(camera).unwrap().is_active;
+        let settle = |app: &mut App| (0..20).for_each(|_| app.update());
+        assert!(drawn(&app));
+        settle(&mut app);
+        assert!(!drawn(&app));
+
+        app.world_mut().get_mut::<WorldText>(sign).unwrap().text = "Home".into();
+        app.update();
+        assert!(drawn(&app));
+        settle(&mut app);
+        assert!(!drawn(&app));
+    }
 }

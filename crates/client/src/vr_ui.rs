@@ -1,0 +1,421 @@
+use bevy::picking::PickingSystems;
+use bevy::picking::events::pointer_events;
+use bevy::picking::hover::{update_interactions, update_is_hovered};
+use bevy::picking::pointer::PointerInput;
+use bevy::prelude::*;
+use bevy::ui::IsDefaultUiCamera;
+use place::Text;
+use ui::{Event, EventKind, Length, UiRoot};
+
+use crate::added_portals::Opened;
+use crate::menu::{fill, lift};
+use crate::nav::{Nav, change, find, read};
+use crate::panels::{self, MENU_SCALE, Panel};
+use crate::places::Status;
+use crate::player::Eye;
+use crate::recents::Recents;
+use crate::settings::{EnterOpens, VrPreview};
+use crate::settings_screen::SettingsOpen;
+use crate::theme::green_islands;
+use crate::top_bar::{Pieces, lower};
+use crate::window_mode::{self, IsImmersive, show_on};
+
+/// The app's UI while a headset is in use: the menu on the panel in front of the player, and the
+/// flat screen the window has unless it shows the headset's view.
+pub struct VrUiPlugin;
+
+impl Plugin for VrUiPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            Startup,
+            (panels::spawn, spawn_menu, spawn_screen, spawn_camera).chain(),
+        )
+        .add_systems(
+            PreUpdate,
+            (
+                panels::trade_with_mouse
+                    .after(update_interactions)
+                    .before(update_is_hovered),
+                panels::trade_with_mouse
+                    .after(update_is_hovered)
+                    .before(pointer_events),
+            )
+                .in_set(PickingSystems::Hover),
+        )
+        .add_systems(
+            Update,
+            (
+                act,
+                show_menu,
+                show_pages,
+                show_screen,
+                lift::<PanelMenu>,
+                panels::show,
+            )
+                .chain()
+                .after(window_mode::act),
+        );
+    }
+}
+
+/// The menu on the headset's panel, drawn by the UI system from `panel_menu.cml`.
+#[derive(Component)]
+pub struct PanelMenu;
+
+/// What the window shows in place of the headset's view, drawn from `vr_screen.cml`.
+#[derive(Component)]
+pub struct VrScreen;
+
+/// Draws the window's UI while the player's own camera is off.
+#[derive(Component)]
+struct ScreenCamera;
+
+/// The width of a Place's card, in logical pixels.
+const CARD: f32 = 160.0;
+const HERE: f32 = 231.0;
+/// The address's width, in logical pixels.
+const ADDRESS: f32 = 480.0;
+
+fn spawn_menu(panel: Res<Panel>, mut commands: Commands) {
+    let mut tree = read("panel_menu.cml", include_str!("panel_menu.cml"));
+    let nav = Nav::add(&mut tree, "menu_cards", CARD, true, false, 50);
+    fill(
+        &mut tree,
+        &[
+            ("back_to_place", Text::back_to_place),
+            ("settings", Text::settings),
+            ("portals", Text::portals_or_go),
+            ("quit", Text::quit),
+        ],
+    );
+    let address = find(&tree, "middle");
+    tree.update(address, |e| e.width = Some(Length::Px(ADDRESS)));
+    lower(&mut tree, MENU_SCALE);
+    commands.spawn((
+        Name::new("Panel menu"),
+        screen_node(),
+        UiRoot {
+            tree,
+            theme: green_islands(),
+            assets: String::new(),
+            tab_group: 0,
+            see_through: true,
+        },
+        UiTargetCamera(panel.camera),
+        PanelMenu,
+        nav,
+        Pieces(Vec::new()),
+    ));
+}
+
+fn spawn_screen(mut commands: Commands) {
+    let mut tree = read("vr_screen.cml", include_str!("vr_screen.cml"));
+    let here = Recents::add_here(&mut tree, "here", HERE);
+    for (id, text) in [
+        ("headset", Text::headset_connected),
+        ("recenter_text", Text::recenter),
+    ] {
+        let id = find(&tree, id);
+        tree.update(id, |e| e.text = text.get().into());
+    }
+    commands.spawn((
+        Name::new("VR screen"),
+        screen_node(),
+        UiRoot {
+            tree,
+            theme: green_islands(),
+            assets: String::new(),
+            tab_group: 0,
+            see_through: false,
+        },
+        VrScreen,
+        here,
+        Pieces(Vec::new()),
+    ));
+}
+
+fn screen_node() -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        width: percent(100),
+        height: percent(100),
+        display: Display::None,
+        ..default()
+    }
+}
+
+fn spawn_camera(mut commands: Commands) {
+    commands.spawn((
+        ScreenCamera,
+        Camera2d,
+        Camera {
+            // Under the player's, so the UI is on that one unless it's off.
+            order: -1000,
+            is_active: false,
+            ..default()
+        },
+    ));
+}
+
+/// Does what the panel's own buttons ask for, besides what `window_mode` does for every root, and
+/// closes the panel once a portal opens.
+fn act(
+    mut events: MessageReader<Event>,
+    menu: Single<(Entity, &UiRoot), With<PanelMenu>>,
+    opened: Query<(), Added<Opened>>,
+    status: Res<Status>,
+    mut panel: ResMut<Panel>,
+    mut settings: ResMut<SettingsOpen>,
+    mut pointer: MessageWriter<PointerInput>,
+) {
+    let (root, ui) = *menu;
+    let mut back = !opened.is_empty();
+    for event in events.read().filter(|e| e.root == root) {
+        if event.kind != EventKind::Activate {
+            continue;
+        }
+        match ui.tree.element(event.element).id.as_str() {
+            "back_to_place" => back = true,
+            "settings" => {
+                settings.0 = true;
+                panel.settings = true;
+            }
+            _ => {}
+        }
+    }
+    if back && panel.open {
+        match has_page(&status) {
+            true => panel.turn_to(true, &mut pointer),
+            false => panel.close(&mut pointer),
+        }
+    }
+    if panel.settings && (!panel.open || panel.page) {
+        settings.0 = false;
+    }
+    if panel.settings && !settings.0 {
+        panel.settings = false;
+    }
+}
+
+/// Whether the current Place is only a page, which the panel then shows.
+pub fn has_page(status: &Status) -> bool {
+    (status.current.as_ref()).is_some_and(|c| c.manifest.ui.is_some())
+}
+
+fn show_menu(
+    menu: Single<(&mut UiRoot, &mut Node, &Recents), With<PanelMenu>>,
+    panel: Res<Panel>,
+    enter: Res<EnterOpens>,
+) {
+    let (mut ui, mut node, recents) = menu.into_inner();
+    set_display(&mut node, panel.open && !panel.page && !panel.settings);
+    show_on(&mut ui.tree, "portals", enter.0);
+    let cards = find(&ui.tree, "menu_cards");
+    change(&mut ui.tree, cards, |e| e.hidden = recents.none());
+}
+
+/// A Place's page shares the panel with the menu.
+fn show_pages(
+    mut pages: Query<&mut Node, (With<UiRoot>, Without<Pieces>)>,
+    panel: Res<Panel>,
+    immersive: IsImmersive,
+) {
+    for mut page in &mut pages {
+        set_display(&mut page, panel.page || !immersive.in_headset());
+    }
+}
+
+/// Shows the flat screen in place of the headset's view, which then isn't drawn for the window.
+fn show_screen(
+    screen: Single<(&mut UiRoot, &mut Node, &mut Recents), With<VrScreen>>,
+    immersive: IsImmersive,
+    preview: Res<VrPreview>,
+    status: Res<Status>,
+    mut eye: Single<&mut Camera, (With<Eye>, Without<ScreenCamera>)>,
+    camera: Single<(Entity, &mut Camera), With<ScreenCamera>>,
+    mut commands: Commands,
+) {
+    let (mut ui, mut node, mut here) = screen.into_inner();
+    let flat = immersive.in_headset() && !preview.0;
+    set_display(&mut node, flat);
+    here.show_here(&mut ui.tree, &status);
+    let (entity, mut camera) = camera.into_inner();
+    if camera.is_active != flat {
+        (camera.is_active, eye.is_active) = (flat, !flat);
+        // Bevy draws the UI on the window's last camera otherwise, even one that's off.
+        match flat {
+            true => commands.entity(entity).insert(IsDefaultUiCamera),
+            false => commands.entity(entity).remove::<IsDefaultUiCamera>(),
+        };
+    }
+}
+
+fn set_display(node: &mut Mut<Node>, on: bool) {
+    let display = if on { Display::Flex } else { Display::None };
+    if node.display != display {
+        node.display = display;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::input::keyboard::KeyCode;
+    use bevy::picking::hover::Hovered;
+    use bevy::picking::pointer::PointerButton;
+    use bevy::window::{CursorGrabMode, CursorOptions};
+    use bevy_mod_xr::session::XrState;
+    use ui::Drawn;
+
+    use super::*;
+    use crate::frame::FramePlugin;
+    use crate::history::HistoryPlugin;
+    use crate::mouse_capture::{Capture, MouseCapturePlugin};
+    use crate::places::tests::{add_walking, app_with, example, tap, travel};
+    use crate::settings::{Immersive, PanelSizes};
+    use crate::settings_screen::{SettingsScreen, SettingsScreenPlugin};
+    use crate::top_bar::{TopBar, TopBarPlugin};
+
+    /// An app at the Place `name` with a headset in use, whose panel is open.
+    fn in_headset(name: &str) -> App {
+        let mut app = app_with(|app| {
+            add_walking(app);
+            app.insert_resource(XrState::Running)
+                .init_resource::<PanelSizes>()
+                .add_plugins((
+                    HistoryPlugin,
+                    TopBarPlugin,
+                    SettingsScreenPlugin,
+                    FramePlugin,
+                    MouseCapturePlugin,
+                    VrUiPlugin,
+                ))
+                .add_systems(Update, panels::take_roots);
+        });
+        travel(&mut app, &example(name));
+        app.world_mut().resource_mut::<Panel>().open = true;
+        app.update();
+        app
+    }
+
+    fn shown<T: Component>(app: &mut App) -> bool {
+        let mut nodes = app.world_mut().query_filtered::<&Node, With<T>>();
+        nodes.single(app.world()).unwrap().display != Display::None
+    }
+
+    fn press<T: Component>(app: &mut App, id: &str) {
+        let mut roots = app
+            .world_mut()
+            .query_filtered::<(Entity, &UiRoot), With<T>>();
+        let (root, ui) = roots.single(app.world()).unwrap();
+        let element = find(&ui.tree, id);
+        app.world_mut().write_message(Event {
+            root,
+            element,
+            kind: EventKind::Activate,
+        });
+        (0..3).for_each(|_| app.update());
+    }
+
+    fn settings_on_panel(app: &mut App) -> bool {
+        let mut roots = app
+            .world_mut()
+            .query_filtered::<Has<UiTargetCamera>, With<SettingsScreen>>();
+        roots.single(app.world()).unwrap()
+    }
+
+    #[test]
+    fn settings_open_where_they_were_asked_for() {
+        let mut app = in_headset("");
+        assert!(shown::<PanelMenu>(&mut app));
+        press::<PanelMenu>(&mut app, "settings");
+        assert!(app.world().resource::<SettingsOpen>().0 && settings_on_panel(&mut app));
+        assert!(!shown::<PanelMenu>(&mut app));
+        press::<SettingsScreen>(&mut app, "done");
+        assert!(shown::<PanelMenu>(&mut app));
+
+        press::<TopBar>(&mut app, "settings");
+        assert!(app.world().resource::<SettingsOpen>().0 && !settings_on_panel(&mut app));
+        assert!(shown::<PanelMenu>(&mut app));
+    }
+
+    #[test]
+    fn the_laser_hovers_and_presses_the_menus_buttons() {
+        let mut app = in_headset("");
+        let mut menus = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn), With<PanelMenu>>();
+        let (ui, drawn) = menus.single(app.world()).unwrap();
+        let button = drawn.entity(find(&ui.tree, "back_to_place")).unwrap();
+        let at = app.world().get::<UiGlobalTransform>(button).unwrap();
+        let at = at.translation;
+        let laser = |app: &mut App, press: bool| {
+            app.world_mut()
+                .run_system_once(
+                    move |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
+                        panel.point(Some(at), &mut pointer);
+                        match press {
+                            true => panel.press(PointerButton::Primary, &mut pointer),
+                            false => panel.release(&mut pointer),
+                        }
+                    },
+                )
+                .unwrap();
+            (0..3).for_each(|_| app.update());
+        };
+        laser(&mut app, false);
+        assert!(app.world().get::<Hovered>(button).unwrap().get());
+        laser(&mut app, true);
+        laser(&mut app, false);
+        assert!(!app.world().resource::<Panel>().open);
+    }
+
+    #[test]
+    fn the_panels_way_back_closes_it_or_shows_the_page_of_a_place_thats_only_one() {
+        let mut app = in_headset("");
+        press::<PanelMenu>(&mut app, "back_to_place");
+        assert!(!app.world().resource::<Panel>().open);
+
+        let mut app = in_headset("ui-test");
+        press::<PanelMenu>(&mut app, "back_to_place");
+        let panel = app.world().resource::<Panel>();
+        assert!(panel.open && panel.page);
+        assert!(!shown::<PanelMenu>(&mut app));
+    }
+
+    #[test]
+    fn the_window_keeps_its_bar_in_vr_and_shows_the_headsets_view_only_if_asked() {
+        let mut app = in_headset("");
+        let eye_on = |app: &mut App| {
+            let mut eyes = app.world_mut().query_filtered::<&Camera, With<Eye>>();
+            eyes.single(app.world()).unwrap().is_active
+        };
+        app.world_mut().resource_mut::<Immersive>().0 = true;
+        for preview in [false, true] {
+            app.world_mut().resource_mut::<VrPreview>().0 = preview;
+            (0..2).for_each(|_| app.update());
+            assert!(shown::<TopBar>(&mut app));
+            assert_eq!(shown::<VrScreen>(&mut app), !preview);
+            assert_eq!(eye_on(&mut app), preview);
+        }
+
+        app.world_mut().resource_mut::<VrPreview>().0 = false;
+        app.update();
+        app.insert_resource(XrState::Idle);
+        (0..2).for_each(|_| app.update());
+        assert!(!shown::<VrScreen>(&mut app) && !shown::<TopBar>(&mut app));
+        assert!(eye_on(&mut app));
+    }
+
+    #[test]
+    fn the_window_never_captures_the_mouse_in_vr() {
+        let mut app = in_headset("");
+        app.world_mut().write_message(Capture);
+        app.update();
+        tap(&mut app, KeyCode::Escape);
+        app.update();
+        let mut cursors = app.world_mut().query::<&CursorOptions>();
+        let grab = cursors.single(app.world()).unwrap().grab_mode;
+        assert_eq!(grab, CursorGrabMode::None);
+    }
+}

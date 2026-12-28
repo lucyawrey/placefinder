@@ -136,3 +136,30 @@ fn items_go_only_in_selects_and_selects_hold_only_items() {
         );
     }
 }
+
+#[test]
+fn icons_and_the_fields_for_the_browsers_look_load() {
+    use ui::{Font, IconName};
+    let tree = read(
+        "page.cml",
+        r#"<Box shadow=true font=Mono>
+          <Box pressable=true quiet=true disabled=true tooltip="Back"><Icon icon=ChevronLeft/></Box>
+          <Select row=true><Item value="a" text="A" icon=House/></Select>
+          <Text heading=H1 bold=true>Title</Text>
+        </Box>"#,
+    )
+    .unwrap();
+    let [back, select, title] = *tree.children(tree.root()) else {
+        panic!()
+    };
+    assert_eq!(tree.element(back).tooltip, "Back");
+    assert!(!tree.element(back).focusable());
+    let icon = |id| tree.element(tree.children(id)[0]).icon;
+    assert_eq!(icon(back), Some(IconName::ChevronLeft));
+    assert_eq!(icon(select), Some(IconName::House));
+    assert_eq!(
+        (tree.font(back), tree.font(title)),
+        (Font::Mono, Font::Heading)
+    );
+    assert!(tree.bold(title) && !tree.bold(back));
+}

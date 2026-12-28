@@ -1,0 +1,387 @@
+use bevy::input_focus::InputFocus;
+use bevy::prelude::*;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use place::Text;
+use ui::{Drawn, Element, Tree, UiRoot};
+
+use crate::added_portals::Opened;
+use crate::loading::Loading;
+use crate::mouse_capture::Capture;
+use crate::nav::{Nav, change, find, read};
+use crate::places::{Arrived, Status};
+use crate::settings_screen::{SettingsOpen, dim};
+use crate::theme::green_islands;
+use crate::top_bar::{ADDRESS_WIDTH, Over, Pieces};
+use crate::window_mode::{self, IsImmersive, fullscreen_icon, fullscreen_text, is_fullscreen};
+
+/// The menu that Escape opens over the dimmed Place in immersive mode, drawn by the UI system
+/// from `menu.cml`.
+pub struct MenuPlugin;
+
+impl Plugin for MenuPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_message::<CloseMenu>()
+            .add_message::<Capture>()
+            .init_resource::<MenuOpen>()
+            .init_resource::<Loading>()
+            .add_systems(Startup, spawn)
+            .add_systems(
+                Update,
+                (keep, show, lift::<Menu>).chain().after(window_mode::act),
+            );
+    }
+}
+
+/// Settings opened from the menu cover it, and go back to it.
+#[derive(Resource, Default)]
+pub struct MenuOpen(pub bool);
+
+/// Asks to go from the menu back to the Place.
+#[derive(Message)]
+pub struct CloseMenu;
+
+#[derive(Component)]
+struct Menu;
+
+/// The least that's beside the address, in logical pixels.
+const BESIDE_ADDRESS: f32 = 170.0;
+/// The buttons in the row at the bottom, how wide each is, and the least that's around and between
+/// them, in logical pixels.
+const BUTTONS: [&str; 5] = ["back_to_place", "settings", "mode", "fullscreen", "quit"];
+const BUTTON: f32 = 132.0;
+const AROUND_BUTTONS: f32 = 60.0;
+/// A recent Place's card, in logical pixels.
+const CARD: f32 = 160.0;
+/// The least size of a window with room for the recent Places, in logical pixels.
+const ROOM_FOR_CARDS: Vec2 = Vec2::new(680.0, 600.0);
+
+fn spawn(mut commands: Commands) {
+    let mut tree = read("menu.cml", include_str!("menu.cml"));
+    let nav = Nav::add(&mut tree, "menu_cards", CARD, false, false, 50);
+    fill(
+        &mut tree,
+        &[
+            ("back_to_place", Text::back_to_place),
+            ("settings", Text::settings),
+            ("mode", Text::browser_mode),
+            ("quit", Text::quit),
+        ],
+    );
+    let fullscreen = find(&tree, "fullscreen");
+    tree.update(fullscreen, |e| e.hidden = cfg!(target_os = "macos"));
+    let pieces = [
+        "nav",
+        "suggestions",
+        "recents",
+        "failed",
+        "choices",
+        "menu_cards",
+        "menu_row",
+    ];
+    let pieces = Pieces(pieces.map(|id| find(&tree, id)).into());
+    commands.spawn((
+        Name::new("Menu"),
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            display: Display::None,
+            ..default()
+        },
+        // Over the page.
+        GlobalZIndex(1),
+        UiRoot {
+            tree,
+            theme: green_islands(),
+            assets: String::new(),
+            tab_group: 0,
+            see_through: true,
+        },
+        Menu,
+        nav,
+        pieces,
+    ));
+}
+
+/// Sets the words under a menu's buttons, and the looks of an address that's on a piece.
+pub fn fill(tree: &mut Tree, buttons: &[(&str, Text)]) {
+    for (id, text) in buttons {
+        let id = find(tree, &format!("{id}_text"));
+        tree.update(id, |e| e.text = text.get().into());
+    }
+    let address = find(tree, "middle");
+    tree.update(address, |e| {
+        e.background = Some(ui::Color::Background);
+        e.shadow = false;
+    });
+}
+
+/// Opens the menu with Escape, and closes it with Escape, a click beside its pieces, or once the
+/// player got where they asked to go. In a Place that captures the mouse, it's open whenever the mouse is free.
+fn keep(
+    immersive: IsImmersive,
+    settings: Res<SettingsOpen>,
+    status: Res<Status>,
+    loading: Res<Loading>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    over: Over,
+    nav: Single<&Nav, With<Menu>>,
+    opened: Query<(), Added<Opened>>,
+    mut asked: MessageReader<CloseMenu>,
+    mut arrived: MessageReader<Arrived>,
+    mut arriving: Local<bool>,
+    mut focus: ResMut<InputFocus>,
+    mut menu: ResMut<MenuOpen>,
+    window: Single<(&Window, &CursorOptions), With<PrimaryWindow>>,
+    mut capture: MessageWriter<Capture>,
+) {
+    let mut close = asked.read().count() > 0 || !opened.is_empty();
+    *arriving |= arrived.read().count() > 0;
+    if *arriving && !loading.0 {
+        *arriving = false;
+        close = true;
+    }
+    if !immersive.on() {
+        if menu.0 {
+            menu.0 = false;
+        }
+        return;
+    }
+    let (window, cursor) = *window;
+    let clicked = mouse.just_pressed(MouseButton::Left)
+        && !settings.0
+        && !nav.was_open
+        && (window.cursor_position()).is_some_and(|at| over.scene(window, at));
+    let escaped = keys.just_pressed(KeyCode::Escape) && !settings.0;
+    if menu.0 && (close || escaped || clicked) {
+        menu.0 = false;
+        focus.clear();
+    } else if escaped || (status.is_changed() && status.error.is_some() && status.current.is_none())
+    {
+        menu.0 = true;
+        focus.clear();
+    }
+    let free = cursor.grab_mode == CursorGrabMode::None;
+    if status.captures_mouse() && free && !menu.0 && !settings.0 {
+        match window.focused {
+            true => _ = capture.write(Capture),
+            false => menu.0 = true,
+        }
+    }
+}
+
+fn show(
+    screen: Single<(&mut UiRoot, &mut Node, &mut BackgroundColor), With<Menu>>,
+    menu: Res<MenuOpen>,
+    settings: Res<SettingsOpen>,
+    window: Single<&Window, With<PrimaryWindow>>,
+) {
+    let (mut ui, mut node, mut background) = screen.into_inner();
+    let display = match menu.0 && !settings.0 {
+        true => Display::Flex,
+        false => Display::None,
+    };
+    if node.display != display {
+        node.display = display;
+        background.0 = dim();
+    }
+    let fullscreen = is_fullscreen(&window);
+    let tree = &mut ui.tree;
+    let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
+        let id = find(tree, id);
+        change(tree, id, to);
+    };
+    set("menu_cards", &|e| {
+        e.hidden = window.size().cmplt(ROOM_FOR_CARDS).any();
+    });
+    let address = (window.width() - BESIDE_ADDRESS).clamp(0.0, ADDRESS_WIDTH);
+    set("middle", &|e| e.width = Some(ui::Length::Px(address)));
+    let button = ((window.width() - AROUND_BUTTONS) / BUTTONS.len() as f32).clamp(0.0, BUTTON);
+    for id in BUTTONS {
+        set(id, &|e| e.width = Some(ui::Length::Px(button)));
+    }
+    set("fullscreen_icon", &|e| {
+        e.icon = Some(fullscreen_icon(fullscreen));
+    });
+    set("fullscreen_text", &|e| {
+        e.text = fullscreen_text(fullscreen).get().into();
+    });
+}
+
+/// Draws what the address drops down over the recent Places below it, and the menu of a recent Place
+/// over both.
+pub fn lift<T: Component>(
+    menu: Single<(&UiRoot, &Drawn), With<T>>,
+    mut lifted: Local<bool>,
+    mut commands: Commands,
+) {
+    if *lifted {
+        return;
+    }
+    let (ui, drawn) = *menu;
+    for (id, layer) in [("nav", 1), ("choices", 2)] {
+        if let Some(entity) = drawn.entity(find(&ui.tree, id)) {
+            commands.entity(entity).insert(ZIndex(layer));
+            *lifted = true;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use bevy::input::ButtonState;
+    use bevy::input::keyboard::Key;
+    use bevy::input::mouse::MouseButtonInput;
+    use bevy::input_focus::FocusCause;
+
+    use super::*;
+    use crate::added_portals::AddedPortalsPlugin;
+    use crate::frame::FramePlugin;
+    use crate::history::HistoryPlugin;
+    use crate::mouse_capture::MouseCapturePlugin;
+    use crate::places::Travel;
+    use crate::places::tests::{
+        add_walking, app_with, example, press_and_release, run_until_loaded, travel,
+    };
+    use crate::settings::Immersive;
+    use crate::settings_screen::SettingsScreenPlugin;
+    use crate::top_bar::TopBarPlugin;
+
+    /// An app in a Place that captures the mouse, with it captured.
+    pub(crate) fn exploring(immersive: bool) -> App {
+        let mut app = app_with(|app| {
+            add_walking(app);
+            app.insert_resource(Immersive(immersive)).add_plugins((
+                AddedPortalsPlugin,
+                HistoryPlugin,
+                TopBarPlugin,
+                SettingsScreenPlugin,
+                FramePlugin,
+                MouseCapturePlugin,
+            ));
+        });
+        travel(&mut app, &example(""));
+        app.update();
+        app.world_mut().write_message(Capture);
+        app.update();
+        assert_eq!(state(&mut app), (true, false, false));
+        app
+    }
+
+    /// Whether the mouse is captured, the menu is open and settings are.
+    fn state(app: &mut App) -> (bool, bool, bool) {
+        let mut cursors = app.world_mut().query::<&CursorOptions>();
+        let grab = cursors.single(app.world()).unwrap().grab_mode;
+        let world = app.world();
+        (
+            grab != CursorGrabMode::None,
+            world.resource::<MenuOpen>().0,
+            world.resource::<SettingsOpen>().0,
+        )
+    }
+
+    pub(crate) fn escape(app: &mut App) {
+        // Text inputs see it by its name.
+        press_and_release(app, KeyCode::Escape, Key::Escape);
+        app.update();
+    }
+
+    #[test]
+    fn escape_opens_the_menu_in_immersive_mode_and_goes_back_to_the_place() {
+        let mut app = exploring(true);
+        escape(&mut app);
+        assert_eq!(state(&mut app), (false, true, false));
+        app.world_mut().resource_mut::<SettingsOpen>().0 = true;
+        app.update();
+        escape(&mut app);
+        assert_eq!(state(&mut app), (false, true, false), "back to the menu");
+        escape(&mut app);
+        assert_eq!(state(&mut app), (true, false, false));
+
+        let mut app = exploring(false);
+        escape(&mut app);
+        assert_eq!(state(&mut app), (false, false, false));
+    }
+
+    #[test]
+    fn the_menu_stays_open_until_a_place_loads() {
+        let mut app = exploring(true);
+        escape(&mut app);
+        travel(&mut app, &example("nowhere"));
+        app.update();
+        assert_eq!(state(&mut app), (false, true, false));
+        let there = example("meadow");
+        app.world_mut().write_message(Travel::to(there.clone()));
+        run_until_loaded(&mut app, &there);
+        (0..3).for_each(|_| app.update());
+        assert_eq!(state(&mut app), (true, false, false));
+    }
+
+    #[test]
+    fn escape_while_typing_an_address_keeps_the_menu_open() {
+        let mut app = exploring(true);
+        escape(&mut app);
+        let mut menus = (app.world_mut()).query_filtered::<(&UiRoot, &Drawn), With<Menu>>();
+        let (ui, drawn) = menus.single(app.world()).unwrap();
+        let address = drawn.entity(find(&ui.tree, "address")).unwrap();
+        let mut focus = app.world_mut().resource_mut::<InputFocus>();
+        focus.set(address, FocusCause::Navigated);
+        app.update();
+        escape(&mut app);
+        assert_eq!(app.world().resource::<InputFocus>().get(), None);
+        assert_eq!(state(&mut app), (false, true, false));
+    }
+
+    #[test]
+    fn a_click_beside_the_menu_closes_it_but_first_ends_typing() {
+        let mut app = exploring(true);
+        escape(&mut app);
+        let click = |app: &mut App, at: Vec2| {
+            let mut windows = app.world_mut().query::<&mut Window>();
+            let mut window = windows.single_mut(app.world_mut()).unwrap();
+            window.set_cursor_position(Some(at));
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                app.world_mut().write_message(MouseButtonInput {
+                    button: MouseButton::Left,
+                    state,
+                    window: Entity::PLACEHOLDER,
+                });
+                app.update();
+            }
+        };
+        let mut menus = (app.world_mut()).query_filtered::<(&UiRoot, &Drawn), With<Menu>>();
+        let (ui, drawn) = menus.single(app.world()).unwrap();
+        let [address, row] =
+            ["address", "menu_row"].map(|id| drawn.entity(find(&ui.tree, id)).unwrap());
+        let (node, transform) = (
+            app.world().get::<ComputedNode>(row).unwrap(),
+            app.world().get::<UiGlobalTransform>(row).unwrap(),
+        );
+        let on_row = transform.translation * node.inverse_scale_factor();
+        click(&mut app, on_row);
+        assert!(state(&mut app).1, "on its row");
+
+        let beside = Vec2::new(20.0, 300.0);
+        let mut focus = app.world_mut().resource_mut::<InputFocus>();
+        focus.set(address, FocusCause::Navigated);
+        app.update();
+        click(&mut app, beside);
+        assert!(state(&mut app).1, "while typing");
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        app.update();
+        click(&mut app, beside);
+        assert_eq!(state(&mut app), (true, false, false));
+    }
+
+    #[test]
+    fn leaving_the_window_frees_the_mouse_and_opens_the_menu_in_immersive_mode() {
+        for immersive in [true, false] {
+            let mut app = exploring(immersive);
+            let mut windows = app.world_mut().query::<&mut Window>();
+            windows.single_mut(app.world_mut()).unwrap().focused = false;
+            (0..2).for_each(|_| app.update());
+            assert_eq!(state(&mut app), (false, immersive, false));
+        }
+    }
+}
