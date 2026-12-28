@@ -47,7 +47,7 @@ pub struct Portal {
     /// Relative to the Place the Portal is in.
     pub target: String,
     pub half_size: Vec2,
-    pub see_through: bool,
+    pub seamless: bool,
     cross_early: bool,
     pub back: Back,
     /// In metres, infinite for no limit.
@@ -442,7 +442,7 @@ fn look(
             .filter(|c| c.root == place.parent())
             .map(|c| gates.gate(portal, at, player.translation, &c.address));
         let look = match gate {
-            _ if !portal.see_through => &looks.solid,
+            _ if !portal.seamless => &looks.solid,
             Some(Gate::NeverOpens) => &looks.solid,
             Some(Gate::Failed) => &looks.failed,
             // An open one's panel is hidden.
@@ -499,7 +499,7 @@ impl Builder<'_, '_> {
                     name: portal.name.clone(),
                     target: portal.target.clone(),
                     half_size: size / 2.0,
-                    see_through: portal.see_through,
+                    seamless: portal.seamless,
                     cross_early: portal.cross_early.unwrap_or(cross_early),
                     back: portal.back,
                     load_distance: portal.load_distance.metres(),
@@ -639,7 +639,7 @@ pub enum Gate {
     Failed,
     /// Farther from the player than its load distance.
     TooFar,
-    /// Its destination isn't seamless, or it isn't see-through.
+    /// It isn't seamless, or its destination refuses seamless visits.
     NeverOpens,
     /// Its target isn't an address.
     BadTarget,
@@ -672,7 +672,7 @@ impl Gates<'_, '_> {
         };
         let address = address.without_fragment();
         portal.cross_early
-            || !portal.see_through
+            || !portal.seamless
             || self.failed.contains(&address)
             || self.refuses(&address, current)
             || self.is_ready(&address)
@@ -680,7 +680,7 @@ impl Gates<'_, '_> {
 
     /// How `portal`, at `at`, stands for a player at `player`.
     pub fn gate(&self, portal: &Portal, at: &Transform, player: Vec3, current: &Address) -> Gate {
-        if !portal.see_through {
+        if !portal.seamless {
             return Gate::NeverOpens;
         }
         let Ok(address) = current.resolve(&portal.target) else {
@@ -796,7 +796,7 @@ mod tests {
             yaw: 0.0,
             label: label.map(Into::into),
             show_label,
-            see_through: true,
+            seamless: true,
             cross_early: None,
             back: Back::Portal,
             load_distance: place::LoadDistance::Unlimited,
@@ -852,7 +852,7 @@ mod tests {
             labels: vec![],
             capture_mouse: false,
             cross_early: false,
-            seamless: true,
+            seamless_visits: true,
             sky: place::Sky::None,
             movement: default(),
         }

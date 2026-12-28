@@ -185,15 +185,15 @@ impl Failed {
     }
 }
 
-/// The Places last found not to be seamless, which never show through a Portal.
+/// The Places last found to refuse seamless visits, which never show through other Places' Portals.
 #[derive(Resource, Default)]
 pub struct Unseen(Vec<Address>);
 
 impl Unseen {
-    /// Notes whether the Place at `address` is seamless.
+    /// Notes whether the Place at `address` refuses them.
     pub fn note(&mut self, address: &Address, manifest: &Manifest) {
         self.0.retain(|a| a != address);
-        if !manifest.seamless {
+        if !manifest.seamless_visits {
             self.0.push(address.clone());
         }
     }
@@ -412,7 +412,7 @@ fn fetch_manifest(
             }
         };
         unseen.note(&address.without_fragment(), &manifest);
-        if !manifest.seamless && matches!(purpose, Purpose::Prefetch) {
+        if !manifest.seamless_visits && matches!(purpose, Purpose::Prefetch) {
             continue;
         }
         *next_number += 1;
@@ -559,7 +559,7 @@ pub struct Way {
     pub address: Address,
     pub distance: f32,
     load_distance: f32,
-    see_through: bool,
+    seamless: bool,
 }
 
 /// The ways out of `current`, nearest first. None without a player.
@@ -584,7 +584,7 @@ pub fn ways(
                     .without_fragment(),
                 distance: portal.distance(transform, player.translation),
                 load_distance: portal.load_distance,
-                see_through: portal.see_through,
+                seamless: portal.seamless,
             })
         })
         .collect();
@@ -661,7 +661,7 @@ fn prefetch(
     }
     let loaded = |address: &Address| places.iter().any(|(_, p)| p.address == *address);
     let next = ways.iter().find(|w| {
-        w.see_through
+        w.seamless
             && w.distance <= w.load_distance
             && (underway.is_empty() || w.distance <= near)
             && !underway.contains(&w.address)
@@ -1573,8 +1573,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_portal_that_isnt_see_through_doesnt_load_ahead_but_crosses() {
-        let from = to_the_meadow("not-see-through", "", ", see_through = false");
+    fn a_portal_that_isnt_seamless_doesnt_load_ahead_but_crosses() {
+        let from = to_the_meadow("not-seamless-portal", "", ", seamless = false");
         let mut app = walking_app();
         travel(&mut app, &from);
         for _ in 0..20 {

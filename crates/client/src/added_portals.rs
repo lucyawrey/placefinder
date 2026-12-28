@@ -71,7 +71,7 @@ fn add_way_back(
         return;
     };
     let fragment = current.address.fragment();
-    if !left.manifest.seamless || !at_spawn(&arrived.manifest, fragment) {
+    if !left.manifest.seamless_visits || !at_spawn(&arrived.manifest, fragment) {
         return;
     }
     let stands = turned(portal.exit(&arrived.manifest, fragment));
@@ -187,7 +187,7 @@ fn to(address: &Address, size: Vec2, at: &Transform) -> manifest::Portal {
         yaw: yaw.to_degrees().into(),
         label: None,
         show_label: Sides::Both,
-        see_through: true,
+        seamless: true,
         cross_early: None,
         back: Back::Portal,
         load_distance: LoadDistance::Unlimited,
@@ -357,11 +357,11 @@ mod tests {
     }
 
     #[test]
-    fn a_place_that_isnt_seamless_loads_only_once_a_player_walks_in() {
+    fn a_place_that_refuses_seamless_visits_loads_only_once_a_player_walks_in() {
         let mut app = app();
         travel(&mut app, &example(""));
         let spot = Vec3::new(0.0, 0.0, 3.0);
-        let there = to_the_meadow("not-seamless", "seamless = false", "");
+        let there = to_the_meadow("no-seamless-visits", "seamless_visits = false", "");
         open(&mut app, &there);
         let address = Address::parse(&there).unwrap();
         run_until(&mut app, spot, |app| {
