@@ -46,7 +46,7 @@ pub struct TopBar;
 
 /// The address's piece, in logical pixels, the most that the pieces beside it take, and what the
 /// flying badge adds to that.
-const ADDRESS_WIDTH: f32 = 560.0;
+pub const ADDRESS_WIDTH: f32 = 560.0;
 const BESIDE_ADDRESS: f32 = 436.0;
 const BADGE: f32 = 90.0;
 /// A recent Place's card under the address, in logical pixels.
@@ -152,10 +152,10 @@ fn show(
 }
 
 /// Moves text and icons down by the screen pixels that rounding leaves them too high by, which shows
-/// in the bar's short pieces. Bevy rounds a line's baseline up to a whole pixel, and layout rounds
+/// in short pieces like the bar's. Bevy rounds a line's baseline up to a whole pixel, and layout rounds
 /// again when the bar's edge falls between pixels.
 fn lower_words(
-    mut bar: Single<&mut UiRoot, With<TopBar>>,
+    mut roots: Query<&mut UiRoot, Or<(With<Nav>, With<Buttons>)>>,
     window: Single<&Window, With<PrimaryWindow>>,
     mut lowered_for: Local<f32>,
 ) {
@@ -164,23 +164,25 @@ fn lower_words(
         return;
     }
     *lowered_for = scale;
-    let tree = &mut bar.tree;
-    let mut ids = vec![tree.root()];
-    while let Some(id) = ids.pop() {
-        ids.extend(tree.children(id));
-        let baseline = match tree.element(id).kind {
-            Kind::Text | Kind::TextInput => 1.0,
-            // An icon's line is as tall as its size.
-            Kind::Icon => 0.0,
-            _ => continue,
-        };
-        let layout = if (BOTTOM * scale).fract() == 0.0 {
-            0.0
-        } else {
-            1.0
-        };
-        let top = Some(ui::Length::Px((baseline + layout) / scale));
-        change(tree, id, |e| e.top = top);
+    let layout = if (BOTTOM * scale).fract() == 0.0 {
+        0.0
+    } else {
+        1.0
+    };
+    for mut ui in &mut roots {
+        let tree = &mut ui.tree;
+        let mut ids = vec![tree.root()];
+        while let Some(id) = ids.pop() {
+            ids.extend(tree.children(id));
+            let baseline = match tree.element(id).kind {
+                Kind::Text | Kind::TextInput => 1.0,
+                // An icon's line is as tall as its size.
+                Kind::Icon => 0.0,
+                _ => continue,
+            };
+            let top = Some(ui::Length::Px((baseline + layout) / scale));
+            change(tree, id, |e| e.top = top);
+        }
     }
 }
 

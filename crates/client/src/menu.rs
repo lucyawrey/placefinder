@@ -11,7 +11,7 @@ use crate::nav::{Nav, change, find, read};
 use crate::places::{Arrived, Status};
 use crate::settings_screen::{SettingsOpen, dim};
 use crate::theme::green_islands;
-use crate::top_bar::{Over, Pieces};
+use crate::top_bar::{ADDRESS_WIDTH, Over, Pieces};
 use crate::window_mode::{self, IsImmersive, fullscreen_icon, fullscreen_text, is_fullscreen};
 
 /// The menu that Escape opens over the dimmed Place in immersive mode, drawn by the UI system
@@ -40,8 +40,7 @@ pub struct CloseMenu;
 #[derive(Component)]
 struct Menu;
 
-/// The address, and the least that's beside it, in logical pixels.
-const ADDRESS_WIDTH: f32 = 480.0;
+/// The least that's beside the address, in logical pixels.
 const BESIDE_ADDRESS: f32 = 170.0;
 /// The buttons in the row at the bottom, how wide each is, and the least that's around and between
 /// them, in logical pixels.
@@ -55,7 +54,7 @@ const ROOM_FOR_CARDS: Vec2 = Vec2::new(680.0, 640.0);
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("menu.cml", include_str!("menu.cml"));
-    let nav = Nav::add(&mut tree, "menu_cards", CARD, false, 40);
+    let nav = Nav::add(&mut tree, "menu_cards", CARD, false, 50);
     for (id, text) in [
         ("back_to_place", Text::back_to_place),
         ("settings", Text::settings),
