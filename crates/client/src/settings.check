@@ -4,6 +4,7 @@ class Settings(
   home: String? = None
   start_at_last_place: Bool = false
   enter_opens_portals: Bool = false
+  vr: Bool = false
   immersive: Bool = false
   immersive_in_vr: Bool = true
   portal_load_distance: Float? = None

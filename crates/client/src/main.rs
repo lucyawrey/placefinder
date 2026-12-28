@@ -23,6 +23,7 @@ mod player;
 mod portals;
 mod ready;
 mod recents;
+mod restart;
 mod settings;
 mod settings_screen;
 mod sky;
@@ -39,6 +40,7 @@ use bevy::asset::AssetMetaCheck;
 use bevy::log::{DEFAULT_FILTER, LogPlugin};
 use bevy::prelude::*;
 use bevy::window::PresentMode;
+use bevy_mod_xr::session::XrState;
 
 /// `placefinder [--vr] [--mcp [port]] [open <address> | mcp [port]]`. With no command, opens the
 /// Placefinder prototype at the home Place, or `open` at the address, in a headset if `--vr` is
@@ -59,7 +61,7 @@ fn main() {
             address,
             mcp_port,
             vr,
-        } => (address, mcp_port, vr),
+        } => (address, mcp_port, vr || settings::starts_in_vr()),
     };
     #[cfg(all(windows, not(debug_assertions)))]
     attach_console();
@@ -126,7 +128,13 @@ fn main() {
         app.add_plugins(mcp::McpPlugin { port });
     }
     // After `LogPlugin`, so a broken settings file is logged.
-    let settings = settings::read();
+    let mut settings = settings::read();
+    if vr {
+        let headset = app.world().resource::<XrState>() != &XrState::Unavailable;
+        if headset != settings.vr {
+            settings.saving.flag("vr", headset);
+        }
+    }
     app.insert_resource(history::History::read());
     app.insert_resource(settings.panels);
     app.insert_resource(settings.portals);
@@ -146,7 +154,14 @@ fn main() {
     app.insert_resource(last);
     app.insert_resource(settings::Home(settings.home));
     app.world_mut().write_message(places::Travel::to(target));
+    let (send, restart) = std::sync::mpsc::channel();
+    app.insert_resource(restart::Restart { send, mcp_port });
     app.run();
+    if let Ok(args) = restart.try_recv()
+        && let Err(e) = restart::start(args)
+    {
+        eprintln!("couldn't restart: {e}");
+    }
 }
 
 /// What the command line asks for.

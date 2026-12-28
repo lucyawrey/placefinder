@@ -14,11 +14,12 @@ pub const OFFICIAL_HOME: &str = "place://lucyawrey.github.io/placefinder";
 
 const CLASS: &str = include_str!("settings.check");
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize)]
 struct File {
     home: Option<String>,
     start_at_last_place: bool,
     enter_opens_portals: bool,
+    vr: bool,
     immersive: bool,
     immersive_in_vr: bool,
     portal_load_distance: Option<f32>,
@@ -106,6 +107,8 @@ pub struct Settings {
     pub home: String,
     pub start_at_last_place: bool,
     pub enter: EnterOpens,
+    /// Whether the last launch in VR found a headset.
+    pub vr: bool,
     pub immersive: Immersive,
     pub immersive_in_vr: ImmersiveInVr,
     pub portals: PortalDistances,
@@ -237,8 +240,22 @@ pub struct PanelSize {
 pub fn read() -> Settings {
     match crate::folders::config() {
         Some(folder) => read_from(&folder.join("settings.con")),
-        None => from_file(File::default(), Path::new("")),
+        None => from_file(defaults(), Path::new("")),
     }
+}
+
+/// Whether to start in VR without being asked to. The rest is read once the log is set up, which
+/// VR has to be decided before.
+pub fn starts_in_vr() -> bool {
+    let path = crate::folders::config().map(|folder| folder.join("settings.con"));
+    path.is_some_and(|path| {
+        let file = read_text(&path).and_then(|text| parse(&path, &text));
+        file.is_ok_and(|file| file.vr)
+    })
+}
+
+fn defaults() -> File {
+    parse(Path::new("settings.con"), "").expect("every setting has a default")
 }
 
 fn read_from(path: &Path) -> Settings {
@@ -246,7 +263,7 @@ fn read_from(path: &Path) -> Settings {
         Ok(file) => (file, None),
         Err(e) => {
             error!("couldn't read {}: {e}", path.display());
-            (File::default(), Some(e))
+            (defaults(), Some(e))
         }
     };
     let mut settings = from_file(file, path);
@@ -309,6 +326,7 @@ fn from_file(file: File, path: &Path) -> Settings {
         home,
         start_at_last_place: file.start_at_last_place,
         enter: EnterOpens(file.enter_opens_portals),
+        vr: file.vr,
         immersive: Immersive(file.immersive),
         immersive_in_vr: ImmersiveInVr(file.immersive_in_vr),
         saving: Saving::default(),

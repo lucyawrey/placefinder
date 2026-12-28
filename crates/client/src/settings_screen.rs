@@ -14,6 +14,7 @@ use crate::nav::{self, change, find};
 use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
+use crate::restart::Restart;
 use crate::settings::{EnterOpens, Home, Immersive, PanelSizes, PortalDistances, Saving};
 use crate::suggestions::{Suggestion, Suggestions, pick};
 use crate::theme::green_islands;
@@ -40,7 +41,8 @@ impl Plugin for SettingsScreenPlugin {
                     .chain()
                     .after(pick)
                     .before(nav::act),
-            );
+            )
+            .add_systems(Update, restart_in_vr.run_if(resource_exists::<Restart>));
     }
 }
 
@@ -93,6 +95,7 @@ fn read() -> Tree {
         tree.update(id, |e| e.tooltip = text.get().into());
     }
     for (id, text) in [
+        ("restart_in_vr_text", Text::restart_in_vr),
         ("mode_name", Text::window_modes),
         ("enter_name", Text::what_enter_does),
         ("enter_goes", Text::go_there),
@@ -183,6 +186,28 @@ fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
         }
     }
     found
+}
+
+/// Starts the app again in VR when asked, where the player is.
+fn restart_in_vr(
+    mut events: MessageReader<Event>,
+    screen: Single<(Entity, &UiRoot), With<SettingsScreen>>,
+    status: Res<Status>,
+    last: Res<LastPlace>,
+    restart: Res<Restart>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    let (root, ui) = *screen;
+    let asked = events.read().any(|e| {
+        e.root == root
+            && e.kind == EventKind::Activate
+            && ui.tree.element(e.element).id == "restart_in_vr"
+    });
+    if asked {
+        // Starting at the last Place also puts the player back where they stood.
+        let current = status.current.as_ref().filter(|_| !last.on);
+        restart.in_vr(current.map(|c| c.address.to_string()), &mut exit);
+    }
 }
 
 /// Does what's pressed, typed or dragged asks for.
@@ -389,6 +414,7 @@ fn show(
     let mode = player.mode();
     let in_headset = session_running(headset);
     let disabled = locked || in_headset;
+    set("restart_in_vr", &|e| e.hidden = in_headset);
     set("fly", &|e| {
         e.checked = mode != Mode::Walking;
         e.disabled = disabled;
@@ -543,6 +569,26 @@ mod tests {
         let entity = drawn.entity(find(&ui.tree, id)).unwrap();
         let mut focus = app.world_mut().resource_mut::<InputFocus>();
         focus.set(entity, FocusCause::Navigated);
+    }
+
+    #[test]
+    fn restarting_in_vr_starts_at_the_same_place() {
+        let mut app = opened("meadow");
+        let (send, restart) = std::sync::mpsc::channel();
+        app.insert_resource(Restart {
+            send,
+            mcp_port: Some(7500),
+        });
+        self::send(&mut app, "restart_in_vr", EventKind::Activate);
+        let args = restart.try_recv().unwrap();
+        assert_eq!(
+            crate::parse(args),
+            Ok(crate::Launch::Client {
+                address: Some(example("meadow")),
+                mcp_port: Some(7500),
+                vr: true,
+            })
+        );
     }
 
     #[test]
