@@ -171,6 +171,14 @@ fn can_open(status: &Status) -> bool {
     (status.current.as_ref()).is_some_and(|c| c.manifest.scene.is_some())
 }
 
+/// Whether an address is where the player already is. One with another fragment isn't.
+fn is_here(status: &Status, address: &str) -> bool {
+    let (Some(current), Ok(to)) = (&status.current, Address::parse(address)) else {
+        return false;
+    };
+    to == current.address || to == current.address.without_fragment()
+}
+
 /// Does what's pressed or typed asks for.
 pub fn act(
     mut events: MessageReader<Event>,
@@ -198,6 +206,8 @@ pub fn act(
     };
     let mut go = None;
     let mut portal = None;
+    let mut entered = None;
+    let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     for event in events.read() {
         let Ok((_, ui, _, mut nav, mut list, recents)) = navs.get_mut(event.root) else {
             continue;
@@ -209,13 +219,7 @@ pub fn act(
                 nav.typed = Some(value.text().into());
             }
             EventKind::Submit(text) if id == "address" => {
-                let to = list.picked().unwrap_or(text);
-                let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-                match enter.asks()[usize::from(shift)] {
-                    Ask::Open if can_open(&status) => portal = Some(to.to_string()),
-                    Ask::Open if shift => {}
-                    _ => go = Some(Travel::to(to)),
-                }
+                entered = Some((list.picked().unwrap_or(text).to_string(), None));
             }
             EventKind::Activate => match id {
                 "back" => go = step(history.back()),
@@ -232,14 +236,24 @@ pub fn act(
                     let pressed = event.element;
                     let suggested = list.pressed(pressed);
                     let suggested = suggested.map(|(to, ask)| (to.to_string(), ask));
-                    match suggested.or_else(|| recents.pressed(pressed)) {
-                        Some((to, Ask::Go)) => go = Some(Travel::to(to)),
-                        Some((to, Ask::Open)) => portal = Some(to),
-                        None => {}
-                    }
+                    let recent = || recents.pressed(pressed).map(|(to, ask)| (to.to_string(), ask));
+                    entered = suggested.or_else(recent).or(entered);
                 }
             },
             _ => {}
+        }
+    }
+    if let Some((to, ask)) = entered {
+        if is_here(&status, &to) {
+            status.clear_problems();
+            stop.write(Stop);
+            focus.clear();
+            return;
+        }
+        match ask.unwrap_or(enter.asks()[usize::from(shift)]) {
+            Ask::Open if can_open(&status) => portal = Some(to),
+            Ask::Open if shift => {}
+            _ => go = Some(Travel::to(to)),
         }
     }
     if go.is_some() || portal.is_some() {
@@ -517,49 +531,104 @@ mod tests {
         assert_eq!(after("/", &[down, up]), None);
     }
 
-    #[test]
-    fn enter_goes_there_and_shift_opens_a_portal_unless_a_setting_swaps_them() {
-        #[derive(Resource, Default)]
-        struct Opened(usize);
+    /// What the top bar was asked for: whether to go somewhere, and whether to open a Portal.
+    #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+    struct Asked(bool, bool);
+
+    const GO: Asked = Asked(true, false);
+    const OPEN: Asked = Asked(false, true);
+    const NEITHER: Asked = Asked(false, false);
+
+    fn asking_app() -> (App, u16) {
         let (mut app, port) = mcp_app();
-        app.init_resource::<Opened>().add_systems(
+        app.init_resource::<Asked>().add_systems(
             Last,
-            |mut asked: MessageReader<OpenPortal>, mut opened: ResMut<Opened>| {
-                opened.0 += asked.read().count();
+            |mut travels: MessageReader<Travel>,
+             mut opens: MessageReader<OpenPortal>,
+             mut asked: ResMut<Asked>| {
+                asked.0 |= travels.read().count() > 0;
+                asked.1 |= opens.read().count() > 0;
             },
         );
-        // Whether Enter goes, and whether it opens a Portal.
+        (app, port)
+    }
+
+    fn enter(app: &mut App, port: u16, typed: &str, swapped: bool, shift: bool) -> Asked {
+        app.insert_resource(EnterOpens(swapped));
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.release_all();
+        if shift {
+            keys.press(KeyCode::ShiftLeft);
+        }
+        let mut bars = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn), With<TopBar>>();
+        let (ui, drawn) = bars.single(app.world()).unwrap();
+        let address = drawn.entity(find(&ui.tree, "address")).unwrap();
+        let mut focus = app.world_mut().resource_mut::<InputFocus>();
+        focus.set(address, FocusCause::Navigated);
+        app.insert_resource(NEITHER);
+        let typed = rmcp::serde_json::json!({ "text": typed, "submit": true });
+        call(app, port, "type_text", typed);
+        *app.world().resource::<Asked>()
+    }
+
+    #[test]
+    fn enter_goes_there_and_shift_opens_a_portal_unless_a_setting_swaps_them() {
+        let (mut app, port) = asking_app();
         let mut entered = |place: &str, swapped: bool, shift: bool| {
             load(&mut app, port, place);
+            enter(&mut app, port, "/nowhere", swapped, shift)
+        };
+        assert_eq!(entered("meadow", false, false), GO);
+        assert_eq!(entered("meadow", false, true), OPEN);
+        assert_eq!(entered("meadow", true, false), OPEN);
+        assert_eq!(entered("meadow", true, true), GO);
+        // No Portal can open in a Place with only a UI.
+        assert_eq!(entered("ui-test", false, true), NEITHER);
+        assert_eq!(entered("ui-test", true, false), GO);
+        assert_eq!(entered("ui-test", true, true), GO);
+    }
+
+    #[test]
+    fn entering_the_current_place_does_nothing_without_another_fragment() {
+        let (mut app, port) = asking_app();
+        load(&mut app, port, "meadow");
+        let status = app.world().resource::<Status>();
+        let here = status.current.as_ref().unwrap().address.to_string();
+        for swapped in [false, true] {
+            assert_eq!(enter(&mut app, port, &here, swapped, false), NEITHER);
+        }
+        let spot = format!("{here}#spot");
+        assert_eq!(enter(&mut app, port, &spot, true, false), OPEN);
+        assert_eq!(enter(&mut app, port, &spot, false, false), GO);
+        assert_eq!(enter(&mut app, port, &spot, false, false), NEITHER);
+        assert_eq!(enter(&mut app, port, &here, false, false), NEITHER);
+    }
+
+    #[test]
+    fn pressing_a_recent_place_does_what_enter_does() {
+        let (mut app, port) = asking_app();
+        for (swapped, asks) in [(false, GO), (true, OPEN)] {
+            load(&mut app, port, "ui-test");
+            load(&mut app, port, "meadow");
             app.insert_resource(EnterOpens(swapped));
-            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-            keys.release_all();
-            if shift {
-                keys.press(KeyCode::ShiftLeft);
-            }
+            app.update();
             let mut bars = app
                 .world_mut()
-                .query_filtered::<(&UiRoot, &Drawn), With<TopBar>>();
-            let (ui, drawn) = bars.single(app.world()).unwrap();
-            let address = drawn.entity(find(&ui.tree, "address")).unwrap();
-            let mut focus = app.world_mut().resource_mut::<InputFocus>();
-            focus.set(address, FocusCause::Navigated);
-            app.insert_resource(Opened(0));
-            let typed = rmcp::serde_json::json!({ "text": "/nowhere", "submit": true });
-            call(&mut app, port, "type_text", typed);
-            let status = app.world().resource::<Status>();
-            let went = status.loading.is_some() || status.failed.is_some();
-            (went, app.world().resource::<Opened>().0 == 1)
-        };
-        let (go, open, neither) = ((true, false), (false, true), (false, false));
-        assert_eq!(entered("meadow", false, false), go);
-        assert_eq!(entered("meadow", false, true), open);
-        assert_eq!(entered("meadow", true, false), open);
-        assert_eq!(entered("meadow", true, true), go);
-        // No Portal can open in a Place with only a UI.
-        assert_eq!(entered("ui-test", false, true), neither);
-        assert_eq!(entered("ui-test", true, false), go);
-        assert_eq!(entered("ui-test", true, true), go);
+                .query_filtered::<(Entity, &UiRoot), With<TopBar>>();
+            let (root, ui) = bars.single(app.world()).unwrap();
+            let card = ui.tree.children(find(&ui.tree, "recent_cards"))[0];
+            let element = ui.tree.children(card)[0];
+            app.insert_resource(NEITHER);
+            app.world_mut().write_message(Event {
+                root,
+                element,
+                kind: EventKind::Activate,
+            });
+            app.update();
+            assert_eq!(*app.world().resource::<Asked>(), asks);
+        }
     }
 
     #[test]

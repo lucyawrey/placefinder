@@ -124,13 +124,14 @@ impl Suggestions {
         Some(&self.shown.get(self.picked?)?.address)
     }
 
-    /// The address on a row that `pressed` is in, and what pressing it asks for.
-    pub fn pressed(&self, pressed: Id) -> Option<(&str, Ask)> {
+    /// The address on a row that `pressed` is in, and what pressing it asks for, or nothing for the
+    /// same as Enter.
+    pub fn pressed(&self, pressed: Id) -> Option<(&str, Option<Ask>)> {
         let (at, ask) = self.rows.iter().enumerate().find_map(|(at, row)| {
             let ask = match row.buttons {
-                Some([_, open]) if pressed == open => Ask::Open,
-                Some([go, _]) if pressed == go => Ask::Go,
-                _ if pressed == row.take => Ask::Go,
+                Some([_, open]) if pressed == open => Some(Ask::Open),
+                Some([go, _]) if pressed == go => Some(Ask::Go),
+                _ if pressed == row.take => None,
                 _ => return None,
             };
             Some((at, ask))

@@ -58,7 +58,7 @@ pub struct Recents {
 
 struct Card {
     card: Id,
-    /// What's pressed to go there.
+    /// What's pressed to take it.
     take: Id,
     name: Id,
     picture: Id,
@@ -89,16 +89,18 @@ impl Recents {
         })
     }
 
-    /// The address on a card that `pressed` is in, and what pressing it asks for.
-    pub fn pressed(&self, pressed: Id) -> Option<(String, Ask)> {
+    /// The address on a card that `pressed` is in, and what pressing it asks for, or nothing for the
+    /// same as Enter.
+    pub fn pressed(&self, pressed: Id) -> Option<(&Address, Option<Ask>)> {
         let mut cards = self.cards.iter().zip(&self.shown);
         cards.find_map(|(card, address)| {
             let ask = match pressed {
-                _ if pressed == card.buttons[1] => Ask::Open,
-                _ if pressed == card.buttons[0] || pressed == card.take => Ask::Go,
+                _ if pressed == card.buttons[1] => Some(Ask::Open),
+                _ if pressed == card.buttons[0] => Some(Ask::Go),
+                _ if pressed == card.take => None,
                 _ => return None,
             };
-            Some((address.to_string(), ask))
+            Some((address, ask))
         })
     }
 
