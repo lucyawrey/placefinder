@@ -376,6 +376,23 @@ mod tests {
     }
 
     #[test]
+    fn a_portal_opened_to_the_same_place_leads_to_its_spawn() {
+        let mut app = app();
+        travel(&mut app, &example(""));
+        let spot = Vec3::new(0.0, 0.0, 0.0);
+        open(&mut app, &example(""));
+        wait(&mut app, spot);
+        let entrance = spot + Vec3::Z * -PortalDistances::default().opened;
+        for step in [0.1, -0.1] {
+            stand(&mut app, entrance + Vec3::Z * step);
+            app.update();
+        }
+        assert_eq!(current(&app), example(""));
+        let spawn = Vec3::new(0.0, 0.0, 3.5);
+        assert!(feet(&mut app).distance(spawn) < 0.2, "{}", feet(&mut app));
+    }
+
+    #[test]
     fn a_place_that_refuses_seamless_visits_loads_only_once_a_player_walks_in() {
         let mut app = app();
         travel(&mut app, &example(""));

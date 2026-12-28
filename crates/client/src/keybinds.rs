@@ -287,7 +287,7 @@ pub fn shortcuts(
         focus.clear();
     }
     if pressed(Action::Home) {
-        match enter.opens_home(&status, &home) {
+        match enter.opens_home(&status) {
             true => _ = portal.write(OpenPortal(home.0.clone())),
             false => _ = travel.write(Travel::to(&home.0)),
         }

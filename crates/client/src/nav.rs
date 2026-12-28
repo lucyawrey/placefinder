@@ -199,8 +199,8 @@ impl EnterOpens {
     }
 
     /// Whether going Home opens a Portal to it. When the player is there, it loads Home again.
-    pub fn opens_home(self, status: &Status, home: &Home) -> bool {
-        self.0 && can_open(status) && !is_here(status, &home.0)
+    pub fn opens_home(self, status: &Status) -> bool {
+        self.0 && can_open(status)
     }
 }
 
@@ -245,6 +245,7 @@ pub fn act(
     let mut go = None;
     let mut portal = None;
     let mut entered = None;
+    let mut to_home = false;
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     for event in events.read() {
         let Ok((_, ui, drawn, mut nav, mut list, recents)) = navs.get_mut(event.root) else {
@@ -277,8 +278,10 @@ pub fn act(
             EventKind::Activate => match id {
                 "back" => go = step(history.back()),
                 "forward" => go = step(history.forward()),
-                "home" if is_here(&status, &home.0) => go = Some(Travel::to(&home.0)),
-                "home" => entered = Some((home.0.clone(), None)),
+                "home" => {
+                    to_home = true;
+                    entered = Some((home.0.clone(), None));
+                }
                 "reload" if status.loading.is_some() => _ = stop.write(Stop),
                 "again" if status.no_room.is_some() => portal = status.no_room.clone(),
                 "reload" | "again" => {
@@ -305,7 +308,7 @@ pub fn act(
         }
     }
     if let Some((to, ask)) = entered {
-        if is_here(&status, &to) {
+        if !to_home && is_here(&status, &to) {
             status.clear_problems();
             stop.write(Stop);
             focus.clear();
@@ -779,13 +782,14 @@ mod tests {
     }
 
     #[test]
-    fn home_does_what_enter_does_but_reloads_when_already_there() {
+    fn home_does_what_enter_does_even_when_already_there() {
         let (mut app, port) = asking_app();
         app.insert_resource(Home(crate::places::tests::example("")));
         for (place, swapped, asks) in [
             ("meadow", false, GO),
             ("meadow", true, OPEN),
-            ("", true, GO),
+            ("", false, GO),
+            ("", true, OPEN),
         ] {
             load(&mut app, port, place);
             app.insert_resource(EnterOpens(swapped));
