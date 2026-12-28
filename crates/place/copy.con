@@ -41,8 +41,8 @@ settings_controls = "Controls"
 settings_movement = "Movement"
 settings_general = "General"
 settings_vr = "VR"
-restart_in_vr = "[button that restarts the app in VR, in the same Place]"
-restart_on_desktop = "[button that restarts the app without VR, in the same Place]"
+restart_in_vr = "Restart in VR Mode"
+restart_on_desktop = "Restart in Desktop Mode"
 change_key = "Rebind"
 press_key = "Press new key."
 key_taken = "Key taken."
@@ -52,8 +52,8 @@ flying_locked = "This Place limits movement options."
 settings_not_saved = "Settings file can't be opened, so changes are not saved. {error}"
 
 // The window while a headset is in use
-headset_connected = "[the headset is connected]"
-recenter = "[button that puts the headset's view back over where the player stands]"
+headset_connected = "Headset Connected"
+recenter = "Recenter"
 
 // Loading a Place
 file_outside_place = "Invalid path. Can't access files outside of Place root."
