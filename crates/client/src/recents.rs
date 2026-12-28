@@ -278,7 +278,9 @@ fn take_picture(
     loading: Res<Loading>,
     history: Res<History>,
     places: Query<&Place, With<Ready>>,
-    eye: Single<&GlobalTransform, With<Eye>>,
+    eye: Single<Entity, With<Eye>>,
+    // The eye's own is last frame's, from another Place if the player just arrived.
+    transforms: TransformHelper,
     viewers: Query<&Msaa, With<Viewer>>,
     mut cameras: Query<(Entity, &mut PictureCamera)>,
     gradient: Res<Gradient>,
@@ -297,7 +299,7 @@ fn take_picture(
     let Some((root, msaa)) = root.zip(viewers.iter().next()) else {
         return;
     };
-    let Ok(place) = places.get(root) else {
+    let (Ok(place), Ok(eye)) = (places.get(root), transforms.compute_global_transform(*eye)) else {
         return;
     };
     if !*due || loading.0 || !cameras.is_empty() {

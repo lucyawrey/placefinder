@@ -658,6 +658,12 @@ impl Gates<'_, '_> {
         self.ready.iter().any(|p| p.address == *address)
     }
 
+    /// Whether the Place at `address` never shows through Portals of `current`. It does through its
+    /// own.
+    fn refuses(&self, address: &Address, current: &Address) -> bool {
+        *address != current.without_fragment() && self.unseen.contains(address)
+    }
+
     /// Whether walking into `portal` crosses: once its destination is ready, or if waiting
     /// wouldn't open it.
     pub fn lets_through(&self, portal: &Portal, current: &Address) -> bool {
@@ -668,7 +674,7 @@ impl Gates<'_, '_> {
         portal.cross_early
             || !portal.see_through
             || self.failed.contains(&address)
-            || self.unseen.contains(&address)
+            || self.refuses(&address, current)
             || self.is_ready(&address)
     }
 
@@ -682,7 +688,7 @@ impl Gates<'_, '_> {
         };
         let address = address.without_fragment();
         let near = portal.near(at, player);
-        if self.unseen.contains(&address) {
+        if self.refuses(&address, current) {
             Gate::NeverOpens
         } else if near && self.is_ready(&address) {
             Gate::Open

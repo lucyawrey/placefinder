@@ -149,11 +149,22 @@ fn input_app() -> (App, Entity) {
         UiPlugin,
     ));
     // Tab skips what isn't visible, which these plugins don't work out.
-    app.add_systems(Last, |mut shown: Query<&mut InheritedVisibility>| {
-        shown
-            .iter_mut()
-            .for_each(|mut v| *v = InheritedVisibility::VISIBLE)
-    });
+    app.add_systems(
+        Last,
+        |mut shown: Query<(Entity, &mut InheritedVisibility)>,
+         own: Query<&Visibility>,
+         parents: Query<&ChildOf>| {
+            for (entity, mut inherited) in &mut shown {
+                let hidden = std::iter::once(entity)
+                    .chain(parents.iter_ancestors(entity))
+                    .any(|e| own.get(e).is_ok_and(|v| *v == Visibility::Hidden));
+                *inherited = match hidden {
+                    true => InheritedVisibility::HIDDEN,
+                    false => InheritedVisibility::VISIBLE,
+                };
+            }
+        },
+    );
     let window = app
         .world_mut()
         .spawn((Window::default(), bevy::window::PrimaryWindow))
@@ -223,6 +234,27 @@ fn tab_visits_a_lower_tab_group_first_then_the_page() {
     assert_eq!(focused(&app), Some(entity(&app, bar, field)));
     press(&mut app, window, KeyCode::Tab, Key::Tab);
     assert_eq!(focused(&app), Some(entity(&app, page, button)));
+}
+
+#[test]
+fn tab_skips_what_isnt_laid_out() {
+    let (mut app, window) = input_app();
+    let (hidden, _) = one(Kind::Button);
+    let hidden = spawn_root(&mut app, hidden, -1);
+    app.world_mut().get_mut::<Node>(hidden).unwrap().display = Display::None;
+    let (mut tree, group) = one(Kind::Box);
+    tree.update(group, |e| e.hidden = true);
+    let inside = tree.append(group, Element::new(Kind::Button));
+    let after = tree.append(tree.root(), Element::new(Kind::Button));
+    let page = spawn_root(&mut app, tree, 0);
+    press(&mut app, window, KeyCode::Tab, Key::Tab);
+    assert_eq!(focused(&app), Some(entity(&app, page, after)));
+
+    let mut root = app.world_mut().get_mut::<UiRoot>(page).unwrap();
+    root.tree.update(group, |e| e.hidden = false);
+    app.update();
+    press(&mut app, window, KeyCode::Tab, Key::Tab);
+    assert_eq!(focused(&app), Some(entity(&app, page, inside)));
 }
 
 #[test]

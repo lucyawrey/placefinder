@@ -245,12 +245,15 @@ fn room(at: &Transform, settings: &Settings) -> [Vec3; 8] {
 
 #[cfg(test)]
 mod tests {
+    use bevy::ecs::system::SystemState;
+
     use super::*;
     use crate::places::Unseen;
     use crate::places::tests::{
         add_walking, app_with, current, example, loaded, run_until, run_until_loaded, stand,
         to_the_meadow, travel,
     };
+    use crate::portals::{Gate, Gates};
 
     fn app() -> App {
         app_with(|app| {
@@ -374,6 +377,16 @@ mod tests {
         run_until_loaded(&mut app, &there);
         assert_eq!(current(&app), there);
         assert!(added::<WayBack>(&mut app).is_empty());
+
+        // Its own Portals from one spot to another still show what's there.
+        open(&mut app, "#portal");
+        run_until(&mut app, Vec3::Z * 3.0, |app| {
+            let mut state: SystemState<(Gates, Query<(&Portal, &Transform), With<Opened>>)> =
+                SystemState::new(app.world_mut());
+            let (gates, opened) = state.get(app.world()).unwrap();
+            (opened.iter())
+                .any(|(portal, at)| gates.gate(portal, at, at.translation, &address) == Gate::Open)
+        });
     }
 
     #[test]

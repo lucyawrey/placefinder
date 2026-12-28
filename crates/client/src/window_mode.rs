@@ -7,6 +7,7 @@ use place::Text;
 use ui::{Element, Event, EventKind, IconName, Tree, UiRoot};
 
 use crate::frame::{Fullscreen, Lights, Maximize};
+use crate::keybinds::Keybind;
 use crate::menu::{CloseMenu, MenuOpen, MenuPlugin};
 use crate::nav::{self, change, find, read, set_tooltips};
 use crate::places::Arrived;
@@ -49,7 +50,11 @@ pub struct Full<'w> {
 
 impl Full<'_> {
     pub fn on(&self) -> bool {
-        self.full.0 && !session_running(self.headset.as_ref().map(Res::clone))
+        self.full.0 && !self.in_headset()
+    }
+
+    pub fn in_headset(&self) -> bool {
+        session_running(self.headset.as_ref().map(Res::clone))
     }
 }
 
@@ -137,7 +142,10 @@ pub fn act(
     mut close_menu: MessageWriter<CloseMenu>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if !cfg!(target_os = "macos") && keys.just_pressed(KeyCode::F11) {
+    if !cfg!(target_os = "macos")
+        && keys.just_pressed(KeyCode::F11)
+        && Keybind::held(KeyCode::F11, &keys).types()
+    {
         fullscreen.write(Fullscreen);
     }
     for event in events.read() {
@@ -271,4 +279,82 @@ fn hint(
         e.hidden = !shown;
         e.top = Some(ui::Length::Px(window.height() - HINT_SPACE));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::menu::tests::{escape, exploring};
+    use crate::places::tests::{hold_key, tap};
+    use crate::top_bar::TopBar;
+
+    /// Whether the root with `T` shows, and its element `id`.
+    fn shown<T: Component>(app: &mut App, id: &str) -> (bool, bool) {
+        let mut roots = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Node), With<T>>();
+        let (ui, node) = roots.single(app.world()).unwrap();
+        let element = ui.tree.element(find(&ui.tree, id));
+        (node.display != Display::None, !element.hidden)
+    }
+
+    fn press<T: Component>(app: &mut App, id: &str) {
+        let mut roots = (app.world_mut()).query_filtered::<(Entity, &UiRoot), With<T>>();
+        let (root, ui) = roots.single(app.world()).unwrap();
+        let element = find(&ui.tree, id);
+        app.world_mut().write_message(Event {
+            root,
+            element,
+            kind: EventKind::Activate,
+        });
+        app.update();
+        app.update();
+    }
+
+    #[test]
+    fn the_corner_has_the_ways_out_while_the_mouse_is_free() {
+        let mut app = exploring(true);
+        app.update();
+        assert_eq!(shown::<Corner>(&mut app, "corner"), (true, false));
+        escape(&mut app);
+        assert_eq!(
+            shown::<Corner>(&mut app, "corner"),
+            (true, !cfg!(target_os = "macos"))
+        );
+        assert_eq!(shown::<Corner>(&mut app, "ways"), (true, false));
+        app.world_mut().resource_mut::<MenuOpen>().0 = false;
+        app.update();
+        assert_eq!(shown::<Corner>(&mut app, "corner"), (true, true));
+        assert_eq!(shown::<Corner>(&mut app, "ways"), (true, true));
+    }
+
+    #[test]
+    fn the_mode_button_changes_which_ui_shows() {
+        let mut app = exploring(true);
+        assert!(!shown::<TopBar>(&mut app, "mode").0);
+        press::<Corner>(&mut app, "mode");
+        assert!(shown::<TopBar>(&mut app, "mode").0);
+        assert!(!shown::<Corner>(&mut app, "corner").0);
+        press::<TopBar>(&mut app, "mode");
+        assert!(!shown::<TopBar>(&mut app, "mode").0);
+        assert!(shown::<Corner>(&mut app, "corner").0);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn f11_turns_fullscreen_on_and_off_unless_its_a_shortcut() {
+        let mut app = exploring(true);
+        let fullscreen = |app: &mut App| {
+            app.update();
+            let mut windows = app.world_mut().query::<&Window>();
+            is_fullscreen(windows.single(app.world()).unwrap())
+        };
+        tap(&mut app, KeyCode::F11);
+        assert!(fullscreen(&mut app));
+        tap(&mut app, KeyCode::F11);
+        assert!(!fullscreen(&mut app));
+        hold_key(&mut app, KeyCode::ControlLeft);
+        tap(&mut app, KeyCode::F11);
+        assert!(!fullscreen(&mut app));
+    }
 }

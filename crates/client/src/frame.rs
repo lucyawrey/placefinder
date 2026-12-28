@@ -226,31 +226,40 @@ fn fullscreen(
 mod lights {
     use bevy::ecs::system::NonSendMarker;
     use bevy::prelude::*;
+    use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
     use objc2_app_kit::{NSApplication, NSView, NSWindow, NSWindowButton, NSWindowStyleMask};
     use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
 
     use super::Lights;
     use crate::top_bar::HEIGHT;
+    use crate::window_mode::Full;
 
     /// Where the first button starts, and from one to the next, in points.
     const LEFT: f64 = 24.0;
     const APART: f64 = 20.0;
 
     /// Keeps the window buttons level with the bar. macOS puts them back when the window is
-    /// resized or leaves fullscreen, so this checks every frame.
-    pub fn place(mut lights: ResMut<Lights>, _main_thread: NonSendMarker) {
+    /// resized or leaves fullscreen, so this checks every frame. In full window mode they hide with
+    /// the rest of the app's UI while the mouse is captured.
+    pub fn place(
+        mut lights: ResMut<Lights>,
+        full: Full,
+        cursor: Single<&CursorOptions, With<PrimaryWindow>>,
+        _main_thread: NonSendMarker,
+    ) {
+        let hidden = full.on() && cursor.grab_mode != CursorGrabMode::None;
         let Some(main) = MainThreadMarker::new() else {
             return;
         };
         for window in &NSApplication::sharedApplication(main).windows() {
-            if let Some(shown) = place_in(window) {
+            if let Some(shown) = place_in(window, hidden) {
                 lights.set_if_neq(Lights(shown));
             }
         }
     }
 
     /// Whether the buttons are in the bar, or `None` for a window without any.
-    fn place_in(window: &NSWindow) -> Option<bool> {
+    fn place_in(window: &NSWindow, hidden: bool) -> Option<bool> {
         let buttons = [
             NSWindowButton::NSWindowCloseButton,
             NSWindowButton::NSWindowMiniaturizeButton,
@@ -278,6 +287,10 @@ mod lights {
         }
         for (at, button) in [close, minimize, zoom].iter().enumerate() {
             let button: &NSView = button;
+            // SAFETY: as above.
+            if unsafe { button.isHidden() } != hidden {
+                button.setHidden(hidden);
+            }
             let middle = (height - button.frame().size.height) / 2.0;
             let origin = NSPoint::new(LEFT + APART * at as f64, middle);
             if button.frame().origin != origin {

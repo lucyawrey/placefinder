@@ -119,6 +119,10 @@ fn show(
     let badge = if mode == Mode::Walking { 0.0 } else { BADGE };
     let width = (window.width() - BESIDE_ADDRESS - badge).clamp(0.0, ADDRESS_WIDTH);
     set("middle", &|e| e.width = Some(ui::Length::Px(width)));
+    // On the headset's panel they'd do nothing that shows.
+    let in_headset = full.in_headset();
+    set("mode", &|e| e.hidden = in_headset);
+    set("fullscreen", &|e| e.hidden = in_headset);
     let noclip = mode == Mode::Noclip;
     set("flying_room", &|e| e.hidden = mode == Mode::Walking);
     set("settings_room", &|e| e.hidden = mode != Mode::Walking);

@@ -40,12 +40,18 @@ pub struct CloseMenu;
 #[derive(Component)]
 struct Menu;
 
-/// The address, in logical pixels.
+/// The address, and the least that's beside it, in logical pixels.
 const ADDRESS_WIDTH: f32 = 480.0;
+const BESIDE_ADDRESS: f32 = 170.0;
+/// The buttons in the row at the bottom, how wide each is, and the least that's around and between
+/// them, in logical pixels.
+const BUTTONS: [&str; 5] = ["back_to_place", "settings", "mode", "fullscreen", "quit"];
+const BUTTON: f32 = 132.0;
+const AROUND_BUTTONS: f32 = 60.0;
 /// A recent Place's card, in logical pixels.
 const CARD: f32 = 198.0;
-/// The least height of a window with room for the recent Places, in logical pixels.
-const ROOM_FOR_CARDS: f32 = 640.0;
+/// The least size of a window with room for the recent Places, in logical pixels.
+const ROOM_FOR_CARDS: Vec2 = Vec2::new(680.0, 640.0);
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("menu.cml", include_str!("menu.cml"));
@@ -61,7 +67,6 @@ fn spawn(mut commands: Commands) {
     }
     let address = find(&tree, "middle");
     tree.update(address, |e| {
-        e.width = Some(ui::Length::Px(ADDRESS_WIDTH));
         e.background = Some(ui::Color::Background);
         e.shadow = false;
     });
@@ -154,8 +159,14 @@ fn show(
         change(tree, id, to);
     };
     set("menu_cards", &|e| {
-        e.hidden = window.height() < ROOM_FOR_CARDS;
+        e.hidden = window.size().cmplt(ROOM_FOR_CARDS).any();
     });
+    let address = (window.width() - BESIDE_ADDRESS).clamp(0.0, ADDRESS_WIDTH);
+    set("middle", &|e| e.width = Some(ui::Length::Px(address)));
+    let button = ((window.width() - AROUND_BUTTONS) / BUTTONS.len() as f32).clamp(0.0, BUTTON);
+    for id in BUTTONS {
+        set(id, &|e| e.width = Some(ui::Length::Px(button)));
+    }
     set("fullscreen_icon", &|e| {
         e.icon = Some(fullscreen_icon(fullscreen));
     });
@@ -181,7 +192,7 @@ fn lift(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use bevy::input::keyboard::Key;
     use bevy::input_focus::FocusCause;
     use bevy::window::{CursorGrabMode, CursorOptions};
@@ -200,7 +211,7 @@ mod tests {
     use crate::top_bar::TopBarPlugin;
 
     /// An app in a Place that captures the mouse, with it captured.
-    fn exploring(full: bool) -> App {
+    pub(crate) fn exploring(full: bool) -> App {
         let mut app = app_with(|app| {
             add_walking(app);
             app.insert_resource(FullWindow(full)).add_plugins((
@@ -232,7 +243,7 @@ mod tests {
         )
     }
 
-    fn escape(app: &mut App) {
+    pub(crate) fn escape(app: &mut App) {
         // Text inputs see it by its name.
         press_and_release(app, KeyCode::Escape, Key::Escape);
         app.update();

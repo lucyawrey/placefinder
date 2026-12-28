@@ -200,11 +200,14 @@ fn update_views(
             .as_ref()
             .filter(|c| c.root == parent.parent() && portal.see_through && !loading.0)
             .filter(|_| portal.near(entrance, player.translation))
-            .and_then(|c| c.address.resolve(&portal.target).ok())
-            .and_then(|address| {
+            .and_then(|c| Some((c.root, c.address.resolve(&portal.target).ok()?)))
+            .and_then(|(current, address)| {
                 let key = address.without_fragment();
                 let (place, destination) =
-                    (places.iter()).find(|(_, p)| p.address == key && p.manifest.seamless)?;
+                    (places.iter()).find(|(_, place)| place.address == key)?;
+                if !destination.manifest.seamless && place != current {
+                    return None;
+                }
                 let exit = portal.exit(&destination.manifest, address.fragment());
                 Some((place, destination.layer, exit))
             });

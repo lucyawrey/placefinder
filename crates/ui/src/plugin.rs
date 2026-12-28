@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use accesskit::{Node as Access, Role, Toggled};
 use bevy::a11y::AccessibilityNode;
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::input::keyboard::KeyboardInput;
 use bevy::input_focus::tab_navigation::{NavAction, TabGroup, TabIndex, TabNavigationPlugin};
 use bevy::input_focus::{
@@ -54,9 +55,11 @@ impl Plugin for UiPlugin {
                     scroll_to_focus,
                     show_scrollbars,
                     show_tooltip,
+                    skip_hidden,
                 )
                     .chain()
-                    .before(UiSystems::Prepare),
+                    .before(UiSystems::Prepare)
+                    .before(VisibilitySystems::VisibilityPropagate),
             )
             .add_systems(PostUpdate, select_from_end.before(EditableTextSystems))
             .add_observer(activate)
@@ -66,6 +69,18 @@ impl Plugin for UiPlugin {
             .add_observer(slide)
             .add_observer(slider_released)
             .add_observer(open_select);
+    }
+}
+
+/// Makes what isn't laid out invisible as well, since Tab only skips what's invisible.
+fn skip_hidden(
+    mut nodes: Query<(&Node, &mut Visibility), (Changed<Node>, Or<(With<UiRoot>, With<Draws>)>)>,
+) {
+    for (node, mut visibility) in &mut nodes {
+        visibility.set_if_neq(match node.display {
+            Display::None => Visibility::Hidden,
+            _ => Visibility::Inherited,
+        });
     }
 }
 

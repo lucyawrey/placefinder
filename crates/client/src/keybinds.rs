@@ -109,7 +109,7 @@ impl Keybind {
     }
 
     /// Whether pressing it while typing would type or move the caret.
-    fn types(self) -> bool {
+    pub fn types(self) -> bool {
         !(self.ctrl || self.alt || self.command)
     }
 
