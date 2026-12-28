@@ -71,7 +71,7 @@
                 </Select>
               </Box>
               <Box height=Px(1.0) background=Line/>
-              <Toggle id="start_at_last_place" text="Start at last place" justify=Between height=Px(56.0)/>
+              <Toggle id="start_at_last_place" text="Start at Last Place" justify=Between height=Px(56.0)/>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
                 <Text>Home</Text>
@@ -92,12 +92,12 @@
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
-                <Text>Portal load distance</Text>
+                <Text>Portal Load Distance</Text>
                 <Box direction=Horizontal align=Center><Slider id="portal_load_distance" width=Px(280.0) min=5.0 max=50.0 step=5.0/><Box width=Px(56.0) align=End><Text id="portal_load_distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
-                <Text>Opened Portal distance</Text>
+                <Text>Opened Portal Distance</Text>
                 <Box direction=Horizontal align=Center><Slider id="opened_portal_distance" width=Px(280.0) min=1.5 max=5.0 step=0.5/><Box width=Px(56.0) align=End><Text id="opened_portal_distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
               </Box>
               </Box><Box width=Px(16.0)/></Box>
@@ -105,12 +105,12 @@
             <Box id="vr" gap=S>
               <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
-                <Text>Menu panel width</Text>
+                <Text>Menu Panel Width</Text>
                 <Box direction=Horizontal align=Center><Slider id="width" width=Px(280.0) min=0.6 max=2.0 step=0.1/><Box width=Px(56.0) align=End><Text id="width_shown" color=Muted font=Mono font_size=S/></Box></Box>
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
-                <Text>Menu panel distance</Text>
+                <Text>Menu Panel Distance</Text>
                 <Box direction=Horizontal align=Center><Slider id="distance" width=Px(280.0) min=0.5 max=2.0 step=0.1/><Box width=Px(56.0) align=End><Text id="distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
               </Box>
               </Box><Box width=Px(16.0)/></Box>
