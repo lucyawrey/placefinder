@@ -48,7 +48,7 @@ impl Plugin for SettingsScreenPlugin {
 pub struct SettingsOpen(pub bool);
 
 /// The sheet's size in a window with room for it, in logical pixels.
-const SHEET: Vec2 = Vec2::new(880.0, 400.0);
+const SHEET: Vec2 = Vec2::new(880.0, 576.0);
 /// The least space beside it.
 const BESIDE: f32 = 16.0;
 /// How many of the address's characters fit in a suggestion without a name.
