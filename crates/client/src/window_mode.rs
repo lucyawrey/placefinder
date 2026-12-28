@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowMode};
 use bevy_mod_xr::session::{XrState, session_running};
 use place::Text;
-use ui::{Element, Event, EventKind, IconName, Tree, UiRoot};
+use ui::{Color as Token, Element, Event, EventKind, IconName, Tree, UiRoot};
 
 use crate::frame::{Fullscreen, Lights, Maximize};
 use crate::keybinds::Keybind;
@@ -89,15 +89,14 @@ fn spawn(mut commands: Commands) {
     let buttons = Buttons::add(&mut tree);
     set_tooltips(
         &mut tree,
-        &[("menu", Text::menu), ("mode", Text::browser_mode)],
+        &[
+            ("menu", Text::menu),
+            ("settings", Text::settings),
+            ("mode", Text::browser_mode),
+        ],
     );
     let hint = find(&tree, "hint_text");
     tree.update(hint, |e| e.text = Text::menu_hint.get().into());
-    if cfg!(target_os = "macos") {
-        // Beside the system's own buttons.
-        let all = tree.root();
-        tree.update(all, |e| e.justify = Some(ui::Justify::Start));
-    }
     let pieces = Pieces(vec![find(&tree, "corner")]);
     commands.spawn((
         Name::new("Corner"),
@@ -208,22 +207,22 @@ fn show_buttons(
     }
 }
 
-pub fn fullscreen_text(fullscreen: bool) -> Text {
+fn fullscreen_text(fullscreen: bool) -> Text {
     match fullscreen {
         true => Text::leave_fullscreen,
         false => Text::fullscreen,
     }
 }
 
-pub fn fullscreen_icon(fullscreen: bool) -> IconName {
+fn fullscreen_icon(fullscreen: bool) -> IconName {
     match fullscreen {
         true => IconName::Minimize,
         false => IconName::Maximize,
     }
 }
 
-/// Shows the corner's piece in a Place that leaves the mouse free. Over the menu and settings, which
-/// have everything else, it's only the window's buttons.
+/// Shows the corner's piece in a Place that leaves the mouse free, and over the menu and settings,
+/// where it has what the top bar's right end does.
 fn show(
     corner: Single<(&mut UiRoot, &mut Node), With<Corner>>,
     immersive: IsImmersive,
@@ -246,13 +245,26 @@ fn show(
         change(tree, id, to);
     };
     set("corner", &|e| {
-        e.hidden = match screen {
-            true => cfg!(target_os = "macos"),
-            false => status.captures_mouse(),
-        };
+        e.hidden = !screen && status.captures_mouse();
     });
-    set("ways", &|e| e.hidden = screen);
-    set("fullscreen", &|e| e.hidden = screen);
+    set("menu", &|e| e.hidden = screen);
+    set("settings", &|e| {
+        e.hidden = !screen;
+        e.background = settings.0.then_some(Token::Raised);
+    });
+    set("settings_icon", &|e| {
+        e.color = settings.0.then_some(Token::Accent);
+    });
+    // Beside the system's own buttons on macOS, unless it's in the top bar's place.
+    let beside_lights = cfg!(target_os = "macos") && !screen;
+    set("lights_room", &|e| e.hidden = !beside_lights);
+    let all = tree.root();
+    change(tree, all, |e| {
+        e.justify = Some(match beside_lights {
+            true => ui::Justify::Start,
+            false => ui::Justify::End,
+        });
+    });
 }
 
 /// Says for a moment that Escape opens the menu, once the player looks around in a Place they just
@@ -317,15 +329,14 @@ mod tests {
         app.update();
         assert_eq!(shown::<Corner>(&mut app, "corner"), (true, false));
         escape(&mut app);
-        assert_eq!(
-            shown::<Corner>(&mut app, "corner"),
-            (true, !cfg!(target_os = "macos"))
-        );
-        assert_eq!(shown::<Corner>(&mut app, "ways"), (true, false));
+        assert_eq!(shown::<Corner>(&mut app, "corner"), (true, true));
+        assert_eq!(shown::<Corner>(&mut app, "settings"), (true, true));
+        assert_eq!(shown::<Corner>(&mut app, "menu"), (true, false));
         travel(&mut app, &example("ui-test"));
         (0..3).for_each(|_| app.update());
         assert_eq!(shown::<Corner>(&mut app, "corner"), (true, true));
-        assert_eq!(shown::<Corner>(&mut app, "ways"), (true, true));
+        assert_eq!(shown::<Corner>(&mut app, "settings"), (true, false));
+        assert_eq!(shown::<Corner>(&mut app, "menu"), (true, true));
     }
 
     #[test]
