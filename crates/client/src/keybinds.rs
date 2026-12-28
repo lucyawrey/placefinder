@@ -114,12 +114,13 @@ impl Keybind {
     }
 
     /// Whether it can be bound: it has a name, and isn't what walking, jumping, moving between
-    /// controls or Escape use.
+    /// controls, fullscreen or Escape use.
     pub fn allowed(self) -> bool {
         use KeyCode::*;
         let taken = [KeyW, KeyA, KeyS, KeyD, Space, Enter, Tab];
         name(self.key).is_some()
             && self.key != Escape
+            && !(self.types() && self.key == F11 && !MAC)
             && !(self.types() && taken.contains(&self.key))
     }
 

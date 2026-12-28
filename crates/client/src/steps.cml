@@ -1,0 +1,3 @@
+<Box id="back" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="back_icon" icon=ChevronLeft font_size=Px(18.0)/></Box>
+<Box id="forward" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="forward_icon" icon=ChevronRight font_size=Px(18.0)/></Box>
+<Box id="home" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=House font_size=Px(18.0)/></Box>

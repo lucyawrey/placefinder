@@ -14,12 +14,15 @@ mod last_place;
 mod loading;
 mod log_file;
 mod mcp;
+mod menu;
 mod mouse_capture;
+mod nav;
 mod panels;
 mod places;
 mod player;
 mod portals;
 mod ready;
+mod recents;
 mod settings;
 mod settings_screen;
 mod sky;
@@ -29,6 +32,7 @@ mod theme;
 mod top_bar;
 mod views;
 mod vr;
+mod window_mode;
 
 use bevy::asset::AssetMetaCheck;
 use bevy::log::{DEFAULT_FILTER, LogPlugin};
@@ -127,6 +131,7 @@ fn main() {
     app.insert_resource(settings.keybinds);
     app.insert_resource(settings.saving);
     app.insert_resource(settings.enter);
+    app.insert_resource(settings.full_window);
     let mut last = last_place::LastPlace::read(settings.start_at_last_place);
     let target = match address {
         Some(address) => {

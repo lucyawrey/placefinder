@@ -1,0 +1,36 @@
+<Box id="middle" direction=Horizontal align=Center height=Px(44.0) padding=Px(5.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true>
+  <Box id="suggestions" position=Absolute top=Px(-1.0) left=Px(-1.0) right=Px(-1.0) padding=S background=Surface border=Px(2.0) border_color=Accent radius=Px(22.0) shadow=true>
+    <Box height=Px(32.0)/>
+    <Box id="suggested"/>
+    <Box height=Px(6.0)/>
+    <Box height=Px(1.0) background=Line/>
+    <Box direction=Horizontal gap=Xl padding=M align=Center>
+      <Box direction=Horizontal gap=S align=Center><Text font=Mono font_size=S>Enter</Text><Icon id="enter_icon" icon=ArrowRight color=Muted font_size=Px(14.0)/><Text id="enter_does" color=Muted font_size=S/></Box>
+      <Box id="shift_enter" direction=Horizontal gap=S align=Center><Text font=Mono font_size=S>Shift+Enter</Text><Icon id="shift_enter_icon" icon=PortalOpen color=Muted font_size=Px(14.0)/><Text id="shift_enter_does" color=Muted font_size=S/></Box>
+    </Box>
+  </Box>
+  <Box id="recents" position=Absolute top=Px(-1.0) left=Px(-1.0) right=Px(-1.0) padding=L background=Surface border=Px(2.0) border_color=Accent radius=Px(22.0) shadow=true>
+    <Box height=Px(32.0)/>
+    <Box id="recent_cards" direction=Horizontal justify=Between/>
+  </Box>
+  <Box id="failed" position=Absolute top=Px(-1.0) left=Px(-1.0) right=Px(-1.0) direction=Horizontal padding=L background=Surface border=Px(2.0) border_color=Danger radius=Px(22.0) shadow=true>
+    <Box width=Px(32.0)/>
+    <Box grow=true gap=Xs align=Start>
+      <Box height=Px(28.0)/>
+      <Text id="failed_title" bold=true color=Danger/>
+      <Text id="reason"/>
+      <Box height=Px(4.0)/>
+      <Box id="again" pressable=true focusable=true height=Px(32.0) direction=Horizontal align=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(16.0)/><Text id="again_text" bold=true/><Box width=Px(16.0)/></Box>
+    </Box>
+  </Box>
+  <Box id="ring" position=Absolute top=Px(-1.0) left=Px(-1.0) right=Px(-1.0) bottom=Px(-1.0) border=Px(2.0) radius=Px(22.0)/>
+  <Box id="why" pressable=true focusable=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center background=Danger color=Background><Icon icon=TriangleAlert font_size=Px(18.0)/></Box>
+  <Box id="before_name" width=Px(11.0)/>
+  <Text id="name" bold=true/>
+  <Box width=Px(4.0)/>
+  <TextInput id="address" select_all_on_focus=true grow=true background=Clear font=Mono font_size=S/>
+  <Box id="reload" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="reload_icon" icon=RotateCw font_size=Px(16.0)/></Box>
+  <Box id="line" position=Absolute left=Px(20.0) right=Px(20.0) bottom=Px(0.0)>
+    <Box id="line_moving" width=Percent(30.0) height=Px(3.0) radius=Px(2.0) background=Accent/>
+  </Box>
+</Box>

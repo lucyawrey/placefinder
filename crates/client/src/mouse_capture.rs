@@ -3,19 +3,26 @@ use bevy::prelude::*;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
 use crate::frame::edge;
+use crate::menu::MenuOpen;
 use crate::places::Status;
 use crate::settings_screen::SettingsOpen;
 use crate::top_bar::{BOTTOM, Over};
 
 /// In a Place whose manifest asks for it, clicking the scene captures the mouse for looking
-/// around; pressing Escape releases it, so typing doesn't move the player.
+/// around. Pressing Escape or leaving the window releases it, so typing doesn't move the player.
 pub struct MouseCapturePlugin;
 
 impl Plugin for MouseCapturePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, grab_cursor);
+        app.add_message::<Capture>()
+            .init_resource::<MenuOpen>()
+            .add_systems(Update, grab_cursor);
     }
 }
+
+/// Asks to capture the mouse in a Place that allows it, as a click would.
+#[derive(Message)]
+pub struct Capture;
 
 fn grab_cursor(
     status: Res<Status>,
@@ -25,6 +32,8 @@ fn grab_cursor(
     window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     over: Over,
     settings: Res<SettingsOpen>,
+    menu: Res<MenuOpen>,
+    mut asked: MessageReader<Capture>,
 ) {
     let (window, mut cursor) = window.into_inner();
     let at = window.cursor_position();
@@ -36,10 +45,12 @@ fn grab_cursor(
         .as_ref()
         .is_some_and(|c| c.manifest.capture_mouse);
     let captured = cursor.grab_mode != CursorGrabMode::None;
-    if captured && (keys.just_pressed(KeyCode::Escape) || !allowed || settings.0) {
+    let asked = asked.read().count() > 0;
+    let away = !window.focused || settings.0 || menu.0;
+    if captured && (keys.just_pressed(KeyCode::Escape) || !allowed || away) {
         cursor.grab_mode = CursorGrabMode::None;
         cursor.visible = true;
-    } else if allowed && !captured && clicked && on_scene {
+    } else if allowed && !captured && ((clicked && on_scene) || (asked && !away)) {
         focus.clear();
         cursor.grab_mode = CursorGrabMode::Locked;
         cursor.visible = false;

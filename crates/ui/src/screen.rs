@@ -26,6 +26,7 @@ pub struct Screen<'w, 's> {
             &'static ComputedUiTargetCamera,
         ),
     >,
+    layouts: Query<'w, 's, &'static bevy::ui::Node, With<UiRoot>>,
     stack: Res<'w, UiStack>,
     nodes: Query<'w, 's, Node>,
     draws: Query<'w, 's, &'static Draws>,
@@ -64,10 +65,14 @@ pub struct Shown {
 }
 
 impl Screen<'_, '_> {
-    /// Every element of every root, in the order of their files, shown or not. The parts of a
-    /// sentence come as its words, apart from its links.
+    /// Every element of every root that's laid out, in the order of their files, shown or not. The
+    /// parts of a sentence come as its words, apart from its links.
     pub fn elements(&self) -> Vec<Shown> {
-        let mut roots: Vec<_> = self.roots.iter().collect();
+        let laid_out = |root| {
+            let layout = self.layouts.get(root);
+            layout.is_ok_and(|layout| layout.display != Display::None)
+        };
+        let mut roots: Vec<_> = self.roots.iter().filter(|r| laid_out(r.0)).collect();
         roots.sort_by_key(|(_, ui, ..)| ui.tab_group);
         let mut shown = Vec::new();
         for (root, ui, ..) in roots {

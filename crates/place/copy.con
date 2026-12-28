@@ -17,11 +17,21 @@ stop_noclip = "[badge while in noclip: turns it off]"
 minimize_window = "[button that minimizes the window]"
 maximize_window = "[button that maximizes the window]"
 close_window = "[button that closes the window]"
+fullscreen = "[fullscreen]"
+leave_fullscreen = "[leave fullscreen]"
+full_window_mode = "[button that hides the bar: full window mode]"
 load_failed = "[title: this Place didn't load]"
 try_again = "[try again]"
 no_room = "[title: there's no room here for a Portal]"
 go_there = "[go there]"
 open_portal = "[open a Portal]"
+
+// Full window mode and its menu
+top_bar_mode = "[top bar mode]"
+menu = "[button that opens the menu]"
+menu_hint = "[hint that this opens the menu]"
+back_to_place = "[back to the Place]"
+quit = "[quit]"
 
 // Settings
 settings = "[settings]"

@@ -352,15 +352,15 @@ mod tests {
         let (mut app, port) = mcp_app();
         resize(&mut app, 700, 600, 1.0);
         load(&mut app, port, "materials/emissive-strength");
+        press(&mut app, port, "TextInput", "");
+        let address = app.world().resource::<InputFocus>().get().unwrap();
         let offset = |app: &mut App| {
             (0..3).for_each(|_| app.update());
-            let mut inputs = app.world_mut().query::<&EditableText>();
-            inputs.single(app.world()).unwrap().viewport.offset
+            let input = app.world().get::<EditableText>(address).unwrap();
+            input.viewport.offset
         };
-        press(&mut app, port, "TextInput", "");
         assert_eq!(offset(&mut app), Vec2::ZERO);
-        let mut inputs = app.world_mut().query::<&mut EditableText>();
-        let mut input = inputs.single_mut(app.world_mut()).unwrap();
+        let mut input = app.world_mut().get_mut::<EditableText>(address).unwrap();
         let selected = input.editor().raw_selection().text_range();
         assert_eq!(selected, 0..input.value().to_string().len());
 

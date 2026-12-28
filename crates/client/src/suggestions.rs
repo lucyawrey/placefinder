@@ -5,7 +5,7 @@ use bevy::text::{EditableText, TextEdit};
 use place::Text;
 use ui::{Color as Token, Drawn, Element, Font, IconName, Id, Kind, Tree};
 
-use crate::top_bar::{change, find};
+use crate::nav::{change, find};
 
 /// Places to pick from, on a list that a text input grows down to show while it has focus.
 #[derive(Component)]
@@ -109,6 +109,10 @@ impl Suggestions {
         })
     }
 
+    pub fn is_input(&self, drawn: &Drawn, entity: Entity) -> bool {
+        drawn.entity(self.input) == Some(entity)
+    }
+
     /// Picks the first suggestion, or what's typed.
     pub fn pick_first(&mut self, first: bool) {
         self.picked = first.then_some(0);
@@ -167,15 +171,7 @@ impl Suggestions {
             for (id, ask) in ids.into_iter().zip([Ask::Go, Ask::Open]) {
                 let disabled = ask == Ask::Open && !shown.can_open;
                 let entered = picked && ask == shown.enter && !disabled;
-                change(tree, id, |e| {
-                    e.disabled = disabled;
-                    e.background = entered.then_some(Token::Accent);
-                    e.color = match (disabled, entered) {
-                        (true, _) => Some(Token::Muted),
-                        (_, true) => Some(Token::Background),
-                        _ => None,
-                    };
-                });
+                show_round_button(tree, id, disabled, entered);
             }
         }
         if suggested.is_empty() {
@@ -219,8 +215,49 @@ pub fn pick(
     }
 }
 
+/// Adds a round button with an icon to `parent`.
+pub fn round_button(tree: &mut Tree, parent: Id, icon: IconName, text: Text) -> Id {
+    use ui::{Align, Justify, Length, Space, TextSize};
+    let button = tree.append(
+        parent,
+        Element {
+            pressable: true,
+            focusable: true,
+            quiet: true,
+            tooltip: text.get().into(),
+            width: Some(Length::Px(32.0)),
+            height: Some(Length::Px(32.0)),
+            radius: Some(Space::Px(16.0)),
+            align: Some(Align::Center),
+            justify: Some(Justify::Center),
+            ..Element::new(Kind::Box)
+        },
+    );
+    tree.append(
+        button,
+        Element {
+            icon: Some(icon),
+            font_size: Some(TextSize::Px(18.0)),
+            ..Element::new(Kind::Icon)
+        },
+    );
+    button
+}
+
+pub fn show_round_button(tree: &mut Tree, button: Id, disabled: bool, filled: bool) {
+    change(tree, button, |e| {
+        e.disabled = disabled;
+        e.background = filled.then_some(Token::Accent);
+        e.color = match (disabled, filled) {
+            (true, _) => Some(Token::Muted),
+            (_, true) => Some(Token::Background),
+            _ => None,
+        };
+    });
+}
+
 fn add_row(tree: &mut Tree, list: Id, height: f32, buttons: bool) -> Row {
-    use ui::{Align, Direction, Justify, Length, Space, TextSize};
+    use ui::{Align, Direction, Length, Space, TextSize};
     let radius = Some(Space::Px(height / 3.0));
     let across = Element {
         direction: Some(Direction::Horizontal),
@@ -287,30 +324,7 @@ fn add_row(tree: &mut Tree, list: Id, height: f32, buttons: bool) -> Row {
         ]
         .map(|(icon, text)| {
             space(tree, 2.0);
-            let button = tree.append(
-                row,
-                Element {
-                    pressable: true,
-                    focusable: true,
-                    quiet: true,
-                    tooltip: text.get().into(),
-                    width: Some(Length::Px(32.0)),
-                    height: Some(Length::Px(32.0)),
-                    radius: Some(Space::Px(16.0)),
-                    align: Some(Align::Center),
-                    justify: Some(Justify::Center),
-                    ..Element::new(Kind::Box)
-                },
-            );
-            tree.append(
-                button,
-                Element {
-                    icon: Some(icon),
-                    font_size: Some(TextSize::Px(18.0)),
-                    ..Element::new(Kind::Icon)
-                },
-            );
-            button
+            round_button(tree, row, icon, text)
         });
         space(tree, 6.0);
         ids

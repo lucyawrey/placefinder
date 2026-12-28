@@ -1186,15 +1186,20 @@ pub(crate) mod tests {
 
     /// Presses `key` and lets go within a frame, with the mouse captured.
     pub(crate) fn tap(app: &mut App, key: KeyCode) {
+        let mut cursor = app.world_mut().query::<&mut CursorOptions>();
+        cursor.single_mut(app.world_mut()).unwrap().grab_mode = CursorGrabMode::Locked;
+        press_and_release(app, key, Key::Unidentified(NativeKey::Unidentified));
+    }
+
+    pub(crate) fn press_and_release(app: &mut App, key: KeyCode, name: Key) {
         let mut window = app
             .world_mut()
-            .query_filtered::<(Entity, &mut CursorOptions), With<PrimaryWindow>>();
-        let (window, mut cursor) = window.single_mut(app.world_mut()).unwrap();
-        cursor.grab_mode = CursorGrabMode::Locked;
+            .query_filtered::<Entity, With<PrimaryWindow>>();
+        let window = window.single(app.world()).unwrap();
         for state in [ButtonState::Pressed, ButtonState::Released] {
             app.world_mut().write_message(KeyboardInput {
                 key_code: key,
-                logical_key: Key::Unidentified(NativeKey::Unidentified),
+                logical_key: name.clone(),
                 state,
                 text: None,
                 repeat: false,

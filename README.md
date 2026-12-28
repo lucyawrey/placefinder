@@ -50,7 +50,7 @@ cargo run -p server -- places 8080
 cargo run -p client -- open place://localhost:8080
 ```
 
-In the client, click the scene to look around, move with WASD, and press Esc to release the mouse. In a Place that doesn't lock movement, F starts and stops flying, and V does the same for flying through walls. Ctrl+, opens the settings and Alt+Home goes Home (Cmd+, and Cmd+Shift+H on macOS). All four can be changed in the settings. Type an address in the bar at the top and press Enter to go there, or Shift+Enter to open a Portal to it in front of the player.
+In the client, click the scene to look around, move with WASD, and press Esc to release the mouse. In a Place that doesn't lock movement, F starts and stops flying, and V does the same for flying through walls. Ctrl+, opens the settings and Alt+Home goes Home (Cmd+, and Cmd+Shift+H on macOS). All four can be changed in the settings. The button beside the settings switches to full window mode, which hides the bar at the top; Esc then opens a menu. F11 switches fullscreen on Windows and Linux. Type an address in the bar at the top and press Enter to go there, or Shift+Enter to open a Portal to it in front of the player.
 
 ### Developer MCP
 

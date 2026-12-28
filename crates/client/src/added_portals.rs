@@ -29,7 +29,7 @@ pub struct OpenPortal(pub String);
 
 /// The Portal the player opened. Another one replaces it.
 #[derive(Component)]
-struct Opened;
+pub struct Opened;
 
 /// Leads back to the Portal the player came through.
 #[derive(Component)]

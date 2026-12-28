@@ -5,11 +5,12 @@ use bevy::math::CompassOctant;
 use bevy::prelude::*;
 use bevy::window::{
     CursorGrabMode, CursorIcon, CursorOptions, PresentMode, PrimaryWindow, SystemCursorIcon,
-    WindowEvent, WindowResized,
+    WindowEvent, WindowMode, WindowResized,
 };
 use bevy::winit::WINIT_WINDOWS;
 
 use crate::top_bar::{BOTTOM, Over};
+use crate::window_mode::is_fullscreen;
 
 /// The window without the system's title bar: moving, resizing and maximizing it by its own bar
 /// and edges. macOS keeps its window buttons, moved into the bar, and its own resizing.
@@ -18,8 +19,12 @@ pub struct FramePlugin;
 impl Plugin for FramePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Maximize>()
-            .insert_resource(Lights(cfg!(target_os = "macos")))
-            .add_systems(Update, (resize, drag, maximize, keep_up).chain());
+            .add_message::<Fullscreen>()
+            .init_resource::<Lights>()
+            .add_systems(
+                Update,
+                (resize, drag, maximize, fullscreen, keep_up).chain(),
+            );
         #[cfg(target_os = "macos")]
         app.add_systems(Update, lights::place);
     }
@@ -29,8 +34,12 @@ impl Plugin for FramePlugin {
 #[derive(Message)]
 pub struct Maximize;
 
+/// Fills the screen with the window and hides the system's own bars, or puts it back if it does.
+#[derive(Message)]
+pub struct Fullscreen;
+
 /// Whether macOS's window buttons are in the bar, as they are outside fullscreen.
-#[derive(Resource, PartialEq)]
+#[derive(Resource, Default, PartialEq)]
 pub struct Lights(pub bool);
 
 /// The window's looks. In VR on Windows and Linux it keeps the system's title bar, since the top
@@ -90,7 +99,7 @@ fn drag(
     let (entity, mut window, cursor) = window.into_inner();
     let at = window.cursor_position();
     if mouse.just_pressed(MouseButton::Left) {
-        let free = cursor.grab_mode == CursorGrabMode::None;
+        let free = cursor.grab_mode == CursorGrabMode::None && !is_fullscreen(&window);
         *from = at.filter(|&p| {
             free && p.y < BOTTOM && edge(&window, p).is_none() && !over.control(&window, p)
         });
@@ -117,7 +126,7 @@ fn drag(
 /// their own.
 pub fn edge(window: &Window, point: Vec2) -> Option<CompassOctant> {
     use CompassOctant::*;
-    if window.decorations {
+    if window.decorations || is_fullscreen(window) {
         return None;
     }
     let near = |near: bool, far: bool| i32::from(far) - i32::from(near);
@@ -192,9 +201,25 @@ fn maximize(
         return;
     }
     let (entity, mut window) = window.into_inner();
+    if is_fullscreen(&window) {
+        window.mode = WindowMode::Windowed;
+        return;
+    }
     let maximized = WINIT_WINDOWS
         .with_borrow(|windows| windows.get_window(entity).is_some_and(|w| w.is_maximized()));
     window.set_maximized(!maximized);
+}
+
+fn fullscreen(
+    mut asked: MessageReader<Fullscreen>,
+    mut window: Single<&mut Window, With<PrimaryWindow>>,
+) {
+    if asked.read().count() > 0 {
+        window.mode = match is_fullscreen(&window) {
+            true => WindowMode::Windowed,
+            false => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+        };
+    }
 }
 
 #[cfg(target_os = "macos")]

@@ -9,13 +9,15 @@ use crate::history::History;
 use crate::keybinds::{Action, Keybind, Keybinds, is_modifier, shortcuts};
 use crate::labels::WorldText;
 use crate::last_place::LastPlace;
+use crate::menu::MenuOpen;
+use crate::nav::{self, change, find};
 use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
 use crate::settings::{EnterOpens, Home, PanelSizes, Saving};
 use crate::suggestions::{Suggestion, Suggestions, pick};
 use crate::theme::green_islands;
-use crate::top_bar::{self, HEIGHT, Pieces, TopBar, change, find};
+use crate::top_bar::{HEIGHT, Pieces};
 
 /// The settings, on a sheet over the dimmed Place, drawn by the UI system from
 /// `settings_screen.cml`.
@@ -28,13 +30,14 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<Saving>()
             .init_resource::<PanelSizes>()
             .init_resource::<Keybinds>()
+            .init_resource::<MenuOpen>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
                 (hear_key, shortcuts, act, show, hide_labels)
                     .chain()
                     .after(pick)
-                    .before(top_bar::act),
+                    .before(nav::act),
             );
     }
 }
@@ -185,8 +188,8 @@ fn act(
     mut travels: MessageReader<Travel>,
     mut opened: MessageReader<OpenPortal>,
     screen: Single<(Entity, &UiRoot, &Drawn, &mut SettingsScreen, &Suggestions)>,
-    bar: Single<(&Drawn, &Suggestions), With<TopBar>>,
-    keys: Res<ButtonInput<KeyCode>>,
+    navs: Query<(&Drawn, &Suggestions), With<nav::Nav>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
     mut open: ResMut<SettingsOpen>,
     mut focus: ResMut<InputFocus>,
     mut player: Single<&mut Player>,
@@ -264,8 +267,12 @@ fn act(
             Err(e) => screen.bad_home = Some(e.to_string()),
         }
     }
-    let (bar_drawn, bar) = *bar;
-    let escaped = keys.just_pressed(KeyCode::Escape) && !bar.focused(bar_drawn, &focus);
+    let typing = (navs.iter()).any(|(drawn, list)| list.focused(drawn, &focus));
+    let escaped = open.0 && !typing && keys.just_pressed(KeyCode::Escape);
+    if escaped {
+        // It does nothing else this time.
+        keys.clear_just_pressed(KeyCode::Escape);
+    }
     if escaped && !list.shown.is_empty() {
         focus.clear();
     } else if open.0 && (close || escaped) {
@@ -307,7 +314,7 @@ fn show(
             true => Display::Flex,
             false => Display::None,
         };
-        dim.0 = Color::srgba_u8(21, 23, 20, 227);
+        dim.0 = self::dim();
         // Dragging changes them on the sheet before they apply.
         set("width", &|e| e.value = Value::Number(panels.menu.width));
         set("distance", &|e| {
@@ -421,15 +428,21 @@ fn show(
     });
 }
 
+/// What covers the Place under a screen.
+pub fn dim() -> Color {
+    Color::srgba_u8(21, 23, 20, 227)
+}
+
 /// Portal labels are too bright to leave over the dimmed Place.
 fn hide_labels(
     open: Res<SettingsOpen>,
+    menu: Res<MenuOpen>,
     portals: Query<&Children, With<Portal>>,
     mut labels: Query<&mut Visibility, With<WorldText>>,
 ) {
     for &child in portals.iter().flatten() {
         if let Ok(mut label) = labels.get_mut(child) {
-            label.set_if_neq(match open.0 {
+            label.set_if_neq(match open.0 || menu.0 {
                 true => Visibility::Hidden,
                 false => Visibility::Inherited,
             });
