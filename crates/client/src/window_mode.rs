@@ -162,8 +162,8 @@ pub fn act(
                 }
             }
             "mode" => {
-                full.0 = !full.0;
-                saving.flag("full_window", full.0);
+                let on = !full.0;
+                full.turn(on, &mut saving);
                 menu.0 = false;
                 focus.clear();
             }

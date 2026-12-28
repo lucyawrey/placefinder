@@ -26,6 +26,7 @@ struct File {
     ui_place_panel_distance: Option<f32>,
     settings_key: Option<String>,
     home_key: Option<String>,
+    full_window_key: Option<String>,
     fly_key: Option<String>,
     noclip_key: Option<String>,
 }
@@ -47,6 +48,13 @@ pub struct EnterOpens(pub bool);
 /// Whether the window shows only the Place, without the top bar.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct FullWindow(pub bool);
+
+impl FullWindow {
+    pub fn turn(&mut self, on: bool, saving: &mut Saving) {
+        self.0 = on;
+        saving.flag("full_window", on);
+    }
+}
 
 pub struct Settings {
     pub home: String,
@@ -258,6 +266,7 @@ fn from_file(file: File, path: &Path) -> Settings {
             [
                 file.settings_key,
                 file.home_key,
+                file.full_window_key,
                 file.fly_key,
                 file.noclip_key,
             ],
@@ -281,7 +290,7 @@ fn from_file(file: File, path: &Path) -> Settings {
 }
 
 /// The defaults, with what the file sets in place of them.
-fn keybinds(set: [Option<String>; 4], path: &Path) -> Keybinds {
+fn keybinds(set: [Option<String>; 5], path: &Path) -> Keybinds {
     let mut binds = Keybinds::default();
     for (action, text) in Action::ALL.into_iter().zip(set) {
         let Some(text) = text else { continue };

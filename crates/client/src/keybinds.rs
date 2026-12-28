@@ -3,9 +3,10 @@ use std::fmt;
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::EditableText;
+use bevy_mod_xr::session::{XrState, session_running};
 
 use crate::places::Travel;
-use crate::settings::Home;
+use crate::settings::{FullWindow, Home, Saving};
 use crate::settings_screen::SettingsOpen;
 
 /// A key, pressed while holding exactly these modifiers.
@@ -182,18 +183,26 @@ pub fn is_modifier(key: KeyCode) -> bool {
 pub enum Action {
     Settings,
     Home,
+    FullWindow,
     Fly,
     Noclip,
 }
 
 impl Action {
-    pub const ALL: [Action; 4] = [Action::Settings, Action::Home, Action::Fly, Action::Noclip];
+    pub const ALL: [Action; 5] = [
+        Action::Settings,
+        Action::Home,
+        Action::FullWindow,
+        Action::Fly,
+        Action::Noclip,
+    ];
 
     /// Its field in `settings.con`.
     pub fn field(self) -> &'static str {
         match self {
             Action::Settings => "settings_key",
             Action::Home => "home_key",
+            Action::FullWindow => "full_window_key",
             Action::Fly => "fly_key",
             Action::Noclip => "noclip_key",
         }
@@ -202,7 +211,7 @@ impl Action {
 
 /// What's pressed for each action, in the order of `Action::ALL`.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
-pub struct Keybinds([Keybind; 4]);
+pub struct Keybinds([Keybind; 5]);
 
 impl Default for Keybinds {
     fn default() -> Self {
@@ -225,6 +234,10 @@ impl Default for Keybinds {
         Keybinds([
             command(KeyCode::Comma),
             home,
+            Keybind {
+                shift: true,
+                ..command(KeyCode::KeyF)
+            },
             Keybind::plain(KeyCode::KeyF),
             Keybind::plain(KeyCode::KeyV),
         ])
@@ -247,12 +260,15 @@ impl Keybinds {
     }
 }
 
-/// Opens and closes settings, and goes Home.
+/// Opens and closes settings, goes Home, and turns full window mode on and off.
 pub fn shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
     binds: Res<Keybinds>,
     inputs: Query<(), With<EditableText>>,
     home: Res<Home>,
+    headset: Option<Res<XrState>>,
+    mut full: ResMut<FullWindow>,
+    mut saving: ResMut<Saving>,
     mut focus: ResMut<InputFocus>,
     mut open: ResMut<SettingsOpen>,
     mut travel: MessageWriter<Travel>,
@@ -268,6 +284,11 @@ pub fn shortcuts(
     }
     if pressed(Action::Home) {
         travel.write(Travel::to(&home.0));
+        focus.clear();
+    }
+    if pressed(Action::FullWindow) && !session_running(headset) {
+        let on = !full.0;
+        full.turn(on, &mut saving);
         focus.clear();
     }
 }

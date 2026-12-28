@@ -236,7 +236,11 @@ pub fn act(
                     let pressed = event.element;
                     let suggested = list.pressed(pressed);
                     let suggested = suggested.map(|(to, ask)| (to.to_string(), ask));
-                    let recent = || recents.pressed(pressed).map(|(to, ask)| (to.to_string(), ask));
+                    let recent = || {
+                        recents
+                            .pressed(pressed)
+                            .map(|(to, ask)| (to.to_string(), ask))
+                    };
                     entered = suggested.or_else(recent).or(entered);
                 }
             },

@@ -14,7 +14,7 @@ use crate::nav::{self, change, find};
 use crate::places::{Status, Travel};
 use crate::player::{Mode, Player};
 use crate::portals::Portal;
-use crate::settings::{EnterOpens, Home, PanelSizes, Saving};
+use crate::settings::{EnterOpens, FullWindow, Home, PanelSizes, Saving};
 use crate::suggestions::{Suggestion, Suggestions, pick};
 use crate::theme::green_islands;
 use crate::top_bar::{HEIGHT, Pieces};
@@ -28,6 +28,7 @@ impl Plugin for SettingsScreenPlugin {
         app.init_resource::<SettingsOpen>()
             .init_resource::<LastPlace>()
             .init_resource::<Saving>()
+            .init_resource::<FullWindow>()
             .init_resource::<PanelSizes>()
             .init_resource::<Keybinds>()
             .init_resource::<MenuOpen>()
@@ -196,6 +197,7 @@ fn act(
     mut home: ResMut<Home>,
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
+    mut full: ResMut<FullWindow>,
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
 ) {
@@ -208,6 +210,9 @@ fn act(
         match &event.kind {
             EventKind::Change(Value::Bool(on)) if id == "fly" => player.fly(*on),
             EventKind::Change(Value::Bool(on)) if id == "noclip" => player.noclip(*on),
+            EventKind::Change(Value::Bool(on)) if id == "full_window" => {
+                full.turn(*on, &mut saving);
+            }
             EventKind::Change(Value::Bool(on)) => {
                 last.turn(*on);
                 saving.flag(id, *on);
@@ -298,6 +303,7 @@ fn show(
     home: Res<Home>,
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
+    full: Res<FullWindow>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
     headset: Option<Res<XrState>>,
@@ -358,7 +364,8 @@ fn show(
 
     let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked);
     let mode = player.mode();
-    let disabled = locked || session_running(headset);
+    let in_headset = session_running(headset);
+    let disabled = locked || in_headset;
     set("fly", &|e| {
         e.checked = mode != Mode::Walking;
         e.disabled = disabled;
@@ -381,6 +388,10 @@ fn show(
         });
     }
 
+    set("full_window", &|e| {
+        e.checked = full.0;
+        e.disabled = in_headset;
+    });
     set("start_at_last_place", &|e| e.checked = last.on);
     set("enter", &|e| {
         let does = if enter.0 { "open" } else { "go" };
@@ -520,6 +531,24 @@ mod tests {
         assert_eq!(fly(&app), KeyCode::KeyG);
         tap(&mut app, KeyCode::Escape);
         assert!(!app.world().resource::<SettingsOpen>().0);
+    }
+
+    #[test]
+    fn full_window_mode_is_a_setting_and_has_a_key() {
+        let mut app = opened("");
+        let on = |app: &App| app.world().resource::<FullWindow>().0;
+        for wanted in [true, false] {
+            let kind = EventKind::Change(Value::Bool(wanted));
+            send(&mut app, "full_window", kind);
+            assert_eq!(on(&app), wanted);
+        }
+        assert!(app.world().resource::<SettingsOpen>().0);
+        let mut binds = app.world_mut().resource_mut::<Keybinds>();
+        assert!(binds.set(Action::FullWindow, Keybind::read("G").unwrap()));
+        for wanted in [true, false] {
+            tap(&mut app, KeyCode::KeyG);
+            assert_eq!(on(&app), wanted);
+        }
     }
 
     #[test]

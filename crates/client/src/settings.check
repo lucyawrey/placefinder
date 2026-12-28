@@ -11,6 +11,7 @@ class Settings(
   ui_place_panel_distance: Float? = None
   settings_key: String? = None
   home_key: String? = None
+  full_window_key: String? = None
   fly_key: String? = None
   noclip_key: String? = None
 )
