@@ -772,7 +772,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::loading::Loading;
-    use crate::player::{Collision, Mode, Movement};
+    use crate::player::{Collision, Mode, Movement, Solids};
     use crate::ready::Ready;
 
     /// The client's Place loading with no window or GPU.
@@ -1299,15 +1299,20 @@ pub(crate) mod tests {
         app.update();
     }
 
-    /// Runs `ticks` ticks of the player's movement, one a frame, once there's ground to walk on.
-    /// Returns where their feet were after each.
-    fn ticks(app: &mut App, ticks: usize) -> Vec<Vec3> {
+    /// Runs the app until the current Place's collision world is built.
+    pub(crate) fn run_until_solid(app: &mut App) {
         let start = Instant::now();
         while !matches!(app.world().resource::<Collision>(), Collision::Built(_)) {
             assert!(start.elapsed() < Duration::from_secs(20), "timed out");
             std::thread::sleep(Duration::from_millis(5));
             app.update();
         }
+    }
+
+    /// Runs `ticks` ticks of the player's movement, one a frame, once there's ground to walk on.
+    /// Returns where their feet were after each.
+    fn ticks(app: &mut App, ticks: usize) -> Vec<Vec3> {
+        run_until_solid(app);
         let tick = Time::<Fixed>::default().timestep();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(tick));
         let mut player = app.world_mut().query::<&Player>();
@@ -1596,8 +1601,7 @@ pub(crate) mod tests {
             &to_the_meadow(name, "", ", load_distance = Unlimited"),
         );
         run_until(&mut app, Vec3::ZERO, |app| {
-            loaded(app, "meadow").is_some()
-                && matches!(app.world().resource::<Collision>(), Collision::Built(_))
+            loaded(app, "meadow").is_some() && count::<Solids>(app) == 2
         });
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
             250,
