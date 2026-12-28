@@ -5,6 +5,7 @@ use bevy::camera::{
     MsaaWriteback, RenderTarget, SubCameraView,
 };
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
+use bevy::light::cluster::GlobalClusterSettings;
 use bevy::math::{Affine3A, Vec3A};
 use bevy::prelude::*;
 use bevy::transform::helper::TransformHelper;
@@ -25,13 +26,21 @@ pub struct ViewsPlugin;
 
 impl Plugin for ViewsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(CutsPlugin).add_systems(
-            Update,
-            (see_current_place, update_views, remove_orphans)
-                .chain()
-                .after(Showing),
-        );
+        app.add_plugins(CutsPlugin)
+            .add_systems(Startup, cluster_on_cpu)
+            .add_systems(
+                Update,
+                (see_current_place, update_views, remove_orphans)
+                    .chain()
+                    .after(Showing),
+            );
     }
+}
+
+/// Bevy's GPU clustering of lights adds passes to every camera, which with several views open
+/// costs more than clustering on the processor.
+fn cluster_on_cpu(mut settings: ResMut<GlobalClusterSettings>) {
+    settings.gpu_clustering = None;
 }
 
 /// A camera the player sees through.
