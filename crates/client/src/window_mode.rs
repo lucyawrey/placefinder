@@ -83,8 +83,6 @@ struct Corner;
 
 /// How long the hint shows, in seconds.
 const HINT: f32 = 5.0;
-/// From the window's edges to the hint, and its height, in logical pixels.
-const HINT_SPACE: f32 = 56.0;
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("corner.cml", include_str!("corner.cml"));
@@ -256,29 +254,29 @@ fn show(
 }
 
 /// Says for a moment that Escape opens the menu, once the player looks around in a Place they just
-/// arrived in, or in the mode they just turned on.
+/// arrived in, or in the mode they just turned on, until they've opened it once.
 fn hint(
     mut corner: Single<&mut UiRoot, With<Corner>>,
     full: Full,
     mode: Res<FullWindow>,
+    menu: Res<MenuOpen>,
     time: Res<Time<Real>>,
     mut arrived: MessageReader<Arrived>,
-    window: Single<(&Window, &CursorOptions), With<PrimaryWindow>>,
+    cursor: Single<&CursorOptions, With<PrimaryWindow>>,
     mut left: Local<f32>,
+    mut known: Local<bool>,
 ) {
-    let (window, cursor) = *window;
+    *known |= menu.0;
     if arrived.read().count() > 0 || mode.is_changed() {
         *left = HINT;
     }
-    let shown = full.on() && cursor.grab_mode != CursorGrabMode::None && *left > 0.0;
+    let captured = cursor.grab_mode != CursorGrabMode::None;
+    let shown = full.on() && captured && !*known && *left > 0.0;
     if shown {
         *left -= time.delta_secs();
     }
     let hint = find(&corner.tree, "hint");
-    change(&mut corner.tree, hint, |e| {
-        e.hidden = !shown;
-        e.top = Some(ui::Length::Px(window.height() - HINT_SPACE));
-    });
+    change(&mut corner.tree, hint, |e| e.hidden = !shown);
 }
 
 #[cfg(test)]
@@ -326,6 +324,18 @@ mod tests {
         app.update();
         assert_eq!(shown::<Corner>(&mut app, "corner"), (true, true));
         assert_eq!(shown::<Corner>(&mut app, "ways"), (true, true));
+    }
+
+    #[test]
+    fn the_menus_hint_never_shows_again_once_the_menu_was_open() {
+        let mut app = exploring(true);
+        app.update();
+        assert!(shown::<Corner>(&mut app, "hint").1);
+        escape(&mut app);
+        escape(&mut app);
+        app.world_mut().resource_mut::<FullWindow>().set_changed();
+        app.update();
+        assert!(!shown::<Corner>(&mut app, "hint").1);
     }
 
     #[test]
