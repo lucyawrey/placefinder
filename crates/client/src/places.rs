@@ -1539,6 +1539,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn walking_through_a_portal_never_pauses() {
+        let mut app = slow_app("steady-walk");
+        // Faster than the ticks, so the player is drawn between them.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(7)));
+        hold_key(&mut app, KeyCode::KeyW);
+        let mut drawn = app.world_mut().query_filtered::<&Transform, With<Player>>();
+        let mut last = None;
+        let mut crossed = 0;
+        for frame in 0..200 {
+            app.update();
+            let at = drawn.single(app.world()).unwrap().translation;
+            let place = current(&app);
+            if let Some((was, from)) = last.replace((at, place.clone()))
+                && frame > 20
+            {
+                let gone: Vec3 = at - was;
+                if from == place {
+                    assert!(
+                        (gone.with_y(0.0).length() - 0.028).abs() < 0.003,
+                        "{frame}: {gone}"
+                    );
+                } else {
+                    crossed = frame;
+                }
+            }
+        }
+        assert!((1..190).contains(&crossed));
+    }
+
+    #[test]
     fn respawning_on_the_other_side_of_a_portal_doesnt_cross_at_a_low_frame_rate() {
         let mut app = slow_app("slow-respawn");
         let start = current(&app);

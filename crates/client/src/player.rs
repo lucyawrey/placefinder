@@ -339,8 +339,15 @@ fn place_on_arrival(
         pose.feet.y = pose.feet.y.clamp(foot, foot + movement.0.jump_height);
         pose.velocity.y = pose.velocity.y.min(0.0);
     }
+    // Drawn partway through a tick, which a crossing carries on with.
+    let turn = Quat::from_rotation_y(pose.yaw - player.yaw);
+    let tick = [player.previous, player.state.feet].map(|at| turn * (at - transform.translation));
     player.arrive(transform, &pose, arrival(None, None).feet);
     if let Ok(Solids(world)) = solids.get(arrived.root) {
+        if arrived.crossing.is_some() && !lands {
+            player.previous += tick[0];
+            player.state.feet += tick[1];
+        }
         land(transform, player, world, &movement.0);
         *collision = Collision::Built(world.clone());
     }
@@ -369,8 +376,9 @@ fn land(transform: &mut Transform, player: &mut Player, world: &motor::World, se
     if player.mode != Mode::Walking {
         return;
     }
-    player.state.feet = motor::lift(world, player.state.feet);
-    player.previous = player.state.feet;
+    let lifted = motor::lift(world, player.state.feet);
+    player.previous += lifted - player.state.feet;
+    player.state.feet = lifted;
 }
 
 /// Lights a scene that brings no lights of its own with a sun, which leaves with the Place.
