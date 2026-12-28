@@ -38,7 +38,7 @@ const SHOWN: usize = 3;
 /// Longer names are cut short, in characters.
 const LONGEST_NAME: usize = 15;
 /// What shows of a card's fill around it while it's hovered, in logical pixels.
-const AROUND: f32 = 6.0;
+const AROUND: f32 = 12.0;
 /// How far a card's picture is from the frame's edge, in logical pixels.
 const FRAME: f32 = 9.0;
 /// A picture's height for its width, as an opened Portal's.
@@ -139,7 +139,7 @@ fn add_card(tree: &mut Tree, list: Id, width: f32, on_sheet: bool) -> Card {
             focusable: true,
             quiet: true,
             align: Some(Align::Center),
-            gap: Some(Space::M),
+            gap: Some(Space::S),
             padding: Some(Space::Px(AROUND)),
             radius: Some(Space::Px(16.0 + AROUND)),
             ..new(Kind::Box)
@@ -152,6 +152,7 @@ fn add_card(tree: &mut Tree, list: Id, width: f32, on_sheet: bool) -> Card {
             align: Some(Align::Center),
             height: Some(Length::Px(32.0)),
             radius: Some(Space::Px(16.0)),
+            background: Some(Token::Surface),
             ..piece.clone()
         },
     );

@@ -48,9 +48,9 @@ const BUTTONS: [&str; 5] = ["back_to_place", "settings", "mode", "fullscreen", "
 const BUTTON: f32 = 132.0;
 const AROUND_BUTTONS: f32 = 60.0;
 /// A recent Place's card, in logical pixels.
-const CARD: f32 = 198.0;
+const CARD: f32 = 160.0;
 /// The least size of a window with room for the recent Places, in logical pixels.
-const ROOM_FOR_CARDS: Vec2 = Vec2::new(680.0, 640.0);
+const ROOM_FOR_CARDS: Vec2 = Vec2::new(680.0, 600.0);
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("menu.cml", include_str!("menu.cml"));

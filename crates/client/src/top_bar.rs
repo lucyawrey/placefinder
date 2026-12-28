@@ -50,7 +50,7 @@ pub const ADDRESS_WIDTH: f32 = 560.0;
 const BESIDE_ADDRESS: f32 = 436.0;
 const BADGE: f32 = 90.0;
 /// A recent Place's card under the address, in logical pixels.
-const CARD: f32 = 158.0;
+const CARD: f32 = 134.0;
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("top_bar.cml", include_str!("top_bar.cml"));
