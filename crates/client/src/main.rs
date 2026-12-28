@@ -21,6 +21,7 @@ mod panels;
 mod places;
 mod player;
 mod portals;
+mod reach;
 mod ready;
 mod recents;
 mod restart;
@@ -112,7 +113,7 @@ fn main() {
         (portals::PortalsPlugin, added_portals::AddedPortalsPlugin),
         ready::ReadyPlugin,
         loading::LoadingPlugin,
-        views::ViewsPlugin,
+        (views::ViewsPlugin, reach::ReachPlugin),
         labels::LabelsPlugin,
         sky::SkyPlugin,
         top_bar::TopBarPlugin,

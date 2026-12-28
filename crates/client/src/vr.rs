@@ -26,6 +26,7 @@ use crate::panels::{self, Panel};
 use crate::places::{Arrived, Status};
 use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Showing, Walking};
 use crate::portals::{LastEye, Looks, Portal, Pose};
+use crate::reach::Reaches;
 use crate::settings::PanelSizes;
 use crate::sky;
 use crate::views::{self, Exit, View, Viewer};
@@ -459,6 +460,7 @@ fn start(
         commands
             .spawn((grip, Grip, XrTracker, Visibility::default()))
             .with_child((
+                Reaches,
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material.clone()),
                 Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),

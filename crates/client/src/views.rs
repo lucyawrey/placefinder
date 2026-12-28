@@ -52,7 +52,7 @@ pub struct Viewer;
 pub(crate) struct View {
     pub portal: Entity,
     pub viewer: Entity,
-    layer: usize,
+    pub layer: usize,
     pub exit: Exit,
 }
 
@@ -60,7 +60,7 @@ pub(crate) struct View {
 /// space with its normal pointing away from the camera.
 #[derive(Clone, Copy)]
 pub(crate) struct Exit {
-    through: Affine3A,
+    pub through: Affine3A,
     point: Vec3,
     normal: Vec3,
 }
