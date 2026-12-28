@@ -311,7 +311,7 @@ fn hint(
 mod tests {
     use super::*;
     use crate::menu::tests::{escape, exploring};
-    use crate::places::tests::{example, hold_key, tap, travel};
+    use crate::places::tests::{example, travel};
     use crate::top_bar::TopBar;
 
     /// Whether the root with `T` shows, and its element `id`.
@@ -380,6 +380,8 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn f11_turns_fullscreen_on_and_off_unless_its_a_shortcut() {
+        use crate::places::tests::{hold_key, tap};
+
         let mut app = exploring(true);
         let fullscreen = |app: &mut App| {
             app.update();
