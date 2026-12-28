@@ -60,6 +60,13 @@ jobs:
             # cargo-packager's .icns has no 1024px size except 512@2x, which it only picks from an "@2x" file name.
             sips -Z 512 crates/client/icons/icon.png
           fi
+          if [ "$RUNNER_OS" = Linux ]; then
+            # cargo-packager downloads AppRun as executable only by its owner, which appimagetool refuses. It keeps a copy that's already there.
+            tools=~/.cache/.cargo-packager/AppImage
+            mkdir -p "$tools"
+            curl -fsSL --retry 3 -o "$tools/AppRun-x86_64" https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+            chmod 755 "$tools/AppRun-x86_64"
+          fi
           cargo packager --release -p client -f ${{ matrix.format }}
           name=placefinder-$GITHUB_REF_NAME-${{ matrix.platform }}
           case "$RUNNER_OS" in
