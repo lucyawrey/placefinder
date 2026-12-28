@@ -249,7 +249,7 @@ mod tests {
             from_portal: true,
             crossing: Some(Crossing {
                 half_size: Vec2::ONE,
-                offset: Vec3::ZERO,
+                offset: Vec3::NEG_Z * 0.01,
                 yaw: 0.0,
                 velocity: Vec3::NEG_Z,
                 ..default()

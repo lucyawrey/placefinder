@@ -63,6 +63,9 @@ const PAGE_LAYER: i32 = -2;
 const FIRST_PLACE_LAYER: usize = 1;
 /// A destination is dropped at this many times its Portal's load distance. A placeholder.
 const UNLOAD: f32 = 1.5;
+/// The time between dropping one Place and the next. Dropping many at once, as when a crossing
+/// leaves a Place with many Portals, makes for a slow frame, which shows as a jump in a headset.
+const DROP_GAP: Duration = Duration::from_millis(500);
 /// How long a failed destination waits before it's tried again. A placeholder.
 const RETRY: Duration = Duration::from_secs(30);
 
@@ -615,6 +618,7 @@ fn prefetch(
     bases: Res<Bases>,
     distances: Res<PortalDistances>,
     time: Res<Time>,
+    mut until_drop: Local<Duration>,
 ) {
     let Some(current) = &status.current else {
         return;
@@ -624,11 +628,15 @@ fn prefetch(
         ways.iter()
             .any(|w| w.address == *address && w.distance <= w.load_distance * times)
     };
-    for (root, place) in &places {
-        if root != current.root && !within(&place.address, UNLOAD) {
-            commands.entity(root).despawn();
-            bases.remove(place.number);
-        }
+    *until_drop = until_drop.saturating_sub(time.delta());
+    if until_drop.is_zero()
+        && let Some((root, place)) = places
+            .iter()
+            .find(|(root, place)| *root != current.root && !within(&place.address, UNLOAD))
+    {
+        commands.entity(root).despawn();
+        bases.remove(place.number);
+        *until_drop = DROP_GAP;
     }
     let mut underway = Vec::new();
     for (entity, fetch) in &fetching {

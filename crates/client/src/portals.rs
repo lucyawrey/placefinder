@@ -1082,14 +1082,26 @@ mod tests {
         }
     }
 
-    /// Each sign that takes a name, and the text it draws, once the arrival's signs exist.
+    /// Each sign in the arrival that takes a name, and the text it draws, once they exist.
     fn signs_on_arrival(app: &mut App, target: &str) -> Vec<(String, Option<String>)> {
         travel(app, target);
-        let mut query = app.world_mut().query::<(&TakesName, Option<&WorldText>)>();
+        let root = app
+            .world()
+            .resource::<Status>()
+            .current
+            .as_ref()
+            .unwrap()
+            .root;
+        let mut query = app
+            .world_mut()
+            .query::<(Entity, &TakesName, Option<&WorldText>)>();
+        let mut parents = app.world_mut().query::<&ChildOf>();
         for _ in 0..10 {
+            let parents = parents.query(app.world());
             let signs: Vec<_> = query
                 .iter(app.world())
-                .map(|(t, text)| (t.fallback.clone(), text.map(|t| t.text.clone())))
+                .filter(|(sign, ..)| parents.root_ancestor(*sign) == root)
+                .map(|(_, t, text)| (t.fallback.clone(), text.map(|t| t.text.clone())))
                 .collect();
             if !signs.is_empty() {
                 return signs;
