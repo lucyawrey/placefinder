@@ -1,7 +1,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow, WindowMode};
+use bevy::window::{PrimaryWindow, WindowMode};
 use bevy_mod_xr::session::{XrState, session_running};
 use place::Text;
 use ui::{Color as Token, Element, Event, EventKind, IconName, Tree, UiRoot};
@@ -9,11 +9,12 @@ use ui::{Color as Token, Element, Event, EventKind, IconName, Tree, UiRoot};
 use crate::frame::{Fullscreen, Lights, Maximize};
 use crate::menu::{CloseMenu, MenuOpen, MenuPlugin};
 use crate::nav::{self, change, find, read, set_tooltips};
-use crate::places::{Arrived, Status};
+use crate::places::Status;
 use crate::player::{Mode, Player};
 use crate::settings::{EnterOpens, Immersive, Saving};
 use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::green_islands;
+use crate::toasts::ToastsPlugin;
 use crate::top_bar::Pieces;
 
 /// Immersive mode, which hides the top bar so only the Place shows, and the buttons for the
@@ -31,11 +32,11 @@ impl Plugin for WindowModePlugin {
             .init_resource::<Lights>()
             .init_resource::<Saving>()
             .init_resource::<OpenSheet>()
-            .add_plugins(MenuPlugin)
+            .add_plugins((MenuPlugin, ToastsPlugin))
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
-                (act.after(nav::act), (show_buttons, show, hint).after(act)),
+                (act.after(nav::act), (show_buttons, show).after(act)),
             );
     }
 }
@@ -81,9 +82,6 @@ impl Buttons {
 #[derive(Component)]
 struct Corner;
 
-/// How long the hint shows, in seconds.
-const HINT: f32 = 5.0;
-
 fn spawn(mut commands: Commands) {
     let mut tree = read("corner.cml", include_str!("corner.cml"));
     let buttons = Buttons::add(&mut tree);
@@ -96,8 +94,6 @@ fn spawn(mut commands: Commands) {
             ("mode", Text::browser_mode),
         ],
     );
-    let hint = find(&tree, "hint_text");
-    tree.update(hint, |e| e.text = Text::menu_hint.get().into());
     let pieces = Pieces(vec![find(&tree, "corner")]);
     commands.spawn((
         Name::new("Corner"),
@@ -277,32 +273,6 @@ fn show(
     }
 }
 
-/// Says for a moment that Escape opens the menu, once the player looks around in a Place they just
-/// arrived in, or in the mode they just turned on, until they've pressed it once.
-fn hint(
-    mut corner: Single<&mut UiRoot, With<Corner>>,
-    immersive: IsImmersive,
-    mode: Res<Immersive>,
-    keys: Res<ButtonInput<KeyCode>>,
-    time: Res<Time<Real>>,
-    mut arrived: MessageReader<Arrived>,
-    cursor: Single<&CursorOptions, With<PrimaryWindow>>,
-    mut left: Local<f32>,
-    mut known: Local<bool>,
-) {
-    *known |= immersive.on() && keys.just_pressed(KeyCode::Escape);
-    if arrived.read().count() > 0 || mode.is_changed() {
-        *left = HINT;
-    }
-    let captured = cursor.grab_mode != CursorGrabMode::None;
-    let shown = immersive.on() && captured && !*known && *left > 0.0;
-    if shown {
-        *left -= time.delta_secs();
-    }
-    let hint = find(&corner.tree, "hint");
-    change(&mut corner.tree, hint, |e| e.hidden = !shown);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,18 +317,6 @@ mod tests {
         assert_eq!(shown::<Corner>(&mut app, "corner"), (true, true));
         assert_eq!(shown::<Corner>(&mut app, "settings"), (true, false));
         assert_eq!(shown::<Corner>(&mut app, "menu"), (true, true));
-    }
-
-    #[test]
-    fn the_menus_hint_never_shows_again_once_escape_was_pressed() {
-        let mut app = exploring(true);
-        app.update();
-        assert!(shown::<Corner>(&mut app, "hint").1);
-        escape(&mut app);
-        escape(&mut app);
-        app.world_mut().resource_mut::<Immersive>().set_changed();
-        app.update();
-        assert!(!shown::<Corner>(&mut app, "hint").1);
     }
 
     #[test]

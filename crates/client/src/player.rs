@@ -19,6 +19,7 @@ use crate::places::{Arrived, Place, Status, Traveling};
 use crate::portals::{self, PortalBack, PortalPanel, Pose};
 use crate::settings::LookSpeed;
 use crate::sky;
+use crate::toasts::Toast;
 use crate::views::Viewer;
 
 /// A first-person player that walks on and bumps into the current Place's meshes.
@@ -26,7 +27,8 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Movement>()
+        app.add_message::<Toast>()
+            .init_resource::<Movement>()
             .init_resource::<Collision>()
             .init_resource::<Keybinds>()
             .init_resource::<LookSpeed>()
@@ -534,6 +536,7 @@ fn read_input(
     cursor: Single<&CursorOptions>,
     status: Res<Status>,
     mut player: Single<&mut Player>,
+    mut toasts: MessageWriter<Toast>,
 ) {
     let mut wish = Vec3::ZERO;
     let mut rise = 0.0;
@@ -552,6 +555,9 @@ fn read_input(
             .current
             .as_ref()
             .is_some_and(|c| c.manifest.movement.locked);
+        if locked && (pressed.just(Action::Fly) || pressed.just(Action::Noclip)) {
+            toasts.write(Toast::MovementLocked);
+        }
         if pressed.just(Action::Fly) {
             let on = player.mode == Mode::Walking && !locked;
             player.fly(on);

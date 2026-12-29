@@ -38,6 +38,7 @@ mod source;
 mod steady;
 mod suggestions;
 mod theme;
+mod toasts;
 mod top_bar;
 mod views;
 mod vr;
