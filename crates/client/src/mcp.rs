@@ -503,9 +503,10 @@ pub(crate) mod tests {
     use std::thread::JoinHandle;
     use std::time::Instant;
 
-    use bevy::log::tracing;
     use bevy::log::tracing_subscriber::Registry;
+    use bevy::log::tracing_subscriber::filter::Targets;
     use bevy::log::tracing_subscriber::layer::SubscriberExt;
+    use bevy::log::{Level, tracing};
 
     use bevy::time::TimeUpdateStrategy;
     use bevy_mod_xr::session::XrState;
@@ -522,8 +523,13 @@ pub(crate) mod tests {
         static LOGS: OnceLock<Logs> = OnceLock::new();
         let logs = LOGS.get_or_init(|| {
             let logs = Logs::default();
-            tracing::subscriber::set_global_default(Registry::default().with(logs.clone()))
-                .unwrap();
+            // As in the app. The server's own lines repeat its answers, so each `read_logs` would
+            // make the next many times longer.
+            let kept = Targets::new()
+                .with_default(Level::INFO)
+                .with_target("rmcp", Level::WARN);
+            let layer = logs.clone().with_filter(kept);
+            tracing::subscriber::set_global_default(Registry::default().with(layer)).unwrap();
             logs
         });
         let app = app_with(|app| {
