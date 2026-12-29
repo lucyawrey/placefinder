@@ -8,7 +8,7 @@ use check_core::modules::MemFiles;
 use place::Address;
 use serde::Deserialize;
 
-use crate::keybinds::{Action, Keybind, Keybinds};
+use crate::keybinds::{Action, Keybinds, read_binds};
 
 pub const OFFICIAL_HOME: &str = "place://lucyawrey.github.io/placefinder";
 
@@ -28,11 +28,24 @@ struct File {
     menu_panel_distance: Option<f32>,
     ui_place_panel_width: Option<f32>,
     ui_place_panel_distance: Option<f32>,
-    settings_key: Option<String>,
-    home_key: Option<String>,
-    immersive_key: Option<String>,
+    look_speed: Option<f32>,
+    walk_forward_key: Option<String>,
+    walk_back_key: Option<String>,
+    walk_left_key: Option<String>,
+    walk_right_key: Option<String>,
+    jump_key: Option<String>,
+    fly_up_key: Option<String>,
+    fly_down_key: Option<String>,
     fly_key: Option<String>,
     noclip_key: Option<String>,
+    back_key: Option<String>,
+    forward_key: Option<String>,
+    reload_key: Option<String>,
+    address_key: Option<String>,
+    home_key: Option<String>,
+    settings_key: Option<String>,
+    immersive_key: Option<String>,
+    fullscreen_key: Option<String>,
 }
 
 /// The address the Home button goes to.
@@ -72,6 +85,16 @@ impl Immersive {
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct VrPreview(pub bool);
 
+/// How far the view turns with the mouse, as a multiple of the usual.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct LookSpeed(pub f32);
+
+impl Default for LookSpeed {
+    fn default() -> Self {
+        LookSpeed(1.0)
+    }
+}
+
 /// In metres.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct PortalDistances {
@@ -102,6 +125,7 @@ pub struct Settings {
     pub portals: PortalDistances,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
+    pub look_speed: LookSpeed,
     pub saving: Saving,
 }
 
@@ -318,13 +342,26 @@ fn from_file(file: File, path: &Path) -> Settings {
         immersive: Immersive(file.immersive),
         vr_preview: VrPreview(file.vr_preview),
         saving: Saving::default(),
+        look_speed: LookSpeed(length("look_speed", file.look_speed, 1.0)),
         keybinds: keybinds(
             [
-                file.settings_key,
-                file.home_key,
-                file.immersive_key,
+                file.walk_forward_key,
+                file.walk_back_key,
+                file.walk_left_key,
+                file.walk_right_key,
+                file.jump_key,
+                file.fly_up_key,
+                file.fly_down_key,
                 file.fly_key,
                 file.noclip_key,
+                file.back_key,
+                file.forward_key,
+                file.reload_key,
+                file.address_key,
+                file.home_key,
+                file.settings_key,
+                file.immersive_key,
+                file.fullscreen_key,
             ],
             path,
         ),
@@ -358,12 +395,12 @@ fn from_file(file: File, path: &Path) -> Settings {
 }
 
 /// The defaults, with what the file sets in place of them.
-fn keybinds(set: [Option<String>; 5], path: &Path) -> Keybinds {
-    let read = set.each_ref().map(|text| Keybind::read(text.as_ref()?));
-    let binds = Keybinds::with(read);
-    for (action, text) in Action::ALL.into_iter().zip(set) {
+fn keybinds(set: [Option<String>; Action::ALL.len()], path: &Path) -> Keybinds {
+    let read = |action: Action| read_binds(action, set[action as usize].as_ref()?);
+    let binds = Keybinds::with(Action::ALL.map(read));
+    for (action, text) in Action::ALL.into_iter().zip(&set) {
         let Some(text) = text else { continue };
-        if Keybind::read(&text) != Some(binds.get(action)) {
+        if read_binds(action, text) != Some(binds.get(action)) {
             error!(
                 "{} in {} can't be used, or another control has it: {text:?}",
                 action.field(),
@@ -418,7 +455,7 @@ mod tests {
     fn keys_are_the_ones_set_or_the_usual_ones_when_they_cant_be_used() {
         let keys = |text: &str| {
             let binds = settings_from("keys", Some(text)).keybinds;
-            [Action::Fly, Action::Noclip].map(|action| binds.get(action).to_string())
+            [Action::Fly, Action::Noclip].map(|action| binds.text(action))
         };
         assert_eq!(keys(""), ["F", "V"]);
         assert_eq!(
@@ -430,6 +467,10 @@ mod tests {
             assert_eq!(keys(&text), ["F", "N"], "{bad}");
         }
         assert_eq!(keys("fly_key = \"V\""), ["F", "V"]);
+        assert_eq!(
+            keys("fly_key = \"Ctrl+,, MouseMiddle\"\nsettings_key = \"P\""),
+            ["Ctrl+,, MouseMiddle", "V"]
+        );
         // Each has the other's default, or one does.
         for [fly, noclip] in [["V", "F"], ["V", "N"]] {
             let text = format!("fly_key = {fly:?}\nnoclip_key = {noclip:?}");

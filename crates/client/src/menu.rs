@@ -42,7 +42,7 @@ pub struct MenuOpen(pub bool);
 pub struct CloseMenu;
 
 #[derive(Component)]
-struct Menu;
+pub struct Menu;
 
 /// The least that's beside the address, in logical pixels.
 const BESIDE_ADDRESS: f32 = 170.0;
@@ -253,6 +253,7 @@ pub(crate) mod tests {
     use crate::added_portals::AddedPortalsPlugin;
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
+    use crate::keybinds::{Action, Keybind, Keybinds};
     use crate::mouse_capture::MouseCapturePlugin;
     use crate::places::Travel;
     use crate::places::tests::{
@@ -449,6 +450,23 @@ pub(crate) mod tests {
         escape(&mut app);
         let address = click_on(&mut app, "address");
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(address));
+    }
+
+    #[test]
+    fn the_address_key_opens_the_menu_at_the_address_in_immersive_mode() {
+        let mut app = exploring(true);
+        let mut binds = app.world_mut().resource_mut::<Keybinds>();
+        assert!(binds.set(Action::Address, 1, Keybind::read("G").unwrap()));
+        crate::places::tests::tap(&mut app, KeyCode::KeyG);
+        app.update();
+        assert!(app.world().resource::<MenuOpen>().0);
+        let mut menus = (app.world_mut()).query_filtered::<(&UiRoot, &Drawn), With<Menu>>();
+        let (ui, drawn) = menus.single(app.world()).unwrap();
+        let address = drawn.entity(find(&ui.tree, "address"));
+        assert_eq!(app.world().resource::<InputFocus>().get(), address);
+        let mut cursors = app.world_mut().query::<&CursorOptions>();
+        let cursor = cursors.single(app.world()).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
     }
 
     #[test]

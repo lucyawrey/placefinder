@@ -4,15 +4,17 @@ use bevy_mod_xr::session::{XrState, session_running};
 use place::{Address, Text};
 use ui::{Color as Token, Drawn, Event, EventKind, IconName, Tree, UiRoot, Value};
 
+use crate::frame::Fullscreen;
 use crate::history::History;
-use crate::keybinds::{Action, Keybind, Keybinds, is_modifier, shortcuts};
+use crate::keybinds::{Action, Input, Keybind, Keybinds, just_pressed, shortcuts};
 use crate::last_place::LastPlace;
+use crate::menu::MenuOpen;
 use crate::nav::{change, find};
 use crate::places::Status;
 use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
-    EnterOpens, Home, Immersive, PanelSizes, PortalDistances, Saving, VrPreview,
+    EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances, Saving, VrPreview,
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
@@ -31,6 +33,9 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<PortalDistances>()
             .init_resource::<Keybinds>()
             .init_resource::<VrPreview>()
+            .init_resource::<LookSpeed>()
+            .init_resource::<MenuOpen>()
+            .add_message::<Fullscreen>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
@@ -57,8 +62,8 @@ const GROUPS: [(&str, Text); 4] = [
 pub struct SettingsScreen {
     /// The index in `GROUPS` of the one shown.
     group: usize,
-    /// The action that the next key pressed is for.
-    hearing: Option<Action>,
+    /// The action that the next key pressed is for, and whether it's its first or second.
+    hearing: Option<(Action, usize)>,
     /// Whether the last key pressed for it can't be used.
     refused: bool,
     /// Whether the home address has focus.
@@ -67,17 +72,28 @@ pub struct SettingsScreen {
     bad_home: Option<String>,
 }
 
+/// The buttons that show and change keys: each action's first and second, and the id. Walking has
+/// one key each way.
+fn key_buttons() -> impl Iterator<Item = (Action, usize, String)> {
+    use Action::*;
+    Action::ALL.into_iter().flat_map(|action| {
+        let one = matches!(action, WalkForward | WalkBack | WalkLeft | WalkRight);
+        let first = (action, 0, action.field().to_string());
+        let second = (!one).then(|| (action, 1, format!("{}_2", action.field())));
+        std::iter::once(first).chain(second)
+    })
+}
+
 fn read() -> Tree {
     let mut tree = ui::read("settings_screen.cml", include_str!("settings_screen.cml"))
         .expect("the settings' file reads");
     let title = find(&tree, "title");
     tree.update(title, |e| e.text = Text::settings.get().into());
-    for (id, text) in [("done", Text::close_settings)]
-        .into_iter()
-        .chain(Action::ALL.map(|action| (action.field(), Text::change_key)))
-    {
-        let id = find(&tree, id);
-        tree.update(id, |e| e.tooltip = text.get().into());
+    let done = find(&tree, "done");
+    tree.update(done, |e| e.tooltip = Text::close_settings.get().into());
+    for (_, _, id) in key_buttons() {
+        let id = find(&tree, &id);
+        tree.update(id, |e| e.tooltip = Text::change_key.get().into());
     }
     for (id, text) in [
         ("mode_name", Text::window_modes),
@@ -101,32 +117,46 @@ fn spawn(mut commands: Commands) {
     ));
 }
 
+/// Whether Backspace takes the key away instead of being bound.
+fn removable(binds: &Keybinds, action: Action, which: usize) -> bool {
+    which == 1 && binds.get(action)[1].is_some()
+}
+
 /// Takes the next key pressed, with the modifiers held, for the action that's waiting for one.
 fn hear_key(
     screen: Single<(&UiRoot, &Drawn, &mut SettingsScreen)>,
     focus: Res<InputFocus>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut binds: ResMut<Keybinds>,
     mut saving: ResMut<Saving>,
 ) {
     let (ui, drawn, mut screen) = screen.into_inner();
-    let Some(action) = screen.hearing else {
+    let Some((action, which)) = screen.hearing else {
         return;
     };
-    if focus.get() != drawn.entity(find(&ui.tree, action.field())) {
+    let button = key_buttons().find(|(a, w, _)| (*a, *w) == (action, which));
+    if focus.get() != button.and_then(|(_, _, id)| drawn.entity(find(&ui.tree, &id))) {
         (screen.hearing, screen.refused) = (None, false);
         return;
     }
-    let Some(key) = (keys.get_just_pressed().copied()).find(|key| !is_modifier(*key)) else {
+    let Some(input) = just_pressed(&keys, &mouse) else {
         return;
     };
-    let bind = Keybind::held(key, &keys);
+    let bind = Keybind::held(input, &keys);
     // Neither Escape nor what's bound does anything else this time.
-    keys.clear_just_pressed(key);
-    if key == KeyCode::Escape {
+    match input {
+        Input::Key(key) => _ = keys.clear_just_pressed(key),
+        Input::Mouse(button) => _ = mouse.clear_just_pressed(button),
+    }
+    let removes = input == Input::Key(KeyCode::Backspace) && removable(&binds, action, which);
+    if removes {
+        binds.remove_second(action);
+    }
+    if input == Input::Key(KeyCode::Escape) {
         (screen.hearing, screen.refused) = (None, false);
-    } else if binds.set(action, bind) {
-        saving.text(action.field(), &bind.to_string());
+    } else if removes || binds.set(action, which, bind) {
+        saving.text(action.field(), &binds.text(action));
         (screen.hearing, screen.refused) = (None, false);
     } else {
         screen.refused = true;
@@ -194,7 +224,11 @@ fn act(
     mut home: ResMut<Home>,
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
-    (mut immersive, mut preview): (ResMut<Immersive>, ResMut<VrPreview>),
+    (mut immersive, mut preview, mut look): (
+        ResMut<Immersive>,
+        ResMut<VrPreview>,
+        ResMut<LookSpeed>,
+    ),
     mut distances: ResMut<PortalDistances>,
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
@@ -236,6 +270,10 @@ fn act(
                 distances.opened = *value;
                 saving.number(id, *value);
             }
+            EventKind::Settle(value) if id == "look_speed" => {
+                look.0 = *value;
+                saving.number(id, *value);
+            }
             EventKind::Settle(value) if id == "width" => {
                 panels.menu.width = *value;
                 saving.number("menu_panel_width", *value);
@@ -245,8 +283,9 @@ fn act(
                 saving.number("menu_panel_distance", *value);
             }
             EventKind::Activate => match id {
-                _ if Action::ALL.iter().any(|a| a.field() == id) => {
-                    screen.hearing = Action::ALL.into_iter().find(|a| a.field() == id);
+                _ if key_buttons().any(|(.., button)| button == id) => {
+                    screen.hearing = (key_buttons().find(|(.., button)| button == id))
+                        .map(|(action, which, _)| (action, which));
                 }
                 _ if list.pressed(event.element).is_some() => {
                     new_home = list.pressed(event.element).map(|s| &*s.address);
@@ -297,7 +336,7 @@ fn show(
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
-    preview: Res<VrPreview>,
+    (preview, look): (Res<VrPreview>, Res<LookSpeed>),
     distances: Res<PortalDistances>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
@@ -318,6 +357,7 @@ fn show(
         set("opened_portal_distance", &|e| {
             e.value = Value::Number(distances.opened)
         });
+        set("look_speed", &|e| e.value = Value::Number(look.0));
         set("width", &|e| e.value = Value::Number(panels.menu.width));
         set("distance", &|e| {
             e.value = Value::Number(panels.menu.distance)
@@ -369,16 +409,17 @@ fn show(
         e.checked = mode == Mode::Noclip;
         e.disabled = disabled;
     });
-    for action in Action::ALL {
-        let hearing = screen.hearing == Some(action);
-        let field = action.field();
-        set(field, &|e| {
+    for (action, which, id) in key_buttons() {
+        let hearing = screen.hearing == Some((action, which));
+        let bind = binds.get(action)[which];
+        set(&id, &|e| {
+            e.hidden = which == 1 && binds.get(action)[0].is_none();
             e.border_color = Some(if hearing { Token::Accent } else { Token::Line });
         });
-        set(&format!("{field}_shown"), &|e| {
+        set(&format!("{id}_shown"), &|e| {
             e.text = match hearing {
                 true => "…".into(),
-                false => binds.get(action).to_string(),
+                false => bind.map_or_else(|| "+".into(), |bind| bind.to_string()),
             };
         });
     }
@@ -418,6 +459,9 @@ fn show(
         ),
         "movement" if locked => (Text::flying_locked.get(), Token::Muted),
         "controls" if screen.refused => (Text::key_taken.get(), Token::Danger),
+        "controls" if (screen.hearing).is_some_and(|(a, which)| removable(&binds, a, which)) => {
+            (Text::press_key_or_remove.get(), Token::Muted)
+        }
         "controls" if screen.hearing.is_some() => (Text::press_key.get(), Token::Muted),
         _ => ("", Token::Muted),
     };
@@ -435,6 +479,9 @@ fn show(
         let id = find(tree, &format!("{slider}_shown"));
         change(tree, id, |e| e.text = format!("{value:.1} m"));
     }
+    let speed = tree.element(find(tree, "look_speed")).value.number();
+    let id = find(tree, "look_speed_shown");
+    change(tree, id, |e| e.text = format!("{speed:.1}"));
     let id = find(tree, "problem");
     change(tree, id, |e| {
         e.text = (saving.problem.as_ref())
@@ -445,7 +492,10 @@ fn show(
 
 #[cfg(test)]
 mod tests {
+    use bevy::input::ButtonState;
+    use bevy::input::mouse::MouseButtonInput;
     use bevy::input_focus::FocusCause;
+    use bevy::window::PrimaryWindow;
 
     use super::*;
     use crate::frame::FramePlugin;
@@ -558,20 +608,27 @@ mod tests {
     #[test]
     fn a_new_key_is_taken_unless_its_in_use_and_escape_cancels_only_that() {
         let mut app = opened("");
-        let fly = |app: &App| app.world().resource::<Keybinds>().get(Action::Fly).key;
+        let fly = |app: &App| app.world().resource::<Keybinds>().text(Action::Fly);
         focus(&mut app, "fly_key");
         send(&mut app, "fly_key", EventKind::Activate);
         for used in [KeyCode::KeyV, KeyCode::KeyW, KeyCode::Space] {
             tap(&mut app, used);
-            assert_eq!(fly(&app), KeyCode::KeyF);
+            assert_eq!(fly(&app), "F");
         }
         tap(&mut app, KeyCode::KeyG);
-        assert_eq!(fly(&app), KeyCode::KeyG);
+        assert_eq!(fly(&app), "G");
+        for (key, now) in [(KeyCode::KeyH, "G, H"), (KeyCode::Backspace, "G")] {
+            focus(&mut app, "fly_key_2");
+            send(&mut app, "fly_key_2", EventKind::Activate);
+            tap(&mut app, key);
+            assert_eq!(fly(&app), now);
+        }
+        focus(&mut app, "fly_key");
         send(&mut app, "fly_key", EventKind::Activate);
         tap(&mut app, KeyCode::Escape);
         assert!(app.world().resource::<OpenSheet>().any());
         tap(&mut app, KeyCode::KeyH);
-        assert_eq!(fly(&app), KeyCode::KeyG);
+        assert_eq!(fly(&app), "G");
         tap(&mut app, KeyCode::Escape);
         assert!(!app.world().resource::<OpenSheet>().any());
     }
@@ -588,7 +645,7 @@ mod tests {
         }
         assert!(app.world().resource::<OpenSheet>().any());
         let mut binds = app.world_mut().resource_mut::<Keybinds>();
-        assert!(binds.set(Action::Immersive, Keybind::read("G").unwrap()));
+        assert!(binds.set(Action::Immersive, 0, Keybind::read("G").unwrap()));
         for wanted in [true, false] {
             tap(&mut app, KeyCode::KeyG);
             assert_eq!(on(&app), wanted);
@@ -634,6 +691,38 @@ mod tests {
         }
         tap(&mut app, KeyCode::KeyP);
         assert!(open(&app), "it needs its modifier");
+    }
+
+    #[test]
+    fn keys_go_back_and_forward_and_to_the_address() {
+        let mut app = opened("");
+        travel(&mut app, &example("meadow"));
+        let here = |app: &mut App| {
+            for _ in 0..200 {
+                app.update();
+            }
+            let status = app.world().resource::<Status>();
+            status.current.as_ref().unwrap().address.to_string()
+        };
+        for (button, place) in [(MouseButton::Back, ""), (MouseButton::Forward, "meadow")] {
+            let mut windows = (app.world_mut()).query_filtered::<Entity, With<PrimaryWindow>>();
+            let window = windows.single(app.world()).unwrap();
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                app.world_mut().write_message(MouseButtonInput {
+                    button,
+                    state,
+                    window,
+                });
+            }
+            assert_eq!(here(&mut app), example(place));
+        }
+        let mut binds = app.world_mut().resource_mut::<Keybinds>();
+        assert!(binds.set(Action::Address, 1, Keybind::read("G").unwrap()));
+        tap(&mut app, KeyCode::KeyG);
+        let mut bars = (app.world_mut()).query_filtered::<(&UiRoot, &Drawn), With<TopBar>>();
+        let (ui, drawn) = bars.single(app.world()).unwrap();
+        let address = drawn.entity(find(&ui.tree, "address"));
+        assert_eq!(app.world().resource::<InputFocus>().get(), address);
     }
 
     #[test]

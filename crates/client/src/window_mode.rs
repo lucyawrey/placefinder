@@ -7,7 +7,6 @@ use place::Text;
 use ui::{Color as Token, Element, Event, EventKind, IconName, Tree, UiRoot};
 
 use crate::frame::{Fullscreen, Lights, Maximize};
-use crate::keybinds::Keybind;
 use crate::menu::{CloseMenu, MenuOpen, MenuPlugin};
 use crate::nav::{self, change, find, read, set_tooltips};
 use crate::places::{Arrived, Status};
@@ -128,7 +127,6 @@ fn spawn(mut commands: Commands) {
 pub fn act(
     mut events: MessageReader<Event>,
     roots: Query<&UiRoot, With<Pieces>>,
-    keys: Res<ButtonInput<KeyCode>>,
     mut immersive: ResMut<Immersive>,
     mut enter: ResMut<EnterOpens>,
     mut menu: ResMut<MenuOpen>,
@@ -142,12 +140,6 @@ pub fn act(
     mut close_menu: MessageWriter<CloseMenu>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if !cfg!(target_os = "macos")
-        && keys.just_pressed(KeyCode::F11)
-        && Keybind::held(KeyCode::F11, &keys).types()
-    {
-        fullscreen.write(Fullscreen);
-    }
     for event in events.read() {
         let (Ok(ui), EventKind::Activate) = (roots.get(event.root), &event.kind) else {
             continue;

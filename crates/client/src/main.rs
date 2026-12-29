@@ -148,6 +148,7 @@ fn main() {
     app.insert_resource(settings.panels);
     app.insert_resource(settings.portals);
     app.insert_resource(settings.keybinds);
+    app.insert_resource(settings.look_speed);
     app.insert_resource(settings.saving);
     app.insert_resource(settings.enter);
     app.insert_resource(settings.immersive);

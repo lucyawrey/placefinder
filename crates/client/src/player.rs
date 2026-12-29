@@ -11,12 +11,13 @@ use motor::{Input, Settings, State};
 use place::manifest;
 
 use crate::history::History;
-use crate::keybinds::{Action, Keybinds};
+use crate::keybinds::{Action, Keybinds, Pressed};
 use crate::labels::TextQuad;
 use crate::last_place::LastPlace;
 use crate::loading::{Loading, loading};
 use crate::places::{Arrived, Place, Status, Traveling};
 use crate::portals::{self, PortalBack, PortalPanel, Pose};
+use crate::settings::LookSpeed;
 use crate::sky;
 use crate::views::Viewer;
 
@@ -28,6 +29,7 @@ impl Plugin for PlayerPlugin {
         app.init_resource::<Movement>()
             .init_resource::<Collision>()
             .init_resource::<Keybinds>()
+            .init_resource::<LookSpeed>()
             .add_systems(Startup, spawn)
             .add_systems(Update, show.in_set(Placing).before(Traveling))
             .add_systems(
@@ -504,6 +506,7 @@ fn triangles(mesh: &Mesh, global: &GlobalTransform) -> Option<(Vec<Vec3>, Vec<[u
 
 fn look(
     motion: Res<AccumulatedMouseMotion>,
+    speed: Res<LookSpeed>,
     cursor: Single<&CursorOptions>,
     mut player: Single<(&mut Transform, &mut Player, &Children)>,
     mut cameras: Query<&mut Transform, (With<Camera3d>, Without<Player>)>,
@@ -512,8 +515,9 @@ fn look(
         return;
     }
     let (transform, state, children) = &mut *player;
-    state.yaw -= motion.delta.x * SENSITIVITY;
-    state.pitch = (state.pitch - motion.delta.y * SENSITIVITY).clamp(-STEEPEST, STEEPEST);
+    let turn = motion.delta * SENSITIVITY * speed.0;
+    state.yaw -= turn.x;
+    state.pitch = (state.pitch - turn.y).clamp(-STEEPEST, STEEPEST);
     transform.rotation = Quat::from_rotation_y(state.yaw);
     for child in children.iter() {
         if let Ok(mut camera) = cameras.get_mut(child) {
@@ -526,21 +530,21 @@ fn look(
 /// press kept until a tick uses it, and whether the player flies.
 fn read_input(
     loading: Res<Loading>,
-    keys: Res<ButtonInput<KeyCode>>,
+    pressed: Pressed,
     cursor: Single<&CursorOptions>,
-    binds: Res<Keybinds>,
     status: Res<Status>,
     mut player: Single<&mut Player>,
 ) {
     let mut wish = Vec3::ZERO;
+    let mut rise = 0.0;
     if cursor.grab_mode != CursorGrabMode::None && !loading.0 {
-        for (key, dir) in [
-            (KeyCode::KeyW, -Vec3::Z),
-            (KeyCode::KeyS, Vec3::Z),
-            (KeyCode::KeyA, -Vec3::X),
-            (KeyCode::KeyD, Vec3::X),
+        for (action, dir) in [
+            (Action::WalkForward, -Vec3::Z),
+            (Action::WalkBack, Vec3::Z),
+            (Action::WalkLeft, -Vec3::X),
+            (Action::WalkRight, Vec3::X),
         ] {
-            if keys.pressed(key) {
+            if pressed.held(action) {
                 wish += dir;
             }
         }
@@ -548,21 +552,25 @@ fn read_input(
             .current
             .as_ref()
             .is_some_and(|c| c.manifest.movement.locked);
-        if binds.get(Action::Fly).just_pressed(&keys) {
+        if pressed.just(Action::Fly) {
             let on = player.mode == Mode::Walking && !locked;
             player.fly(on);
         }
-        if binds.get(Action::Noclip).just_pressed(&keys) {
+        if pressed.just(Action::Noclip) {
             let on = player.mode != Mode::Noclip && !locked;
             player.noclip(on);
         }
-        player.input.jump |= player.mode == Mode::Walking && keys.just_pressed(KeyCode::Space);
+        player.input.jump |= player.mode == Mode::Walking && pressed.just(Action::Jump);
+        if player.mode != Mode::Walking {
+            rise =
+                f32::from(pressed.held(Action::FlyUp)) - f32::from(pressed.held(Action::FlyDown));
+        }
     }
     let facing = match player.mode {
         Mode::Walking => Quat::from_rotation_y(player.yaw),
         Mode::Flying | Mode::Noclip => player.gaze(),
     };
-    player.input.wish = facing * wish.normalize_or_zero();
+    player.input.wish = (facing * wish.normalize_or_zero() + Vec3::Y * rise).normalize_or_zero();
 }
 
 /// Keeps a player in a headset on foot, where no control would stop them flying.

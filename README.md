@@ -50,7 +50,7 @@ cargo run -p server -- places 8080
 cargo run --release -p client -- open place://localhost:8080
 ```
 
-In the client, click the scene to look around, move with WASD, and press Esc to release the mouse. In a Place that doesn't lock movement, F starts and stops flying, and V does the same for flying through walls. Ctrl+, opens the settings, Alt+Home goes Home, and Ctrl+Shift+F switches to immersive mode and back (Cmd+, Cmd+Shift+H and Cmd+Shift+F on macOS). All five can be changed in the settings. The button beside the settings also switches to immersive mode, which hides the bar at the top; Esc then opens a menu. F11 switches fullscreen on Windows and Linux. Type an address in the bar at the top and press Enter to go there, or Shift+Enter to open a Portal to it in front of the player.
+In the client, click the scene to look around, move with WASD, and press Esc to release the mouse. In a Place that doesn't lock movement, F starts and stops flying, V does the same for flying through walls, and Space and C fly up and down. Alt+Left and Alt+Right (or the mouse's side buttons) go back and forward, Ctrl+R reloads, Ctrl+L goes to the address, Ctrl+, opens the settings, Alt+Home goes Home, and Ctrl+Shift+F switches to immersive mode and back. On macOS these are Cmd+[, Cmd+], Cmd+R, Cmd+L, Cmd+, Cmd+Shift+H and Cmd+Shift+F. The settings list every key and can change most of them. The button beside the settings also switches to immersive mode, which hides the bar at the top; Esc then opens a menu. F11 switches fullscreen on Windows and Linux. Type an address in the bar at the top and press Enter to go there, or Shift+Enter to open a Portal to it in front of the player.
 
 ### Developer MCP
 

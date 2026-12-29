@@ -36,6 +36,7 @@ texts! {
     restart_on_desktop,
     change_key,
     press_key,
+    press_key_or_remove,
     key_taken,
     what_enter_does,
     window_modes,

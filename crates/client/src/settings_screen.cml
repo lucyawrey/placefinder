@@ -27,30 +27,149 @@
           <Box width=Px(16.0)/>
           <Box grow=true gap=Xl>
             <Box id="controls" gap=S>
+              <Box direction=Horizontal align=Center height=Px(44.0)><Box width=Px(16.0)/><Text bold=true>[keys for moving]</Text></Box>
               <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
-                <Text>Settings</Text>
-                <Box id="settings_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="settings_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                <Text>[walk]</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="walk_forward_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_forward_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="walk_left_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_left_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="walk_back_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_back_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="walk_right_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_right_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
-                <Text>Home</Text>
-                <Box id="home_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="home_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                <Text>[jump]</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="jump_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="jump_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="jump_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="jump_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
-                <Text>Immersive</Text>
-                <Box id="immersive_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="immersive_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                <Text>[fly up]</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="fly_up_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="fly_up_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="fly_up_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="fly_up_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>[fly down]</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="fly_down_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="fly_down_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="fly_down_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="fly_down_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
                 <Text>Flying</Text>
-                <Box id="fly_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="fly_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                <Box direction=Horizontal gap=S>
+                  <Box id="fly_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="fly_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="fly_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="fly_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
                 <Text>Noclip</Text>
-                <Box id="noclip_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="noclip_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                <Box direction=Horizontal gap=S>
+                  <Box id="noclip_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="noclip_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="noclip_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="noclip_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>[mouse look speed]</Text>
+                <Box direction=Horizontal align=Center><Slider id="look_speed" width=Px(280.0) min=0.2 max=3.0 step=0.1/><Box width=Px(56.0) align=End><Text id="look_speed_shown" color=Muted font=Mono font_size=S/></Box></Box>
+              </Box>
+              </Box><Box width=Px(16.0)/></Box>
+              <Box direction=Horizontal align=Center height=Px(44.0)><Box width=Px(16.0)/><Text bold=true>[keys for the browser]</Text></Box>
+              <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>[back]</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="back_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="back_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="back_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="back_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>[forward]</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="forward_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="forward_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="forward_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="forward_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>[reload]</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="reload_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="reload_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="reload_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="reload_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>[go to the address]</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="address_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="address_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="address_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="address_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Home</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="home_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="home_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="home_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="home_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Settings</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="settings_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="settings_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="settings_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="settings_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>Immersive</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="immersive_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="immersive_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="immersive_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="immersive_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>[fullscreen]</Text>
+                <Box direction=Horizontal gap=S>
+                  <Box id="fullscreen_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="fullscreen_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="fullscreen_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="fullscreen_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
+              </Box>
+              </Box><Box width=Px(16.0)/></Box>
+              <Box direction=Horizontal align=Center height=Px(44.0)><Box width=Px(16.0)/><Text bold=true>[keys that can't be changed]</Text></Box>
+              <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>[open the menu]</Text>
+                <Text color=Muted font=Mono font_size=S>Escape</Text>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>[next control]</Text>
+                <Text color=Muted font=Mono font_size=S>Tab</Text>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>[press]</Text>
+                <Text color=Muted font=Mono font_size=S>Enter</Text>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text>[right-click menu]</Text>
+                <Text color=Muted font=Mono font_size=S>Shift+F10</Text>
               </Box>
               </Box><Box width=Px(16.0)/></Box>
             </Box>
