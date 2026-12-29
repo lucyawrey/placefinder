@@ -100,6 +100,23 @@ fn read() -> Tree {
         ("enter_name", Text::what_enter_does),
         ("enter_goes", Text::go_there),
         ("enter_opens", Text::open_portal),
+        ("keys_for_moving_label", Text::keys_for_moving),
+        ("walk_label", Text::walk),
+        ("jump_label", Text::jump),
+        ("fly_up_label", Text::fly_up),
+        ("fly_down_label", Text::fly_down),
+        ("look_speed_label", Text::look_speed),
+        ("keys_for_browsing_label", Text::keys_for_browsing),
+        ("go_to_address_label", Text::go_to_address),
+        ("fixed_keys_label", Text::fixed_keys),
+        ("open_the_menu_label", Text::open_the_menu),
+        ("next_control_label", Text::next_control),
+        ("press_control_label", Text::press_control),
+        ("right_click_menu_label", Text::right_click_menu),
+        ("back_label", Text::back),
+        ("forward_label", Text::forward),
+        ("reload_label", Text::reload),
+        ("fullscreen_label", Text::fullscreen),
     ] {
         let id = find(&tree, id);
         tree.update(id, |e| e.text = text.get().into());
