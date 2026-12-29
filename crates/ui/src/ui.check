@@ -86,6 +86,8 @@ enum Font {
 
 enum IconName {
   ArrowRight
+  Bookmark
+  BookmarkFilled
   ChevronDown
   ChevronLeft
   ChevronRight
@@ -93,6 +95,7 @@ enum IconName {
   Ghost
   House
   Keyboard
+  LayoutGrid
   Locate
   Maximize
   Menu
@@ -107,6 +110,7 @@ enum IconName {
   Square
   SquareChevronDown
   SquareChevronUp
+  Trash2
   TriangleAlert
   X
 }

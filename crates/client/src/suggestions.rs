@@ -25,7 +25,7 @@ pub struct Suggestion {
     pub address: String,
     /// The address as it's shown.
     short: String,
-    icon: IconName,
+    pub icon: IconName,
 }
 
 /// The elements that show one suggestion.
@@ -102,15 +102,15 @@ impl Suggestions {
         self.around = first;
     }
 
-    /// The address picked with the keys.
-    pub fn picked(&self) -> Option<&str> {
-        Some(&self.shown.get(self.picked?)?.address)
+    /// The one picked with the keys.
+    pub fn picked(&self) -> Option<&Suggestion> {
+        self.shown.get(self.picked?)
     }
 
-    /// The address on a row that `pressed` is in.
-    pub fn pressed(&self, pressed: Id) -> Option<&str> {
+    /// The one on a row that `pressed` is in.
+    pub fn pressed(&self, pressed: Id) -> Option<&Suggestion> {
         let at = self.rows.iter().position(|row| row.take == pressed)?;
-        Some(&self.shown.get(at)?.address)
+        self.shown.get(at)
     }
 
     /// Shows the first of these, or no list when there are none.

@@ -10,7 +10,7 @@ use bevy::render::render_resource::TextureFormat;
 use ui::UiRoot;
 
 use crate::settings::{PanelSize, PanelSizes};
-use crate::settings_screen::SettingsScreen;
+use crate::sheets::Sheet;
 use crate::top_bar::Pieces;
 use crate::vr_ui::PanelMenu;
 
@@ -24,8 +24,8 @@ pub struct Panel {
     pub open: bool,
     /// Whether it shows a Place's page, and not the menu.
     pub page: bool,
-    /// Whether the settings are open over its menu, and not in the window.
-    pub settings: bool,
+    /// Whether a sheet is open over its menu, and not in the window.
+    pub sheet: bool,
     pub size: PanelSize,
     /// The pointer's last position on the image, in pixels, if it's on the panel.
     at: Option<Vec2>,
@@ -238,30 +238,24 @@ pub fn spawn(
         quad,
         open: false,
         page: false,
-        settings: false,
+        sheet: false,
         size: sizes.menu,
         at: None,
         pressed: None,
     });
 }
 
-/// Draws Places' pages on the panel instead of the window, and the settings while they're open
-/// there.
+/// Draws Places' pages on the panel instead of the window, and a sheet while it's open there.
 pub fn take_roots(
     panel: Res<Panel>,
     roots: Query<
-        (
-            Entity,
-            Has<UiTargetCamera>,
-            Has<Pieces>,
-            Has<SettingsScreen>,
-        ),
+        (Entity, Has<UiTargetCamera>, Has<Pieces>, Has<Sheet>),
         (With<UiRoot>, Without<PanelMenu>),
     >,
     mut commands: Commands,
 ) {
-    for (root, taken, own, settings) in &roots {
-        let take = !own || (settings && panel.settings);
+    for (root, taken, own, sheet) in &roots {
+        let take = !own || (sheet && panel.sheet);
         if take && !taken {
             commands.entity(root).insert(UiTargetCamera(panel.camera));
         } else if taken && !take {

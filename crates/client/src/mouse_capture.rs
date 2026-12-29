@@ -5,7 +5,7 @@ use bevy_mod_xr::session::{XrState, session_running};
 
 use crate::menu::MenuOpen;
 use crate::places::Status;
-use crate::settings_screen::SettingsOpen;
+use crate::sheets::OpenSheet;
 use crate::top_bar::Over;
 
 /// In a Place whose manifest asks for it, clicking the scene captures the mouse for looking
@@ -31,7 +31,7 @@ fn grab_cursor(
     mut focus: ResMut<InputFocus>,
     window: Single<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
     over: Over,
-    settings: Res<SettingsOpen>,
+    sheet: Res<OpenSheet>,
     menu: Res<MenuOpen>,
     headset: Option<Res<XrState>>,
     mut asked: MessageReader<Capture>,
@@ -43,7 +43,7 @@ fn grab_cursor(
     let allowed = status.captures_mouse() && !session_running(headset);
     let captured = cursor.grab_mode != CursorGrabMode::None;
     let asked = asked.read().count() > 0;
-    let away = !window.focused || settings.0 || menu.0;
+    let away = !window.focused || sheet.any() || menu.0;
     if captured && (keys.just_pressed(KeyCode::Escape) || !allowed || away) {
         cursor.grab_mode = CursorGrabMode::None;
         cursor.visible = true;

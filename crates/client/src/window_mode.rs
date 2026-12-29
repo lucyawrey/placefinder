@@ -13,7 +13,7 @@ use crate::nav::{self, change, find, read, set_tooltips};
 use crate::places::{Arrived, Status};
 use crate::player::{Mode, Player};
 use crate::settings::{EnterOpens, Immersive, Saving};
-use crate::settings_screen::SettingsOpen;
+use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::green_islands;
 use crate::top_bar::Pieces;
 
@@ -31,7 +31,7 @@ impl Plugin for WindowModePlugin {
             .init_resource::<EnterOpens>()
             .init_resource::<Lights>()
             .init_resource::<Saving>()
-            .init_resource::<SettingsOpen>()
+            .init_resource::<OpenSheet>()
             .add_plugins(MenuPlugin)
             .add_systems(Startup, spawn)
             .add_systems(
@@ -132,7 +132,7 @@ pub fn act(
     mut immersive: ResMut<Immersive>,
     mut enter: ResMut<EnterOpens>,
     mut menu: ResMut<MenuOpen>,
-    mut settings: ResMut<SettingsOpen>,
+    mut sheet: ResMut<OpenSheet>,
     mut saving: ResMut<Saving>,
     mut focus: ResMut<InputFocus>,
     mut player: Option<Single<&mut Player>>,
@@ -169,7 +169,11 @@ pub fn act(
             }
             "menu" => menu.0 = true,
             "back_to_place" => _ = close_menu.write(CloseMenu),
-            "settings" => settings.0 = !settings.0,
+            "settings" => sheet.toggle(Sheet::Settings),
+            "all_bookmarks" => {
+                sheet.0 = Some(Sheet::Bookmarks);
+                focus.clear();
+            }
             "portals" => {
                 let on = !enter.0;
                 enter.turn(on, &mut saving);
@@ -236,13 +240,13 @@ pub fn fullscreen_icon(fullscreen: bool) -> IconName {
     }
 }
 
-/// Shows the corner's piece in a Place that leaves the mouse free, and over the menu and settings,
+/// Shows the corner's piece in a Place that leaves the mouse free, and over the menu and sheets,
 /// where it has what the top bar's right end does.
 fn show(
     corner: Single<(&mut UiRoot, &mut Node), With<Corner>>,
     immersive: IsImmersive,
     menu: Res<MenuOpen>,
-    settings: Res<SettingsOpen>,
+    sheet: Res<OpenSheet>,
     enter: Res<EnterOpens>,
     status: Res<Status>,
 ) {
@@ -254,7 +258,7 @@ fn show(
     if node.display != display {
         node.display = display;
     }
-    let screen = menu.0 || settings.0;
+    let screen = menu.0 || sheet.any();
     let tree = &mut ui.tree;
     let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
         let id = find(tree, id);
@@ -270,7 +274,7 @@ fn show(
     // Beside the system's own buttons on macOS, unless it's in the top bar's place.
     let beside_lights = cfg!(target_os = "macos") && !screen;
     set("lights_room", &|e| e.hidden = !beside_lights);
-    show_on(tree, "settings", settings.0);
+    show_on(tree, "settings", sheet.is(Sheet::Settings));
     show_on(tree, "portals", enter.0);
     let all = tree.root();
     change(tree, all, |e| {

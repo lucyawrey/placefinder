@@ -9,13 +9,13 @@ use ui::{Event, EventKind, Length, UiRoot};
 
 use crate::added_portals::Opened;
 use crate::menu::{fill, lift};
-use crate::nav::{Nav, change, find, read};
+use crate::nav::{Nav, find, read};
 use crate::panels::{self, MENU_SCALE, Panel};
 use crate::places::Status;
 use crate::player::Eye;
-use crate::recents::Recents;
+use crate::recents::{Frames, Here};
 use crate::settings::{EnterOpens, VrPreview};
-use crate::settings_screen::SettingsOpen;
+use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::green_islands;
 use crate::top_bar::{Pieces, lower};
 use crate::window_mode::{self, IsImmersive, show_on};
@@ -71,14 +71,17 @@ pub struct VrScreen;
 struct ScreenCamera;
 
 /// The width of a Place's card, in logical pixels.
-const CARD: f32 = 160.0;
+const CARD: f32 = 104.0;
 const HERE: f32 = 231.0;
 /// The address's width, in logical pixels.
 const ADDRESS: f32 = 480.0;
+/// How much wider its row is.
+const BESIDE_ADDRESS: f32 = 116.0;
 
 fn spawn_menu(panel: Res<Panel>, mut commands: Commands) {
     let mut tree = read("panel_menu.cml", include_str!("panel_menu.cml"));
-    let nav = Nav::add(&mut tree, "menu_cards", CARD, true, false, 50);
+    let mut nav = Nav::add(&mut tree, "menu_cards", CARD, true, false, 50);
+    nav.2.room = ADDRESS + BESIDE_ADDRESS;
     fill(
         &mut tree,
         &[
@@ -110,7 +113,7 @@ fn spawn_menu(panel: Res<Panel>, mut commands: Commands) {
 
 fn spawn_screen(mut commands: Commands) {
     let mut tree = read("vr_screen.cml", include_str!("vr_screen.cml"));
-    let here = Recents::add_here(&mut tree, "here", HERE);
+    let here = Here::add(&mut tree, "here", HERE);
     for (id, text) in [
         ("headset", Text::headset_connected),
         ("recenter_text", Text::recenter),
@@ -130,6 +133,7 @@ fn spawn_screen(mut commands: Commands) {
         },
         VrScreen,
         here,
+        Frames::default(),
         Pieces(Vec::new()),
     ));
 }
@@ -165,7 +169,7 @@ fn act(
     opened: Query<(), Added<Opened>>,
     status: Res<Status>,
     mut panel: ResMut<Panel>,
-    mut settings: ResMut<SettingsOpen>,
+    mut sheet: ResMut<OpenSheet>,
     mut pointer: MessageWriter<PointerInput>,
 ) {
     let (root, ui) = *menu;
@@ -177,9 +181,10 @@ fn act(
         match ui.tree.element(event.element).id.as_str() {
             "back_to_place" => back = true,
             "settings" => {
-                settings.0 = true;
-                panel.settings = true;
+                sheet.0 = Some(Sheet::Settings);
+                panel.sheet = true;
             }
+            "all_bookmarks" => panel.sheet = true,
             _ => {}
         }
     }
@@ -189,11 +194,11 @@ fn act(
             false => panel.close(&mut pointer),
         }
     }
-    if panel.settings && (!panel.open || panel.page) {
-        settings.0 = false;
+    if panel.sheet && (!panel.open || panel.page) {
+        sheet.0 = None;
     }
-    if panel.settings && !settings.0 {
-        panel.settings = false;
+    if panel.sheet && !sheet.any() {
+        panel.sheet = false;
     }
 }
 
@@ -203,15 +208,13 @@ pub fn has_page(status: &Status) -> bool {
 }
 
 fn show_menu(
-    menu: Single<(&mut UiRoot, &mut Node, &Recents), With<PanelMenu>>,
+    menu: Single<(&mut UiRoot, &mut Node), With<PanelMenu>>,
     panel: Res<Panel>,
     enter: Res<EnterOpens>,
 ) {
-    let (mut ui, mut node, recents) = menu.into_inner();
-    set_display(&mut node, panel.open && !panel.page && !panel.settings);
+    let (mut ui, mut node) = menu.into_inner();
+    set_display(&mut node, panel.open && !panel.page && !panel.sheet);
     show_on(&mut ui.tree, "portals", enter.0);
-    let cards = find(&ui.tree, "menu_cards");
-    change(&mut ui.tree, cards, |e| e.hidden = recents.none());
 }
 
 /// A Place's page shares the panel with the menu.
@@ -227,7 +230,7 @@ fn show_pages(
 
 /// Shows the flat screen in place of the headset's view, which then isn't drawn for the window.
 fn show_screen(
-    screen: Single<(&mut UiRoot, &mut Node, &mut Recents), With<VrScreen>>,
+    screen: Single<(&mut UiRoot, &mut Node, &Here, &mut Frames), With<VrScreen>>,
     immersive: IsImmersive,
     preview: Res<VrPreview>,
     status: Res<Status>,
@@ -235,10 +238,10 @@ fn show_screen(
     camera: Single<(Entity, &mut Camera), With<ScreenCamera>>,
     mut commands: Commands,
 ) {
-    let (mut ui, mut node, mut here) = screen.into_inner();
+    let (mut ui, mut node, here, mut frames) = screen.into_inner();
     let flat = immersive.in_headset() && !preview.0;
     set_display(&mut node, flat);
-    here.show_here(&mut ui.tree, &status);
+    here.show(&mut ui.tree, &status, &mut frames);
     let (entity, mut camera) = camera.into_inner();
     if camera.is_active != flat {
         (camera.is_active, eye.is_active) = (flat, !flat);
@@ -268,12 +271,14 @@ mod tests {
     use ui::Drawn;
 
     use super::*;
+    use crate::bookmarks_screen::BookmarksScreen;
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
     use crate::mouse_capture::{Capture, MouseCapturePlugin};
     use crate::places::tests::{add_walking, app_with, example, tap, travel};
     use crate::settings::{Immersive, PanelSizes};
-    use crate::settings_screen::{SettingsScreen, SettingsScreenPlugin};
+    use crate::settings_screen::SettingsScreen;
+    use crate::sheets::SheetsPlugin;
     use crate::top_bar::{TopBar, TopBarPlugin};
 
     /// An app at the Place `name` with a headset in use, whose panel is open.
@@ -285,7 +290,7 @@ mod tests {
                 .add_plugins((
                     HistoryPlugin,
                     TopBarPlugin,
-                    SettingsScreenPlugin,
+                    SheetsPlugin,
                     FramePlugin,
                     MouseCapturePlugin,
                     VrUiPlugin,
@@ -317,10 +322,10 @@ mod tests {
         (0..3).for_each(|_| app.update());
     }
 
-    fn settings_on_panel(app: &mut App) -> bool {
+    fn on_panel<T: Component>(app: &mut App) -> bool {
         let mut roots = app
             .world_mut()
-            .query_filtered::<Has<UiTargetCamera>, With<SettingsScreen>>();
+            .query_filtered::<Has<UiTargetCamera>, With<T>>();
         roots.single(app.world()).unwrap()
     }
 
@@ -329,13 +334,34 @@ mod tests {
         let mut app = in_headset("");
         assert!(shown::<PanelMenu>(&mut app));
         press::<PanelMenu>(&mut app, "settings");
-        assert!(app.world().resource::<SettingsOpen>().0 && settings_on_panel(&mut app));
+        assert!(app.world().resource::<OpenSheet>().any() && on_panel::<SettingsScreen>(&mut app));
         assert!(!shown::<PanelMenu>(&mut app));
         press::<SettingsScreen>(&mut app, "done");
         assert!(shown::<PanelMenu>(&mut app));
 
         press::<TopBar>(&mut app, "settings");
-        assert!(app.world().resource::<SettingsOpen>().0 && !settings_on_panel(&mut app));
+        assert!(app.world().resource::<OpenSheet>().any() && !on_panel::<SettingsScreen>(&mut app));
+        assert!(shown::<PanelMenu>(&mut app));
+    }
+
+    #[test]
+    fn the_bookmarks_are_on_the_panel_without_recent_places() {
+        let mut app = in_headset("");
+        press::<PanelMenu>(&mut app, "bookmark");
+        let mut menus = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn, &Frames), With<PanelMenu>>();
+        let (ui, drawn, frames) = menus.single(app.world()).unwrap();
+        assert_eq!(frames.0.len(), 1, "only the bookmark");
+        let card = drawn.entity(frames.0[0].0).unwrap();
+        let all = drawn.entity(find(&ui.tree, "all_bookmarks")).unwrap();
+        for shown in [card, all] {
+            assert!(!app.world().get::<ComputedNode>(shown).unwrap().is_empty());
+        }
+
+        press::<PanelMenu>(&mut app, "all_bookmarks");
+        assert!(shown::<BookmarksScreen>(&mut app) && on_panel::<BookmarksScreen>(&mut app));
+        press::<BookmarksScreen>(&mut app, "done");
         assert!(shown::<PanelMenu>(&mut app));
     }
 

@@ -24,15 +24,37 @@ pub struct History {
     entries: Vec<Entry>,
     /// The current Place's entry.
     at: usize,
-    recent: Vec<Recent>,
+    /// Without fragments.
+    recent: Vec<Named>,
     /// Where the recent Places are kept. `None` keeps them only until the app closes.
     file: Option<PathBuf>,
 }
 
-pub struct Recent {
-    /// Without a fragment.
+/// A Place's address and name, kept as a line in a file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Named {
     pub address: Address,
     pub name: String,
+}
+
+impl Named {
+    pub fn new(address: Address, name: &str) -> Self {
+        // On one line, with a tab after the address.
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        Named { address, name }
+    }
+
+    pub fn read(line: &str) -> Option<Self> {
+        let (address, name) = line.split_once('\t')?;
+        Some(Named {
+            address: Address::parse(address).ok()?,
+            name: name.into(),
+        })
+    }
+
+    pub fn line(&self) -> String {
+        format!("{}\t{}\n", self.address, self.name)
+    }
 }
 
 const MOST_RECENT: usize = 20;
@@ -65,15 +87,7 @@ impl History {
     fn read_from(file: Option<PathBuf>) -> Self {
         let text = file.as_ref().map(std::fs::read_to_string);
         let text = text.and_then(Result::ok).unwrap_or_default();
-        let recent = (text.lines())
-            .filter_map(|line| {
-                let (address, name) = line.split_once('\t')?;
-                Some(Recent {
-                    address: Address::parse(address).ok()?,
-                    name: name.into(),
-                })
-            })
-            .collect();
+        let recent = text.lines().filter_map(Named::read).collect();
         History {
             recent,
             file,
@@ -82,21 +96,17 @@ impl History {
     }
 
     /// The Places been to, latest first, each once.
-    pub fn recent(&self) -> &[Recent] {
+    pub fn recent(&self) -> &[Named] {
         &self.recent
     }
 
     fn visit(&mut self, address: &Address, name: &str) {
         let address = address.without_fragment();
         self.recent.retain(|r| r.address != address);
-        // Each has one line in the file, with a tab after its address.
-        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-        self.recent.insert(0, Recent { address, name });
+        self.recent.insert(0, Named::new(address, name));
         self.recent.truncate(MOST_RECENT);
         let Some(file) = &self.file else { return };
-        let text: String = (self.recent.iter())
-            .map(|r| format!("{}\t{}\n", r.address, r.name))
-            .collect();
+        let text: String = self.recent.iter().map(Named::line).collect();
         if let Err(e) = replace(file, &text) {
             error!("couldn't write {}: {e}", file.display());
         }
