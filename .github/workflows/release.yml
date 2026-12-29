@@ -93,6 +93,8 @@ jobs:
 
   release:
     needs: build
+    # `needs.build.result` isn't checked: it has an undocumented value when GitHub finds no runner for a build.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -104,7 +106,12 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          shopt -s nullglob
           files=(*.zip *.AppImage *.dmg *-setup.exe)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No build finished, so there's nothing to release."
+            exit 1
+          fi
           # A release made on the website already exists, with its own notes, when its tag starts this run.
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
