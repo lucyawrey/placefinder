@@ -101,6 +101,7 @@ enum IconName {
   Menu
   Minimize
   Minus
+  Monitor
   Navigation
   Portal
   Power
