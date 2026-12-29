@@ -9,13 +9,13 @@ use ui::{Event, EventKind, Length, UiRoot};
 
 use crate::added_portals::Opened;
 use crate::menu::{fill, lift};
-use crate::nav::{Nav, change, find, read};
+use crate::nav::{Nav, find, read};
 use crate::panels::{self, MENU_SCALE, Panel};
 use crate::places::Status;
 use crate::player::Eye;
-use crate::recents::Recents;
+use crate::recents::{Frames, Here};
 use crate::settings::{EnterOpens, VrPreview};
-use crate::settings_screen::SettingsOpen;
+use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::green_islands;
 use crate::top_bar::{Pieces, lower};
 use crate::window_mode::{self, IsImmersive, show_on};
@@ -71,14 +71,17 @@ pub struct VrScreen;
 struct ScreenCamera;
 
 /// The width of a Place's card, in logical pixels.
-const CARD: f32 = 160.0;
+const CARD: f32 = 104.0;
 const HERE: f32 = 231.0;
 /// The address's width, in logical pixels.
 const ADDRESS: f32 = 480.0;
+/// How much wider its row is.
+const BESIDE_ADDRESS: f32 = 116.0;
 
 fn spawn_menu(panel: Res<Panel>, mut commands: Commands) {
     let mut tree = read("panel_menu.cml", include_str!("panel_menu.cml"));
-    let nav = Nav::add(&mut tree, "menu_cards", CARD, true, false, 50);
+    let mut nav = Nav::add(&mut tree, "menu_cards", CARD, true, false, 50);
+    nav.2.room = ADDRESS + BESIDE_ADDRESS;
     fill(
         &mut tree,
         &[
@@ -110,7 +113,7 @@ fn spawn_menu(panel: Res<Panel>, mut commands: Commands) {
 
 fn spawn_screen(mut commands: Commands) {
     let mut tree = read("vr_screen.cml", include_str!("vr_screen.cml"));
-    let here = Recents::add_here(&mut tree, "here", HERE);
+    let here = Here::add(&mut tree, "here", HERE);
     for (id, text) in [
         ("headset", Text::headset_connected),
         ("recenter_text", Text::recenter),
@@ -130,6 +133,7 @@ fn spawn_screen(mut commands: Commands) {
         },
         VrScreen,
         here,
+        Frames::default(),
         Pieces(Vec::new()),
     ));
 }
@@ -165,10 +169,15 @@ fn act(
     opened: Query<(), Added<Opened>>,
     status: Res<Status>,
     mut panel: ResMut<Panel>,
-    mut settings: ResMut<SettingsOpen>,
+    mut sheet: ResMut<OpenSheet>,
+    mut last_sheet: Local<Option<Sheet>>,
     mut pointer: MessageWriter<PointerInput>,
 ) {
     let (root, ui) = *menu;
+    if sheet.0 != *last_sheet {
+        // Asked for in the window, as what's asked for below is already in `last_sheet`.
+        panel.sheet = false;
+    }
     let mut back = !opened.is_empty();
     for event in events.read().filter(|e| e.root == root) {
         if event.kind != EventKind::Activate {
@@ -177,8 +186,12 @@ fn act(
         match ui.tree.element(event.element).id.as_str() {
             "back_to_place" => back = true,
             "settings" => {
-                settings.0 = true;
-                panel.settings = true;
+                sheet.0 = Some(Sheet::Settings);
+                panel.sheet = true;
+            }
+            "all_bookmarks" => {
+                sheet.0 = Some(Sheet::Bookmarks);
+                panel.sheet = true;
             }
             _ => {}
         }
@@ -189,12 +202,13 @@ fn act(
             false => panel.close(&mut pointer),
         }
     }
-    if panel.settings && (!panel.open || panel.page) {
-        settings.0 = false;
+    if panel.sheet && (!panel.open || panel.page) {
+        sheet.0 = None;
     }
-    if panel.settings && !settings.0 {
-        panel.settings = false;
+    if panel.sheet && !sheet.any() {
+        panel.sheet = false;
     }
+    *last_sheet = sheet.0;
 }
 
 /// Whether the current Place is only a page, which the panel then shows.
@@ -203,15 +217,13 @@ pub fn has_page(status: &Status) -> bool {
 }
 
 fn show_menu(
-    menu: Single<(&mut UiRoot, &mut Node, &Recents), With<PanelMenu>>,
+    menu: Single<(&mut UiRoot, &mut Node), With<PanelMenu>>,
     panel: Res<Panel>,
     enter: Res<EnterOpens>,
 ) {
-    let (mut ui, mut node, recents) = menu.into_inner();
-    set_display(&mut node, panel.open && !panel.page && !panel.settings);
+    let (mut ui, mut node) = menu.into_inner();
+    set_display(&mut node, panel.open && !panel.page && !panel.sheet);
     show_on(&mut ui.tree, "portals", enter.0);
-    let cards = find(&ui.tree, "menu_cards");
-    change(&mut ui.tree, cards, |e| e.hidden = recents.none());
 }
 
 /// A Place's page shares the panel with the menu.
@@ -227,7 +239,7 @@ fn show_pages(
 
 /// Shows the flat screen in place of the headset's view, which then isn't drawn for the window.
 fn show_screen(
-    screen: Single<(&mut UiRoot, &mut Node, &mut Recents), With<VrScreen>>,
+    screen: Single<(&mut UiRoot, &mut Node, &Here, &mut Frames), With<VrScreen>>,
     immersive: IsImmersive,
     preview: Res<VrPreview>,
     status: Res<Status>,
@@ -235,10 +247,10 @@ fn show_screen(
     camera: Single<(Entity, &mut Camera), With<ScreenCamera>>,
     mut commands: Commands,
 ) {
-    let (mut ui, mut node, mut here) = screen.into_inner();
+    let (mut ui, mut node, here, mut frames) = screen.into_inner();
     let flat = immersive.in_headset() && !preview.0;
     set_display(&mut node, flat);
-    here.show_here(&mut ui.tree, &status);
+    here.show(&mut ui.tree, &status, &mut frames);
     let (entity, mut camera) = camera.into_inner();
     if camera.is_active != flat {
         (camera.is_active, eye.is_active) = (flat, !flat);
@@ -268,12 +280,16 @@ mod tests {
     use ui::Drawn;
 
     use super::*;
+    use crate::bookmarks::Bookmarks;
+    use crate::bookmarks_screen::BookmarksScreen;
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
     use crate::mouse_capture::{Capture, MouseCapturePlugin};
     use crate::places::tests::{add_walking, app_with, example, tap, travel};
+    use crate::reorder::Shown;
     use crate::settings::{Immersive, PanelSizes};
-    use crate::settings_screen::{SettingsScreen, SettingsScreenPlugin};
+    use crate::settings_screen::SettingsScreen;
+    use crate::sheets::SheetsPlugin;
     use crate::top_bar::{TopBar, TopBarPlugin};
 
     /// An app at the Place `name` with a headset in use, whose panel is open.
@@ -285,7 +301,7 @@ mod tests {
                 .add_plugins((
                     HistoryPlugin,
                     TopBarPlugin,
-                    SettingsScreenPlugin,
+                    SheetsPlugin,
                     FramePlugin,
                     MouseCapturePlugin,
                     VrUiPlugin,
@@ -317,10 +333,10 @@ mod tests {
         (0..3).for_each(|_| app.update());
     }
 
-    fn settings_on_panel(app: &mut App) -> bool {
+    fn on_panel<T: Component>(app: &mut App) -> bool {
         let mut roots = app
             .world_mut()
-            .query_filtered::<Has<UiTargetCamera>, With<SettingsScreen>>();
+            .query_filtered::<Has<UiTargetCamera>, With<T>>();
         roots.single(app.world()).unwrap()
     }
 
@@ -329,14 +345,58 @@ mod tests {
         let mut app = in_headset("");
         assert!(shown::<PanelMenu>(&mut app));
         press::<PanelMenu>(&mut app, "settings");
-        assert!(app.world().resource::<SettingsOpen>().0 && settings_on_panel(&mut app));
+        assert!(app.world().resource::<OpenSheet>().any() && on_panel::<SettingsScreen>(&mut app));
         assert!(!shown::<PanelMenu>(&mut app));
         press::<SettingsScreen>(&mut app, "done");
         assert!(shown::<PanelMenu>(&mut app));
 
         press::<TopBar>(&mut app, "settings");
-        assert!(app.world().resource::<SettingsOpen>().0 && !settings_on_panel(&mut app));
+        assert!(app.world().resource::<OpenSheet>().any() && !on_panel::<SettingsScreen>(&mut app));
         assert!(shown::<PanelMenu>(&mut app));
+
+        press::<TopBar>(&mut app, "settings");
+        press::<PanelMenu>(&mut app, "all_bookmarks");
+        assert!(on_panel::<BookmarksScreen>(&mut app));
+        press::<TopBar>(&mut app, "settings");
+        assert!(shown::<SettingsScreen>(&mut app) && !on_panel::<SettingsScreen>(&mut app));
+        assert!(shown::<PanelMenu>(&mut app));
+    }
+
+    #[test]
+    fn the_bookmarks_are_on_the_panel_without_recent_places() {
+        let mut app = in_headset("");
+        press::<PanelMenu>(&mut app, "bookmark");
+        let mut menus = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn, &Frames), With<PanelMenu>>();
+        let (ui, drawn, frames) = menus.single(app.world()).unwrap();
+        assert_eq!(frames.0.len(), 1, "only the bookmark");
+        let card = drawn.entity(frames.0[0].0).unwrap();
+        let all = drawn.entity(find(&ui.tree, "all_bookmarks")).unwrap();
+        for shown in [card, all] {
+            assert!(!app.world().get::<ComputedNode>(shown).unwrap().is_empty());
+        }
+
+        press::<PanelMenu>(&mut app, "all_bookmarks");
+        assert!(shown::<BookmarksScreen>(&mut app) && on_panel::<BookmarksScreen>(&mut app));
+        press::<BookmarksScreen>(&mut app, "done");
+        assert!(shown::<PanelMenu>(&mut app));
+    }
+
+    /// Points the laser at a pixel on the panel, with its trigger held or not.
+    fn laser(app: &mut App, at: Vec2, press: bool) {
+        app.world_mut()
+            .run_system_once(
+                move |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
+                    panel.point(Some(at), &mut pointer);
+                    match press {
+                        true => panel.press(PointerButton::Primary, &mut pointer),
+                        false => panel.release(&mut pointer),
+                    }
+                },
+            )
+            .unwrap();
+        (0..3).for_each(|_| app.update());
     }
 
     #[test]
@@ -349,25 +409,56 @@ mod tests {
         let button = drawn.entity(find(&ui.tree, "back_to_place")).unwrap();
         let at = app.world().get::<UiGlobalTransform>(button).unwrap();
         let at = at.translation;
-        let laser = |app: &mut App, press: bool| {
-            app.world_mut()
-                .run_system_once(
-                    move |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
-                        panel.point(Some(at), &mut pointer);
-                        match press {
-                            true => panel.press(PointerButton::Primary, &mut pointer),
-                            false => panel.release(&mut pointer),
-                        }
-                    },
-                )
-                .unwrap();
-            (0..3).for_each(|_| app.update());
-        };
-        laser(&mut app, false);
+        laser(&mut app, at, false);
         assert!(app.world().get::<Hovered>(button).unwrap().get());
-        laser(&mut app, true);
-        laser(&mut app, false);
+        laser(&mut app, at, true);
+        laser(&mut app, at, false);
         assert!(!app.world().resource::<Panel>().open);
+    }
+
+    #[test]
+    fn the_laser_drags_a_bookmark_to_another_spot() {
+        let mut app = in_headset("");
+        let addresses = ["a", "b"].map(|name| {
+            let address = place::Address::parse(&format!("place://a.com/{name}")).unwrap();
+            let mut bookmarks = app.world_mut().resource_mut::<Bookmarks>();
+            bookmarks.add(&address, name);
+            address
+        });
+        (0..3).for_each(|_| app.update());
+        let mut menus = app
+            .world_mut()
+            .query_filtered::<(&Drawn, &Shown), With<PanelMenu>>();
+        let (drawn, shown) = menus.single(app.world()).unwrap();
+        let [from, to] = [0, 1].map(|at| {
+            let card = drawn.entity(shown.0[at].take).unwrap();
+            (app.world().get::<UiGlobalTransform>(card).unwrap()).translation
+        });
+        let first = |app: &App| {
+            app.world().resource::<Bookmarks>().list()[0]
+                .address
+                .clone()
+        };
+        assert_eq!(first(&app), addresses[1]);
+        let hold = |app: &mut App| {
+            laser(app, from, false);
+            laser(app, from, true);
+            laser(app, to, true);
+        };
+        hold(&mut app);
+        let close = |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
+            panel.close(&mut pointer);
+        };
+        app.world_mut().run_system_once(close).unwrap();
+        (0..3).for_each(|_| app.update());
+        assert_eq!(first(&app), addresses[1], "closing the panel moves nothing");
+
+        app.world_mut().resource_mut::<Panel>().open = true;
+        (0..3).for_each(|_| app.update());
+        hold(&mut app);
+        laser(&mut app, to, false);
+        assert_eq!(first(&app), addresses[0]);
+        assert!(app.world().resource::<Panel>().open);
     }
 
     #[test]

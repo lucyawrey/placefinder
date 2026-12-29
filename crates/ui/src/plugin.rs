@@ -9,7 +9,7 @@ use bevy::input_focus::{
     FocusCause, FocusLost, FocusedInput, InputFocus, InputFocusPlugin, InputFocusVisible,
 };
 use bevy::picking::hover::Hovered;
-use bevy::picking::pointer::PointerButton;
+use bevy::picking::pointer::{PointerButton, PointerId};
 use bevy::prelude::*;
 use bevy::text::{
     EditableText, EditableTextSystems, FontSize, FontSource, FontWeight, LineHeight,
@@ -45,6 +45,7 @@ impl Plugin for UiPlugin {
         app.add_message::<FollowLink>()
             .add_message::<Event>()
             .init_resource::<LastPress>()
+            .init_resource::<Dragged>()
             .add_systems(Startup, icon::load)
             .add_systems(
                 PostUpdate,
@@ -60,6 +61,7 @@ impl Plugin for UiPlugin {
                     skip_hidden,
                 )
                     .chain()
+                    .in_set(DrawUi)
                     .before(UiSystems::Prepare)
                     .before(VisibilitySystems::VisibilityPropagate),
             )
@@ -67,6 +69,9 @@ impl Plugin for UiPlugin {
             .add_observer(note_press)
             .add_observer(undo_press)
             .add_observer(right_click)
+            .add_observer(menu_key)
+            .add_observer(drag)
+            .add_observer(drop)
             .add_observer(activate)
             .add_observer(show_start)
             .add_observer(submit)
@@ -76,6 +81,10 @@ impl Plugin for UiPlugin {
             .add_observer(open_select);
     }
 }
+
+/// Draws what changed in the trees, in `PostUpdate`.
+#[derive(SystemSet, Clone, Debug, Eq, Hash, PartialEq)]
+pub struct DrawUi;
 
 /// Makes what isn't laid out invisible as well, since Tab only skips what's invisible.
 fn skip_hidden(
@@ -145,8 +154,14 @@ pub struct Event {
 pub enum EventKind {
     /// A pressable element was pressed.
     Activate,
-    /// A pressable element was right-clicked, here in the window, in logical pixels.
+    /// A pressable element was right-clicked, or the menu key pressed on it, here in the window, in
+    /// logical pixels.
     RightClick(Vec2),
+    /// A draggable element is being dragged, `from` where it was pressed, in the window's logical
+    /// pixels.
+    Drag { from: Vec2, to: Vec2 },
+    /// It was let go.
+    Drop,
     /// A control's value changed: typing in a text input, or using a toggle, select or slider.
     Change(Value),
     /// A slider was let go, or moved without dragging, at this value.
@@ -163,6 +178,12 @@ impl Drawn {
     /// The entity drawing the element, once drawn.
     pub fn entity(&self, id: Id) -> Option<Entity> {
         self.0.get(&id).map(|d| d.entity)
+    }
+
+    /// The entity with the `ScrollPosition` of an element that scrolls.
+    pub fn scrolled(&self, id: Id) -> Option<Entity> {
+        let drawing = self.0.get(&id)?;
+        matches!(drawing.shape, Shape::Scroll(_)).then(|| drawing.parts[0])
     }
 
     /// The element whose children are drawn inside `holder`.
@@ -1277,9 +1298,11 @@ fn show_scrollbars(
 #[derive(Component)]
 struct Tooltip;
 
-/// Shows the hovered element's tooltip once it's been hovered a moment, until it's pressed or left.
+/// Shows the hovered element's tooltip once it's been hovered a moment, until it's pressed,
+/// right-clicked, dragged or left.
 fn show_tooltip(
-    time: Res<Time>,
+    (time, dragged): (Res<Time>, Res<Dragged>),
+    mut events: MessageReader<Event>,
     hovered: Query<(Entity, &Hovered, &Draws, Has<Pressed>)>,
     roots: Query<&UiRoot>,
     shown: Query<Entity, With<Tooltip>>,
@@ -1290,7 +1313,8 @@ fn show_tooltip(
         .iter()
         .find_map(|(entity, hovered, draws, pressed)| {
             let ui = roots.get(draws.root).ok()?;
-            let shows = hovered.get() && !pressed && ui.tree.contains(draws.id);
+            let shows =
+                hovered.get() && !pressed && dragged.0.is_none() && ui.tree.contains(draws.id);
             let tooltip = shows.then(|| &ui.tree.element(draws.id).tooltip)?;
             (!tooltip.is_empty()).then_some((entity, &ui.theme, tooltip))
         });
@@ -1299,6 +1323,13 @@ fn show_tooltip(
         Some((last, seconds)) if last == entity => (entity, seconds + time.delta_secs()),
         _ => (entity, 0.0),
     });
+    let mut clicked = events.read().map(|event| &event.kind);
+    if let Some((_, seconds)) = &mut *over
+        && clicked.any(|kind| matches!(kind, EventKind::RightClick(_)))
+    {
+        // Not again until it's left.
+        *seconds = f32::NEG_INFINITY;
+    }
     let due = over.is_some_and(|(_, seconds)| seconds >= TOOLTIP_DELAY);
     let moved = before.map(|(entity, _)| entity) != over.map(|(entity, _)| entity);
     if !due || moved {
@@ -1363,8 +1394,20 @@ fn scroll_to_focus(focus: Res<InputFocus>, mut commands: Commands) {
 #[derive(Resource, Default)]
 struct LastPress(Option<PointerButton>);
 
-fn note_press(press: On<PointerPress>, mut last: ResMut<LastPress>) {
+/// What's being dragged.
+#[derive(Resource, Default)]
+struct Dragged(Option<Entity>);
+
+/// How far a press moves before it's a drag, in logical pixels. Pulling a controller's trigger
+/// jerks its pointer.
+const DRAG: f32 = 8.0;
+const CONTROLLER_DRAG: f32 = 24.0;
+
+fn note_press(press: On<PointerPress>, mut last: ResMut<LastPress>, mut dragged: ResMut<Dragged>) {
     last.0 = Some(press.button);
+    if press.button == PointerButton::Primary {
+        dragged.0 = None;
+    }
 }
 
 /// Bevy presses buttons with any mouse button. Undone right away, it neither shows nor activates.
@@ -1394,6 +1437,96 @@ fn right_click(
             root: draws.root,
             element: draws.id,
             kind: EventKind::RightClick(click.pointer.position),
+        });
+    }
+}
+
+/// The menu key, or Shift+F10, does what a right-click does.
+fn menu_key(
+    input: On<FocusedInput<KeyboardInput>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    buttons: Query<
+        (&Draws, &ComputedNode, &UiGlobalTransform),
+        (With<Pressable>, Without<InteractionDisabled>),
+    >,
+    mut events: MessageWriter<Event>,
+) {
+    let key = &input.input;
+    let asks = match key.key_code {
+        KeyCode::ContextMenu => true,
+        KeyCode::F10 => keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]),
+        _ => false,
+    };
+    if asks
+        && key.state.is_pressed()
+        && !key.repeat
+        && let Ok((draws, node, transform)) = buttons.get(input.focused_entity)
+    {
+        events.write(Event {
+            root: draws.root,
+            element: draws.id,
+            kind: EventKind::RightClick(transform.translation * node.inverse_scale_factor()),
+        });
+    }
+}
+
+fn drag(
+    drag: On<PointerDrag>,
+    drawn: Query<&Draws, Without<InteractionDisabled>>,
+    roots: Query<&UiRoot>,
+    mut dragged: ResMut<Dragged>,
+    mut events: MessageWriter<Event>,
+    mut commands: Commands,
+) {
+    let Ok(draws) = drawn.get(drag.entity) else {
+        return;
+    };
+    let draggable = roots
+        .get(draws.root)
+        .is_ok_and(|ui| ui.tree.contains(draws.id) && ui.tree.element(draws.id).draggable);
+    if !draggable || drag.button != PointerButton::Primary {
+        return;
+    }
+    if dragged.0.is_none() {
+        let least = match drag.pointer.id {
+            PointerId::Custom(_) => CONTROLLER_DRAG,
+            _ => DRAG,
+        };
+        if drag.distance.length() < least {
+            return;
+        }
+        dragged.0 = Some(drag.entity);
+        // Letting go of what isn't pressed doesn't activate it.
+        commands.entity(drag.entity).remove::<Pressed>();
+    }
+    if dragged.0 == Some(drag.entity) {
+        let to = drag.pointer.position;
+        events.write(Event {
+            root: draws.root,
+            element: draws.id,
+            kind: EventKind::Drag {
+                from: to - drag.distance,
+                to,
+            },
+        });
+    }
+}
+
+fn drop(
+    end: On<PointerDragEnd>,
+    drawn: Query<&Draws>,
+    mut dragged: ResMut<Dragged>,
+    mut events: MessageWriter<Event>,
+) {
+    if end.button == PointerButton::Primary
+        && dragged.0 == Some(end.entity)
+        && let Ok(draws) = drawn.get(end.entity)
+    {
+        dragged.0 = None;
+        events.write(Event {
+            root: draws.root,
+            element: draws.id,
+            kind: EventKind::Drop,
         });
     }
 }

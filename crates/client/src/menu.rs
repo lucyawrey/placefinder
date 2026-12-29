@@ -9,9 +9,10 @@ use crate::loading::Loading;
 use crate::mouse_capture::Capture;
 use crate::nav::{Nav, change, find, read};
 use crate::places::{Arrived, Status};
-use crate::settings_screen::{SettingsOpen, dim};
+use crate::recents::Shelves;
+use crate::sheets::{OpenSheet, dim};
 use crate::theme::green_islands;
-use crate::top_bar::{ADDRESS_WIDTH, Over, Pieces};
+use crate::top_bar::{ADDRESS_WIDTH, BOTTOM, Over, Pieces};
 use crate::window_mode::{self, IsImmersive, fullscreen_icon, fullscreen_text, is_fullscreen};
 
 /// The menu that Escape opens over the dimmed Place in immersive mode, drawn by the UI system
@@ -32,7 +33,7 @@ impl Plugin for MenuPlugin {
     }
 }
 
-/// Settings opened from the menu cover it, and go back to it.
+/// A sheet opened from the menu covers it, and goes back to it.
 #[derive(Resource, Default)]
 pub struct MenuOpen(pub bool);
 
@@ -50,14 +51,20 @@ const BESIDE_ADDRESS: f32 = 170.0;
 const BUTTONS: [&str; 5] = ["back_to_place", "settings", "mode", "fullscreen", "quit"];
 const BUTTON: f32 = 132.0;
 const AROUND_BUTTONS: f32 = 60.0;
-/// A recent Place's card, in logical pixels.
-const CARD: f32 = 160.0;
-/// The least size of a window with room for the recent Places, in logical pixels.
-const ROOM_FOR_CARDS: Vec2 = Vec2::new(680.0, 600.0);
+/// A Place's card, in logical pixels.
+const CARD: f32 = 104.0;
+/// What's beside the address in its piece, and around the shelves in theirs, in logical pixels.
+const BESIDE_IN_PIECE: f32 = 132.0;
+const AROUND_SHELVES: f32 = 34.0;
+/// The least height of a window with room for both shelves, and for one, in logical pixels.
+const ROOM_FOR_SHELVES: f32 = 610.0;
+const ROOM_FOR_SHELF: f32 = 430.0;
+/// The room the window's buttons take from the window's right edge, in logical pixels.
+const WINDOW_BUTTONS: f32 = 260.0;
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("menu.cml", include_str!("menu.cml"));
-    let nav = Nav::add(&mut tree, "menu_cards", CARD, false, false, 50);
+    let nav = Nav::add(&mut tree, "menu_cards", CARD, true, false, 50);
     fill(
         &mut tree,
         &[
@@ -120,7 +127,7 @@ pub fn fill(tree: &mut Tree, buttons: &[(&str, Text)]) {
 /// player got where they asked to go. In a Place that captures the mouse, it's open whenever the mouse is free.
 fn keep(
     immersive: IsImmersive,
-    settings: Res<SettingsOpen>,
+    sheet: Res<OpenSheet>,
     status: Res<Status>,
     loading: Res<Loading>,
     keys: Res<ButtonInput<KeyCode>>,
@@ -150,10 +157,10 @@ fn keep(
     }
     let (window, cursor) = *window;
     let clicked = mouse.just_pressed(MouseButton::Left)
-        && !settings.0
+        && !sheet.any()
         && !nav.was_open
         && (window.cursor_position()).is_some_and(|at| over.scene(window, at));
-    let escaped = keys.just_pressed(KeyCode::Escape) && !settings.0;
+    let escaped = keys.just_pressed(KeyCode::Escape) && !sheet.any();
     if menu.0 && (close || escaped || clicked) {
         menu.0 = false;
         focus.clear();
@@ -163,7 +170,7 @@ fn keep(
         focus.clear();
     }
     let free = cursor.grab_mode == CursorGrabMode::None;
-    if status.captures_mouse() && free && !menu.0 && !settings.0 {
+    if status.captures_mouse() && free && !menu.0 && !sheet.any() {
         match window.focused {
             true => _ = capture.write(Capture),
             false => menu.0 = true,
@@ -172,13 +179,13 @@ fn keep(
 }
 
 fn show(
-    screen: Single<(&mut UiRoot, &mut Node, &mut BackgroundColor), With<Menu>>,
+    screen: Single<(&mut UiRoot, &mut Node, &mut BackgroundColor, &mut Shelves), With<Menu>>,
     menu: Res<MenuOpen>,
-    settings: Res<SettingsOpen>,
+    sheet: Res<OpenSheet>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
-    let (mut ui, mut node, mut background) = screen.into_inner();
-    let display = match menu.0 && !settings.0 {
+    let (mut ui, mut node, mut background, mut shelves) = screen.into_inner();
+    let display = match menu.0 && !sheet.any() {
         true => Display::Flex,
         false => Display::None,
     };
@@ -192,10 +199,16 @@ fn show(
         let id = find(tree, id);
         change(tree, id, to);
     };
-    set("menu_cards", &|e| {
-        e.hidden = window.size().cmplt(ROOM_FOR_CARDS).any();
-    });
     let address = (window.width() - BESIDE_ADDRESS).clamp(0.0, ADDRESS_WIDTH);
+    let width = address + BESIDE_IN_PIECE;
+    let under_buttons = window.width() < width + 2.0 * WINDOW_BUTTONS;
+    let height = window.height() - if under_buttons { 2.0 * BOTTOM } else { 0.0 };
+    set("menu_cards", &|e| {
+        e.width = Some(ui::Length::Px(width));
+        e.hidden = height < ROOM_FOR_SHELF;
+    });
+    shelves.room = width - AROUND_SHELVES;
+    shelves.low = height < ROOM_FOR_SHELVES;
     set("middle", &|e| e.width = Some(ui::Length::Px(address)));
     let button = ((window.width() - AROUND_BUTTONS) / BUTTONS.len() as f32).clamp(0.0, BUTTON);
     for id in BUTTONS {
@@ -209,7 +222,7 @@ fn show(
     });
 }
 
-/// Draws what the address drops down over the recent Places below it, and the menu of a recent Place
+/// Draws what the address drops down over the shelves below it, and the menu of a Place on them
 /// over both.
 pub fn lift<T: Component>(
     menu: Single<(&UiRoot, &Drawn), With<T>>,
@@ -234,6 +247,7 @@ pub(crate) mod tests {
     use bevy::input::keyboard::Key;
     use bevy::input::mouse::MouseButtonInput;
     use bevy::input_focus::FocusCause;
+    use bevy::window::{WindowEvent, WindowResized};
 
     use super::*;
     use crate::added_portals::AddedPortalsPlugin;
@@ -245,7 +259,7 @@ pub(crate) mod tests {
         add_walking, app_with, example, press_and_release, run_until_loaded, travel,
     };
     use crate::settings::Immersive;
-    use crate::settings_screen::SettingsScreenPlugin;
+    use crate::sheets::{Sheet, SheetsPlugin};
     use crate::top_bar::TopBarPlugin;
 
     /// An app in a Place that captures the mouse, with it captured.
@@ -256,7 +270,7 @@ pub(crate) mod tests {
                 AddedPortalsPlugin,
                 HistoryPlugin,
                 TopBarPlugin,
-                SettingsScreenPlugin,
+                SheetsPlugin,
                 FramePlugin,
                 MouseCapturePlugin,
             ));
@@ -269,7 +283,7 @@ pub(crate) mod tests {
         app
     }
 
-    /// Whether the mouse is captured, the menu is open and settings are.
+    /// Whether the mouse is captured, the menu is open and a sheet is.
     fn state(app: &mut App) -> (bool, bool, bool) {
         let mut cursors = app.world_mut().query::<&CursorOptions>();
         let grab = cursors.single(app.world()).unwrap().grab_mode;
@@ -277,7 +291,7 @@ pub(crate) mod tests {
         (
             grab != CursorGrabMode::None,
             world.resource::<MenuOpen>().0,
-            world.resource::<SettingsOpen>().0,
+            world.resource::<OpenSheet>().any(),
         )
     }
 
@@ -292,10 +306,12 @@ pub(crate) mod tests {
         let mut app = exploring(true);
         escape(&mut app);
         assert_eq!(state(&mut app), (false, true, false));
-        app.world_mut().resource_mut::<SettingsOpen>().0 = true;
-        app.update();
-        escape(&mut app);
-        assert_eq!(state(&mut app), (false, true, false), "back to the menu");
+        for sheet in [Sheet::Settings, Sheet::Bookmarks] {
+            app.world_mut().resource_mut::<OpenSheet>().0 = Some(sheet);
+            app.update();
+            escape(&mut app);
+            assert_eq!(state(&mut app), (false, true, false), "back from {sheet:?}");
+        }
         escape(&mut app);
         assert_eq!(state(&mut app), (true, false, false));
 
@@ -372,6 +388,67 @@ pub(crate) mod tests {
         app.update();
         click(&mut app, beside);
         assert_eq!(state(&mut app), (true, false, false));
+    }
+
+    /// Clicks an element of the menu, as the system reports it, and gives back what draws it.
+    fn click_on(app: &mut App, id: &str) -> Entity {
+        (0..2).for_each(|_| app.update());
+        let mut menus = (app.world_mut()).query_filtered::<(&UiRoot, &Drawn), With<Menu>>();
+        let (ui, drawn) = menus.single(app.world()).unwrap();
+        let clicked = drawn.entity(find(&ui.tree, id)).unwrap();
+        let (node, transform) = (
+            app.world().get::<ComputedNode>(clicked).unwrap(),
+            app.world().get::<UiGlobalTransform>(clicked).unwrap(),
+        );
+        let at = transform.translation * node.inverse_scale_factor();
+        let mut windows = app.world_mut().query::<(Entity, &mut Window)>();
+        let (window, mut shown) = windows.single_mut(app.world_mut()).unwrap();
+        shown.set_cursor_position(Some(at));
+        let moved = bevy::window::CursorMoved {
+            window,
+            position: at,
+            delta: None,
+        };
+        app.world_mut().write_message(WindowEvent::from(moved));
+        app.update();
+        for state in [ButtonState::Pressed, ButtonState::Released] {
+            let press = MouseButtonInput {
+                button: MouseButton::Left,
+                state,
+                window,
+            };
+            app.world_mut().write_message(press);
+            app.world_mut().write_message(WindowEvent::from(press));
+            app.update();
+        }
+        app.update();
+        clicked
+    }
+
+    #[test]
+    fn a_click_on_the_shelves_reaches_them_and_not_the_place() {
+        let mut app = exploring(true);
+        escape(&mut app);
+        click_on(&mut app, "all_bookmarks");
+        assert!(app.world().resource::<OpenSheet>().is(Sheet::Bookmarks));
+        assert!(app.world().resource::<MenuOpen>().0);
+    }
+
+    #[test]
+    fn a_click_on_the_address_reaches_it_level_with_the_window_buttons() {
+        let mut app = exploring(true);
+        let mut windows = app.world_mut().query::<(Entity, &mut Window)>();
+        let (window, mut resized) = windows.single_mut(app.world_mut()).unwrap();
+        let (width, height) = (1280.0, ROOM_FOR_SHELF);
+        resized.resolution.set(width, height);
+        app.world_mut().write_message(WindowResized {
+            window,
+            width,
+            height,
+        });
+        escape(&mut app);
+        let address = click_on(&mut app, "address");
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(address));
     }
 
     #[test]

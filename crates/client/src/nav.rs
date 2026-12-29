@@ -1,34 +1,43 @@
-use bevy::input_focus::{FocusCause, InputFocus};
+use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::EditableText;
-use bevy::ui::ComputedUiRenderTargetInfo;
 use place::{Address, Text};
-use ui::{
-    Color as Token, Drawn, Element, Event, EventKind, IconName, Id, Length, Tree, UiRoot, Value,
-};
+use ui::{Color as Token, Drawn, Element, Event, EventKind, IconName, Id, Tree, UiRoot, Value};
 
 use crate::added_portals::OpenPortal;
+use crate::bookmarks::Bookmarks;
+use crate::choices::{self, Choices, ChoicesPlugin};
 use crate::history::History;
 use crate::places::{Status, Stop, Travel};
 use crate::portals::PlaceNames;
-use crate::recents::{self, Recents};
+use crate::recents::{self, Frames, Shelves};
+use crate::reorder::{Reorder, ReorderPlugin, Shown};
 use crate::settings::{EnterOpens, Home};
 use crate::suggestions::{ADDRESS, Ask, LONGEST_NAME, Suggestion, Suggestions, pick, short};
 
 /// The ways to go somewhere that the top bar and the Escape menu share: back, forward and Home,
-/// the address with what it drops down, and recent Places.
+/// the address with what it drops down, recent Places and bookmarks.
 pub struct NavPlugin;
 
 impl Plugin for NavPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<OpenPortal>()
+            .add_message::<Visit>()
+            .init_resource::<Bookmarks>()
             .init_resource::<Home>()
             .init_resource::<EnterOpens>()
-            .add_plugins(recents::RecentsPlugin)
+            .add_plugins((recents::RecentsPlugin, ChoicesPlugin, ReorderPlugin))
             .init_resource::<WasFocused>()
             .add_systems(Update, (leave_input, pick, act, show, move_line).chain())
             .add_systems(Last, note_focus);
     }
+}
+
+/// Asks to go somewhere or open a Portal to it, or without an `ask`, what Enter would do.
+#[derive(Message)]
+pub struct Visit {
+    pub to: To,
+    pub ask: Option<Ask>,
 }
 
 /// What had focus at the end of the last frame.
@@ -38,11 +47,12 @@ struct WasFocused(Option<Entity>);
 fn note_focus(
     focus: Res<InputFocus>,
     mut was: ResMut<WasFocused>,
-    mut navs: Query<(&Drawn, &mut Nav, &Suggestions, &Recents)>,
+    mut navs: Query<(&UiRoot, &Drawn, &mut Nav, &Suggestions, &Shelves, &Choices)>,
 ) {
     was.0 = focus.get();
-    for (drawn, mut nav, list, recents) in &mut navs {
-        nav.was_open = nav.choosing.is_some() || nav.focused(list, recents, drawn, &focus);
+    for (ui, drawn, mut nav, list, shelves, choices) in &mut navs {
+        nav.was_open =
+            choices.0.is_some() || nav.focused(list, shelves, choices, &ui.tree, drawn, &focus);
     }
 }
 
@@ -76,26 +86,49 @@ pub struct Nav {
     card: bool,
     /// What was typed since the address took focus.
     typed: Option<String>,
-    /// Whether the recent Places drop down from the address, rather than always showing.
-    drops_recents: bool,
+    /// Whether the shelves drop down from the address, rather than always showing.
+    drops_shelves: bool,
     /// How many of the address's characters fit in a suggestion without a name.
     longest_address: usize,
-    choosing: Option<Choosing>,
     /// Whether the address or a right-clicked Place's menu was in use at the end of the last frame.
     pub was_open: bool,
 }
 
-/// A right-clicked Place, with a menu of what to do with it, open while that has focus.
-struct Choosing {
+/// Somewhere picked or typed.
+#[derive(Clone)]
+pub struct To {
     address: String,
-    /// Where it was clicked, in the window's logical pixels.
-    at: Vec2,
-    /// Whether it's in what the address drops down, which then stays open.
-    dropped: bool,
+    /// Whether it loads again when the player is already there.
+    again: bool,
 }
 
-/// The menu's size, in logical pixels.
-const CHOICES: Vec2 = Vec2::new(220.0, 82.0);
+impl To {
+    pub fn again(address: String) -> To {
+        To {
+            address,
+            again: true,
+        }
+    }
+
+    fn suggested(suggestion: &Suggestion) -> To {
+        To {
+            address: suggestion.address.clone(),
+            again: suggestion.icon == IconName::BookmarkFilled,
+        }
+    }
+
+    /// What's on a row or card that was pressed.
+    fn pressed(list: &Suggestions, shelves: &Shelves, pressed: Id) -> Option<To> {
+        let suggested = list.pressed(pressed).map(To::suggested);
+        suggested.or_else(|| {
+            let (address, again) = shelves.pressed(pressed)?;
+            Some(To {
+                address: address.to_string(),
+                again,
+            })
+        })
+    }
+}
 
 pub fn find(tree: &Tree, id: &str) -> Id {
     tree.find(id)
@@ -135,16 +168,16 @@ pub fn set_tooltips(tree: &mut Tree, tooltips: &[(&str, Text)]) {
 }
 
 impl Nav {
-    /// Adds what the pieces in `tree` need. The recent Places go in the element `cards`, each
-    /// `width` wide, in logical pixels.
+    /// Adds what the pieces in `tree` need. The shelves go in the element `shelves`, with cards
+    /// `width` wide, in logical pixels, and `close` headings.
     pub fn add(
         tree: &mut Tree,
-        cards: &str,
+        shelves: &str,
         width: f32,
-        on_sheet: bool,
-        drops_recents: bool,
+        close: bool,
+        drops_shelves: bool,
         longest_address: usize,
-    ) -> (Nav, Suggestions, Recents) {
+    ) -> (Nav, Suggestions, Shelves, Frames, Choices, Shown, Reorder) {
         set_tooltips(
             tree,
             &[
@@ -154,39 +187,43 @@ impl Nav {
                 ("why", Text::why_failed),
             ],
         );
-        for (id, text) in [
-            ("again_text", Text::try_again),
-            ("choose_go_text", Text::go_there),
-            ("choose_open_text", Text::open_portal),
-        ] {
-            let id = find(tree, id);
-            tree.update(id, |e| e.text = text.get().into());
-        }
+        choices::fill(tree);
+        let again = find(tree, "again_text");
+        tree.update(again, |e| e.text = Text::try_again.get().into());
         let list = ["address", "suggestions", "suggested"];
         let list = Suggestions::add(tree, list, 44.0);
-        let recents = Recents::add(tree, cards, width, on_sheet);
+        let shelves = Shelves::add(tree, shelves, width, close);
         let nav = Nav {
             card: false,
             typed: None,
-            drops_recents,
+            drops_shelves,
             longest_address,
-            choosing: None,
             was_open: false,
         };
-        (nav, list, recents)
+        (
+            nav,
+            list,
+            shelves,
+            Frames::default(),
+            Choices::default(),
+            Shown::default(),
+            Reorder::default(),
+        )
     }
 
     /// Whether the address or what it drops down has focus.
     fn focused(
         &self,
         list: &Suggestions,
-        recents: &Recents,
+        shelves: &Shelves,
+        choices: &Choices,
+        tree: &Tree,
         drawn: &Drawn,
         focus: &InputFocus,
     ) -> bool {
         list.focused(drawn, focus)
-            || (self.drops_recents && recents.focused(drawn, focus))
-            || self.choosing.as_ref().is_some_and(|c| c.dropped)
+            || (self.drops_shelves && shelves.focused(tree, drawn, focus))
+            || choices.0.as_ref().is_some_and(|c| c.dropped)
     }
 }
 
@@ -206,7 +243,7 @@ impl EnterOpens {
 }
 
 /// Whether Portals can be opened in the current Place: only in one with a scene.
-fn can_open(status: &Status) -> bool {
+pub fn can_open(status: &Status) -> bool {
     (status.current.as_ref()).is_some_and(|c| c.manifest.scene.is_some())
 }
 
@@ -227,10 +264,13 @@ pub fn act(
         &Drawn,
         &mut Nav,
         &mut Suggestions,
-        &Recents,
+        &Shelves,
+        &mut Choices,
     )>,
     mut status: ResMut<Status>,
     history: Res<History>,
+    mut bookmarks: ResMut<Bookmarks>,
+    mut visits: MessageReader<Visit>,
     home: Res<Home>,
     enter: Res<EnterOpens>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -245,11 +285,11 @@ pub fn act(
     };
     let mut go = None;
     let mut portal = None;
-    let mut entered = None;
-    let mut to_home = false;
+    let mut entered = visits.read().last().map(|v| (v.to.clone(), v.ask));
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     for event in events.read() {
-        let Ok((_, ui, drawn, mut nav, mut list, recents)) = navs.get_mut(event.root) else {
+        let Ok((_, ui, drawn, mut nav, mut list, shelves, mut choices)) = navs.get_mut(event.root)
+        else {
             continue;
         };
         let id = ui.tree.element(event.element).id.as_str();
@@ -259,29 +299,34 @@ pub fn act(
                 nav.typed = Some(value.text().into());
             }
             EventKind::Submit(text) if id == "address" => {
-                entered = Some((list.picked().unwrap_or(text).to_string(), None));
+                let typed = || To {
+                    address: text.clone(),
+                    again: false,
+                };
+                entered = Some((list.picked().map_or_else(typed, To::suggested), None));
             }
             EventKind::RightClick(at) => {
-                let suggested = list.pressed(event.element).map(String::from);
-                let dropped = suggested.is_some() || nav.drops_recents;
-                let recent = || recents.pressed(event.element).map(Address::to_string);
-                if let Some(address) = suggested.or_else(recent) {
-                    nav.choosing = Some(Choosing {
-                        address,
-                        at: *at,
-                        dropped,
-                    });
-                    if let Some(first) = drawn.entity(find(&ui.tree, "choose_go")) {
-                        focus.set(first, FocusCause::Navigated);
-                    }
+                let dropped = list.pressed(event.element).is_some() || nav.drops_shelves;
+                if let Some(to) = To::pressed(&list, shelves, event.element) {
+                    let bookmark = shelves.pressed(event.element).filter(|on| on.1);
+                    let bookmark = bookmark.map(|(address, _)| address.clone());
+                    let menu = (&ui.tree, drawn, &mut *focus);
+                    choices.open(to, *at, dropped, bookmark, menu);
                 }
             }
             EventKind::Activate => match id {
                 "back" => go = step(history.back()),
                 "forward" => go = step(history.forward()),
                 "home" => {
-                    to_home = true;
-                    entered = Some((home.0.clone(), None));
+                    entered = Some((To::again(home.0.clone()), None));
+                }
+                "bookmark" => {
+                    if let Some(current) = &status.current {
+                        match bookmarks.has(&current.address) {
+                            true => bookmarks.remove(&current.address),
+                            false => bookmarks.add(&current.address, &current.manifest.name),
+                        }
+                    }
                 }
                 "reload" if status.loading.is_some() => _ = stop.write(Stop),
                 "again" if status.no_room.is_some() => portal = status.no_room.clone(),
@@ -291,18 +336,8 @@ pub fn act(
                     go = missed.or(current).map(Travel::to);
                 }
                 "why" => nav.card = !nav.card,
-                "choose_go" | "choose_open" => {
-                    let ask = match id {
-                        "choose_go" => Ask::Go,
-                        _ => Ask::Open,
-                    };
-                    entered = nav.choosing.take().map(|c| (c.address, Some(ask)));
-                }
                 _ => {
-                    let pressed = event.element;
-                    let suggested = list.pressed(pressed).map(String::from);
-                    let recent = || recents.pressed(pressed).map(Address::to_string);
-                    let to = suggested.or_else(recent);
+                    let to = To::pressed(&list, shelves, event.element);
                     entered = to.map(|to| (to, None)).or(entered);
                 }
             },
@@ -310,16 +345,16 @@ pub fn act(
         }
     }
     if let Some((to, ask)) = entered {
-        if !to_home && is_here(&status, &to) {
+        if !to.again && is_here(&status, &to.address) {
             status.clear_problems();
             stop.write(Stop);
             focus.clear();
             return;
         }
         match ask.unwrap_or(enter.asks()[usize::from(shift)]) {
-            Ask::Open if can_open(&status) => portal = Some(to),
+            Ask::Open if can_open(&status) => portal = Some(to.address),
             Ask::Open if shift => {}
-            _ => go = Some(Travel::to(to)),
+            _ => go = Some(Travel::to(to.address)),
         }
     }
     if go.is_some() || portal.is_some() {
@@ -331,9 +366,11 @@ pub fn act(
         focus.clear();
         return;
     }
-    let focused = navs.iter().any(|(_, _, drawn, nav, list, recents)| {
-        nav.choosing.is_some() || nav.focused(list, recents, drawn, &focus)
-    });
+    let focused = navs
+        .iter()
+        .any(|(_, ui, drawn, nav, list, shelves, choices)| {
+            nav.focused(list, shelves, choices, &ui.tree, drawn, &focus)
+        });
     if focused && keys.just_pressed(KeyCode::Escape) {
         focus.clear();
         status.clear_problems();
@@ -346,24 +383,29 @@ fn picks_first(typed: &str) -> bool {
     !typed.is_empty() && !typed.contains(['/', ':', '.', '\\'])
 }
 
-/// The current Place's Portals, then recent Places, whose name or address has what's typed in it.
+/// Bookmarks, then the current Place's Portals and recent Places, whose name or address has what's
+/// typed in it.
 fn suggest(
     typed: &str,
     longest_address: usize,
     status: &Status,
     history: &History,
+    bookmarks: &Bookmarks,
     names: &PlaceNames,
 ) -> Vec<Suggestion> {
     let mut found: Vec<Suggestion> = Vec::new();
     let here = (status.current.as_ref()).map(|c| c.address.without_fragment().to_string());
     let mut add = |name: &str, address: &Address, icon| {
-        let shown = address.without_fragment().to_string();
+        let address_shown = match icon {
+            IconName::BookmarkFilled => address.to_string(),
+            _ => address.without_fragment().to_string(),
+        };
         let address = address.to_string();
         // Under the current Place, only what comes after its address.
         let shown = (here.as_deref())
-            .and_then(|here| shown.strip_prefix(here))
-            .filter(|rest| rest.starts_with('/'))
-            .unwrap_or(&shown);
+            .and_then(|here| address_shown.strip_prefix(here))
+            .filter(|rest| rest.starts_with(['/', '#']))
+            .unwrap_or(&address_shown);
         let typed = typed.to_lowercase();
         // Every address here may share its start, so only a typed address is looked for in it.
         let looked_in = if picks_first(&typed) { shown } else { &address };
@@ -374,6 +416,9 @@ fn suggest(
             found.push(Suggestion::new(name, address, shown, longest_address, icon));
         }
     };
+    for bookmark in bookmarks.list() {
+        add(&bookmark.name, &bookmark.address, IconName::BookmarkFilled);
+    }
     if let Some(current) = &status.current {
         for portal in &current.manifest.portals {
             let Ok(address) = current.address.resolve(&portal.target) else {
@@ -390,38 +435,42 @@ fn suggest(
     found
 }
 
-fn show(
+pub fn show(
     mut navs: Query<(
         &mut UiRoot,
         &Drawn,
         &mut Nav,
         &mut Suggestions,
-        &mut Recents,
-        &ComputedUiRenderTargetInfo,
+        &mut Shelves,
+        &mut Frames,
+        &mut Shown,
+        &Choices,
     )>,
     status: Res<Status>,
     history: Res<History>,
+    bookmarks: Res<Bookmarks>,
     names: Res<PlaceNames>,
     enter: Res<EnterOpens>,
     focus: Res<InputFocus>,
 ) {
-    for (mut ui, drawn, mut nav, mut list, mut recents, target) in &mut navs {
+    for (mut ui, drawn, mut nav, mut list, mut shelves, mut frames, mut shown, choices) in &mut navs
+    {
         let nav = &mut *nav;
-        let chooses = ["choose_go", "choose_open"].iter().any(|id| {
-            let choice = drawn.entity(find(&ui.tree, id));
-            choice.is_some() && choice == focus.get()
-        });
-        if !chooses {
-            nav.choosing = None;
-        }
-        let focused = nav.focused(&list, &recents, drawn, &focus);
+        let focused = nav.focused(&list, &shelves, choices, &ui.tree, drawn, &focus);
         if !focused {
             nav.typed = None;
         }
         let typed = nav.typed.as_deref().unwrap_or_default();
         let suggested = match typed {
             "" => Vec::new(),
-            typed => suggest(typed, nav.longest_address, &status, &history, &names),
+            typed => suggest(
+                typed,
+                nav.longest_address,
+                &status,
+                &history,
+                &bookmarks,
+                &names,
+            ),
         };
         let no_room = status.no_room.is_some();
         if status.error.is_none() && !no_room {
@@ -440,27 +489,13 @@ fn show(
         };
 
         let tree = &mut ui.tree;
-        let any_recent = recents.show(tree, &status, &history);
-        let drops = nav.drops_recents && focused && typed.is_empty() && any_recent;
+        shelves.show(tree, &status, &history, &bookmarks, &mut frames, &mut shown);
+        let drops = nav.drops_shelves && focused && typed.is_empty();
         let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
             let id = find(tree, id);
             change(tree, id, to);
         };
         set("recents", &|e| e.hidden = !drops);
-        set("choices", &|e| {
-            e.hidden = nav.choosing.is_none();
-            if let Some(choosing) = &nav.choosing {
-                let at = choosing
-                    .at
-                    .min(target.logical_size() - CHOICES)
-                    .max(Vec2::ZERO);
-                (e.left, e.top) = (Some(Length::Px(at.x)), Some(Length::Px(at.y)));
-            }
-        });
-        set("choose_open", &|e| {
-            e.disabled = !can_open;
-            e.color = (!can_open).then_some(Token::Muted);
-        });
         for (button, icon, entry) in [
             ("back", "back_icon", history.back()),
             ("forward", "forward_icon", history.forward()),
@@ -501,6 +536,26 @@ fn show(
         });
         set("why", &|e| e.hidden = !failed);
         set("before_name", &|e| e.hidden = named.is_none());
+        let elsewhere = loading || status.failed.is_some() || status.stopped.is_some();
+        let here = current.filter(|_| !elsewhere);
+        let marked = here.is_some_and(|c| bookmarks.has(&c.address));
+        set("bookmark", &|e| {
+            e.disabled = here.is_none();
+            let text = match marked {
+                true => Text::remove_bookmark,
+                false => Text::add_bookmark,
+            };
+            e.tooltip = text.get().into();
+        });
+        set("bookmark_icon", &|e| {
+            (e.icon, e.color) = match marked {
+                true => (Some(IconName::BookmarkFilled), Some(Token::Accent)),
+                false => (Some(IconName::Bookmark), None),
+            };
+            if here.is_none() {
+                e.color = Some(Token::Muted);
+            }
+        });
         set("reload", &|e| {
             let text = match loading {
                 true => Text::stop_loading,
@@ -564,10 +619,11 @@ fn move_line(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use bevy::camera::NormalizedRenderTarget;
     use bevy::input::ButtonState;
     use bevy::input::keyboard::{Key, KeyboardInput};
+    use bevy::input_focus::FocusCause;
     use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
     use bevy::window::WindowRef;
 
@@ -658,10 +714,10 @@ mod tests {
         focus.set(address, FocusCause::Navigated);
     }
 
-    /// What's pressed on the latest recent Place's card.
-    fn first_card(tree: &Tree) -> Id {
-        let card = tree.children(find(tree, "recent_cards"))[0];
-        tree.children(card)[0]
+    /// The first card on a shelf: 0 for recent Places, 1 for bookmarks.
+    fn card(tree: &Tree, shelf: usize) -> Id {
+        let shelf = tree.children(find(tree, "recent_cards"))[shelf];
+        tree.children(tree.children(shelf)[1])[0]
     }
 
     fn enter(app: &mut App, port: u16, typed: &str, swapped: bool, shift: bool) -> Asked {
@@ -723,7 +779,7 @@ mod tests {
                 .world_mut()
                 .query_filtered::<(Entity, &UiRoot), With<TopBar>>();
             let (root, ui) = bars.single(app.world()).unwrap();
-            let element = first_card(&ui.tree);
+            let element = card(&ui.tree, 0);
             app.insert_resource(NEITHER);
             app.world_mut().write_message(Event {
                 root,
@@ -750,7 +806,7 @@ mod tests {
         world.get::<UiGlobalTransform>(entity).unwrap().translation * scale
     }
 
-    fn point(app: &mut App, at: Vec2, action: PointerAction) {
+    pub(crate) fn point(app: &mut App, at: Vec2, action: PointerAction) {
         let mut windows = app
             .world_mut()
             .query_filtered::<Entity, With<PrimaryWindow>>();
@@ -766,7 +822,7 @@ mod tests {
         (0..2).for_each(|_| app.update());
     }
 
-    fn click(app: &mut App, at: Vec2, button: PointerButton) {
+    pub(crate) fn click(app: &mut App, at: Vec2, button: PointerButton) {
         for action in [
             PointerAction::Move { delta: Vec2::ZERO },
             PointerAction::Press(button),
@@ -785,12 +841,115 @@ mod tests {
             focus_address(&mut app);
             app.insert_resource(NEITHER);
             (0..2).for_each(|_| app.update());
-            let at = middle(&mut app, first_card);
+            let at = middle(&mut app, |tree| card(tree, 0));
             click(&mut app, at, PointerButton::Secondary);
             assert_eq!(*app.world().resource::<Asked>(), NEITHER);
             let at = middle(&mut app, |tree| find(tree, choice));
             click(&mut app, at, PointerButton::Primary);
             assert_eq!(*app.world().resource::<Asked>(), asks, "{choice}");
+        }
+    }
+
+    fn element(app: &mut App, id: &str) -> Element {
+        let mut bars = app.world_mut().query_filtered::<&UiRoot, With<TopBar>>();
+        let tree = &bars.single(app.world()).unwrap().tree;
+        tree.element(find(tree, id)).clone()
+    }
+
+    #[test]
+    fn the_bookmark_button_is_only_for_where_the_player_is() {
+        let (mut app, port) = mcp_app();
+        load(&mut app, port, "meadow");
+        let marked = |app: &mut App| {
+            (0..2).for_each(|_| app.update());
+            element(app, "bookmark_icon").icon == Some(IconName::BookmarkFilled)
+        };
+        assert!(!marked(&mut app));
+        let at = middle(&mut app, |tree| find(tree, "bookmark"));
+        click(&mut app, at, PointerButton::Primary);
+        assert!(marked(&mut app));
+
+        load(&mut app, port, "meadow#home");
+        assert!(!marked(&mut app), "at another spot");
+        load(&mut app, port, "meadow");
+        assert!(marked(&mut app));
+        click(&mut app, at, PointerButton::Primary);
+        assert!(!marked(&mut app));
+        assert!(app.world().resource::<Bookmarks>().list().is_empty());
+
+        assert!(!element(&mut app, "bookmark").disabled);
+        app.world_mut().resource_mut::<Status>().stopped = Some("place://a.com".into());
+        app.update();
+        assert!(element(&mut app, "bookmark").disabled);
+    }
+
+    #[test]
+    fn a_bookmark_in_the_current_place_goes_to_its_spot() {
+        let (mut app, port) = asking_app();
+        load(&mut app, port, "ui-test");
+        load(&mut app, port, "meadow");
+        let here = Address::parse(&crate::places::tests::example("meadow")).unwrap();
+        let mut bookmarks = app.world_mut().resource_mut::<Bookmarks>();
+        bookmarks.add(&here, "Saved");
+        // The Place's own name, and so the recent one's, doesn't have what's typed in it.
+        assert_eq!(enter(&mut app, port, "save", false, false), GO);
+
+        for right_click in [false, true] {
+            load(&mut app, port, "meadow");
+            focus_address(&mut app);
+            app.insert_resource(NEITHER);
+            (0..2).for_each(|_| app.update());
+            let at = middle(&mut app, |tree| card(tree, 1));
+            if right_click {
+                click(&mut app, at, PointerButton::Secondary);
+                let at = middle(&mut app, |tree| find(tree, "choose_go"));
+                click(&mut app, at, PointerButton::Primary);
+            } else {
+                click(&mut app, at, PointerButton::Primary);
+            }
+            assert_eq!(*app.world().resource::<Asked>(), GO, "{right_click}");
+        }
+    }
+
+    #[test]
+    fn bookmarks_come_first_in_the_suggestions() {
+        let (mut app, port) = mcp_app();
+        load(&mut app, port, "");
+        let saved = Address::parse("place://a.com/x#meadow").unwrap();
+        let mut bookmarks = app.world_mut().resource_mut::<Bookmarks>();
+        bookmarks.add(&saved, "Somewhere");
+        focus_address(&mut app);
+        let typed = rmcp::serde_json::json!({ "text": "meadow" });
+        call(&mut app, port, "type_text", typed);
+        app.update();
+        let mut lists = app
+            .world_mut()
+            .query_filtered::<&Suggestions, With<TopBar>>();
+        let shown = &lists.single(app.world()).unwrap().shown;
+        assert!(shown.len() > 1, "Home has a Portal to the Meadow");
+        assert_eq!(shown[0].address, saved.to_string());
+    }
+
+    #[test]
+    fn a_narrow_window_shows_fewer_places_but_still_the_way_to_all_bookmarks() {
+        let (mut app, port) = mcp_app();
+        load(&mut app, port, "");
+        for n in 0..6 {
+            let address = Address::parse(&format!("place://a.com/{n}")).unwrap();
+            let mut bookmarks = app.world_mut().resource_mut::<Bookmarks>();
+            bookmarks.add(&address, "Somewhere");
+        }
+        for (width, shown) in [(1280.0, 4), (820.0, 2), (500.0, 0)] {
+            let mut windows = app.world_mut().query::<&mut Window>();
+            let mut window = windows.single_mut(app.world_mut()).unwrap();
+            window.resolution.set(width, 720.0);
+            (0..2).for_each(|_| app.update());
+            let mut bars = app
+                .world_mut()
+                .query_filtered::<(&UiRoot, &Frames), With<TopBar>>();
+            let (ui, frames) = bars.single(app.world()).unwrap();
+            assert_eq!(frames.0.len(), shown, "{width}");
+            assert!(!ui.tree.element(find(&ui.tree, "all_bookmarks")).hidden);
         }
     }
 

@@ -1,0 +1,15 @@
+<Box width=Fill height=Fill align=Center justify=Center>
+  <Box id="sheet" padding=L gap=L background=Surface border=Px(1.0) border_color=Line radius=Px(28.0) shadow=true>
+    <Box direction=Horizontal align=Center gap=S height=Px(40.0)>
+      <Box/>
+      <Text id="title" bold=true heading=H2/>
+      <Box grow=true/>
+      <Box id="done" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=X font_size=Px(18.0)/></Box>
+    </Box>
+    <Box id="none" grow=true align=Center justify=Center><Text id="none_text" color=Muted/></Box>
+    <Box id="all" grow=true scroll=Vertical direction=Horizontal gap=S>
+      <Box id="left" grow=true gap=S/>
+      <Box id="right" grow=true gap=S/>
+    </Box>
+  </Box>
+{choices}</Box>

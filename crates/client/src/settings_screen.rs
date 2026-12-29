@@ -2,25 +2,21 @@ use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy_mod_xr::session::{XrState, session_running};
 use place::{Address, Text};
-use ui::{Color as Token, Drawn, Event, EventKind, IconName, Length, Tree, UiRoot, Value};
+use ui::{Color as Token, Drawn, Event, EventKind, IconName, Tree, UiRoot, Value};
 
-use crate::added_portals::OpenPortal;
 use crate::history::History;
 use crate::keybinds::{Action, Keybind, Keybinds, is_modifier, shortcuts};
-use crate::labels::WorldText;
 use crate::last_place::LastPlace;
-use crate::menu::MenuOpen;
-use crate::nav::{self, change, find};
-use crate::places::{Status, Travel};
+use crate::nav::{change, find};
+use crate::places::Status;
 use crate::player::{Mode, Player};
-use crate::portals::Portal;
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
     EnterOpens, Home, Immersive, PanelSizes, PortalDistances, Saving, VrPreview,
 };
+use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
-use crate::theme::green_islands;
-use crate::top_bar::{HEIGHT, Pieces};
+use crate::top_bar::TopBar;
 
 /// The settings, on a sheet over the dimmed Place, drawn by the UI system from
 /// `settings_screen.cml`.
@@ -28,34 +24,25 @@ pub struct SettingsScreenPlugin;
 
 impl Plugin for SettingsScreenPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<SettingsOpen>()
-            .init_resource::<LastPlace>()
+        app.init_resource::<LastPlace>()
             .init_resource::<Saving>()
             .init_resource::<Immersive>()
             .init_resource::<PanelSizes>()
             .init_resource::<PortalDistances>()
             .init_resource::<Keybinds>()
-            .init_resource::<MenuOpen>()
             .init_resource::<VrPreview>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
-                (hear_key, shortcuts, act, show, hide_labels)
+                (hear_key, shortcuts, act, show)
                     .chain()
                     .after(pick)
-                    .before(nav::act),
+                    .before(sheets::close),
             )
             .add_systems(Update, restart.run_if(resource_exists::<Restart>));
     }
 }
 
-#[derive(Resource, Default)]
-pub struct SettingsOpen(pub bool);
-
-/// The sheet's size in a window with room for it, in logical pixels.
-const SHEET: Vec2 = Vec2::new(880.0, 576.0);
-/// The least space beside it.
-const BESIDE: f32 = 16.0;
 /// How many of the address's characters fit in a suggestion without a name.
 const LONGEST_ADDRESS: usize = 35;
 /// Each group's id, and its name.
@@ -83,11 +70,6 @@ pub struct SettingsScreen {
 fn read() -> Tree {
     let mut tree = ui::read("settings_screen.cml", include_str!("settings_screen.cml"))
         .expect("the settings' file reads");
-    let sheet = find(&tree, "sheet");
-    tree.update(sheet, |e| {
-        e.width = Some(Length::Px(SHEET.x));
-        e.height = Some(Length::Px(SHEET.y));
-    });
     let title = find(&tree, "title");
     tree.update(title, |e| e.text = Text::settings.get().into());
     for (id, text) in [("done", Text::close_settings)]
@@ -112,28 +94,10 @@ fn read() -> Tree {
 fn spawn(mut commands: Commands) {
     let mut tree = read();
     let list = Suggestions::add(&mut tree, ["home", "homes", "homes"], 30.0);
-    let all = tree.root();
     commands.spawn((
-        Name::new("Settings"),
-        Node {
-            position_type: PositionType::Absolute,
-            width: percent(100),
-            height: percent(100),
-            display: Display::None,
-            ..default()
-        },
-        // Over the page, and under the bar.
-        GlobalZIndex(1),
-        UiRoot {
-            tree,
-            theme: green_islands(),
-            assets: String::new(),
-            tab_group: 0,
-            see_through: true,
-        },
+        sheets::root("Settings", Sheet::Settings, tree),
         SettingsScreen::default(),
         list,
-        Pieces(vec![all]),
     ));
 }
 
@@ -193,7 +157,7 @@ fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
 /// Starts the app again in VR or on the desktop when asked, where the player is.
 fn restart(
     mut events: MessageReader<Event>,
-    screen: Single<(Entity, &UiRoot), With<SettingsScreen>>,
+    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<TopBar>)>>,
     status: Res<Status>,
     last: Res<LastPlace>,
     restart: Res<Restart>,
@@ -201,11 +165,11 @@ fn restart(
     mut saving: ResMut<Saving>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    let (root, ui) = *screen;
     let asked = events.read().any(|e| {
-        e.root == root
-            && e.kind == EventKind::Activate
-            && ui.tree.element(e.element).id == "restart"
+        e.kind == EventKind::Activate
+            && roots.get(e.root).is_ok_and(|ui| {
+                ["restart", "leave_vr"].contains(&ui.tree.element(e.element).id.as_str())
+            })
     });
     if asked {
         // Starting at the last Place also puts the player back where they stood.
@@ -222,12 +186,9 @@ fn restart(
 /// Does what's pressed, typed or dragged asks for.
 fn act(
     mut events: MessageReader<Event>,
-    mut travels: MessageReader<Travel>,
-    mut opened: MessageReader<OpenPortal>,
     screen: Single<(Entity, &UiRoot, &Drawn, &mut SettingsScreen, &Suggestions)>,
-    navs: Query<(&Drawn, &Suggestions), With<nav::Nav>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut open: ResMut<SettingsOpen>,
+    open: Res<OpenSheet>,
     mut focus: ResMut<InputFocus>,
     mut player: Single<&mut Player>,
     mut home: ResMut<Home>,
@@ -241,7 +202,6 @@ fn act(
     let (root, ui, drawn, mut screen, list) = screen.into_inner();
     let typed_home = find(&ui.tree, "home");
     let mut new_home = None;
-    let mut close = travels.read().count() + opened.read().count() > 0;
     for event in events.read().filter(|e| e.root == root) {
         let id = ui.tree.element(event.element).id.as_str();
         match &event.kind {
@@ -266,7 +226,7 @@ fn act(
                 if list.picked().is_some() {
                     focus.clear();
                 }
-                new_home = Some(list.picked().unwrap_or(text));
+                new_home = Some(list.picked().map_or(&**text, |s| &s.address));
             }
             EventKind::Settle(value) if id == "portal_load_distance" => {
                 distances.load = *value;
@@ -285,12 +245,11 @@ fn act(
                 saving.number("menu_panel_distance", *value);
             }
             EventKind::Activate => match id {
-                "done" => close = true,
                 _ if Action::ALL.iter().any(|a| a.field() == id) => {
                     screen.hearing = Action::ALL.into_iter().find(|a| a.field() == id);
                 }
                 _ if list.pressed(event.element).is_some() => {
-                    new_home = list.pressed(event.element);
+                    new_home = list.pressed(event.element).map(|s| &*s.address);
                     focus.clear();
                 }
                 _ => {
@@ -303,7 +262,7 @@ fn act(
             _ => {}
         }
     }
-    let editing = open.0 && list.focused(drawn, &focus);
+    let editing = open.is(Sheet::Settings) && list.focused(drawn, &focus);
     if screen.editing && !editing {
         new_home = new_home.or(Some(ui.tree.element(typed_home).value.text()));
     }
@@ -320,31 +279,16 @@ fn act(
             Err(e) => screen.bad_home = Some(e.to_string()),
         }
     }
-    let typing = (navs.iter()).any(|(drawn, list)| list.focused(drawn, &focus));
-    let escaped = open.0 && !typing && keys.just_pressed(KeyCode::Escape);
-    if escaped {
-        // It does nothing else this time.
+    if editing && !list.shown.is_empty() && keys.just_pressed(KeyCode::Escape) {
+        // It only closes the list this time.
         keys.clear_just_pressed(KeyCode::Escape);
-    }
-    if escaped && !list.shown.is_empty() {
-        focus.clear();
-    } else if open.0 && (close || escaped) {
-        open.0 = false;
         focus.clear();
     }
 }
 
 fn show(
-    screen: Single<(
-        &mut UiRoot,
-        &mut Node,
-        &ComputedNode,
-        &mut BackgroundColor,
-        &mut SettingsScreen,
-        &mut Suggestions,
-        Has<UiTargetCamera>,
-    )>,
-    open: Res<SettingsOpen>,
+    screen: Single<(&mut UiRoot, &mut SettingsScreen, &mut Suggestions)>,
+    open: Res<OpenSheet>,
     status: Res<Status>,
     history: Res<History>,
     player: Single<&Player>,
@@ -359,7 +303,7 @@ fn show(
     saving: Res<Saving>,
     headset: Option<Res<XrState>>,
 ) {
-    let (mut ui, mut node, computed, mut dim, mut screen, mut list, on_panel) = screen.into_inner();
+    let (mut ui, mut screen, mut list) = screen.into_inner();
     let tree = &mut ui.tree;
     let mut set = |id: &str, to: &dyn Fn(&mut ui::Element)| {
         let id = find(tree, id);
@@ -367,10 +311,6 @@ fn show(
     };
     if open.is_changed() {
         *screen = SettingsScreen::default();
-        node.display = match open.0 {
-            true => Display::Flex,
-            false => Display::None,
-        };
         // Dragging changes them on the sheet before they apply.
         set("portal_load_distance", &|e| {
             e.value = Value::Number(distances.load)
@@ -383,25 +323,8 @@ fn show(
             e.value = Value::Number(panels.menu.distance)
         });
     }
-    if !open.0 {
+    if !open.is(Sheet::Settings) {
         return;
-    }
-    // Nothing is behind it on the headset's panel, which has no bar either.
-    let (behind, bar) = match on_panel {
-        true => (Color::NONE, BESIDE),
-        false => (self::dim(), HEIGHT),
-    };
-    dim.set_if_neq(BackgroundColor(behind));
-    let space = computed.size() * computed.inverse_scale_factor();
-    // It isn't laid out yet in the frame it opens.
-    if space != Vec2::ZERO {
-        let sheet = SHEET
-            .min(space - 2.0 * Vec2::new(BESIDE, bar))
-            .max(Vec2::ZERO);
-        set("sheet", &|e| {
-            e.width = Some(Length::Px(sheet.x));
-            e.height = Some(Length::Px(sheet.y));
-        });
     }
     set("page", &|e| e.text = GROUPS[screen.group].1.get().into());
     for (at, (group, name)) in GROUPS.iter().enumerate() {
@@ -520,30 +443,6 @@ fn show(
     });
 }
 
-/// What covers the Place under a screen.
-pub fn dim() -> Color {
-    Color::srgba_u8(21, 23, 20, 227)
-}
-
-/// Portal labels are too bright to leave over the dimmed Place. A headset's view never dims.
-fn hide_labels(
-    open: Res<SettingsOpen>,
-    menu: Res<MenuOpen>,
-    headset: Option<Res<XrState>>,
-    portals: Query<&Children, With<Portal>>,
-    mut labels: Query<&mut Visibility, With<WorldText>>,
-) {
-    let dimmed = (open.0 || menu.0) && !session_running(headset);
-    for &child in portals.iter().flatten() {
-        if let Ok(mut label) = labels.get_mut(child) {
-            label.set_if_neq(match dimmed {
-                true => Visibility::Hidden,
-                false => Visibility::Inherited,
-            });
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use bevy::input_focus::FocusCause;
@@ -552,29 +451,29 @@ mod tests {
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
     use crate::places::tests::{add_walking, app_with, example, tap, travel};
+    use crate::sheets::SheetsPlugin;
     use crate::top_bar::TopBarPlugin;
 
     fn opened(place: &str) -> App {
         let mut app = app_with(|app| {
             add_walking(app);
-            app.add_plugins((
-                HistoryPlugin,
-                TopBarPlugin,
-                FramePlugin,
-                SettingsScreenPlugin,
-            ));
+            app.add_plugins((HistoryPlugin, TopBarPlugin, FramePlugin, SheetsPlugin));
         });
         travel(&mut app, &example(place));
         app.update();
-        app.world_mut().resource_mut::<SettingsOpen>().0 = true;
+        app.world_mut().resource_mut::<OpenSheet>().0 = Some(Sheet::Settings);
         app.update();
         app
     }
 
     fn send(app: &mut App, id: &str, kind: EventKind) {
+        send_on::<SettingsScreen>(app, id, kind);
+    }
+
+    fn send_on<T: Component>(app: &mut App, id: &str, kind: EventKind) {
         let mut screens = app
             .world_mut()
-            .query_filtered::<(Entity, &UiRoot), With<SettingsScreen>>();
+            .query_filtered::<(Entity, &UiRoot), With<T>>();
         let (root, ui) = screens.single(app.world()).unwrap();
         let element = find(&ui.tree, id);
         app.world_mut().write_message(Event {
@@ -620,6 +519,33 @@ mod tests {
     }
 
     #[test]
+    fn the_bar_has_a_way_out_of_vr_only_in_vr() {
+        for headset in [XrState::Unavailable, XrState::Idle, XrState::Running] {
+            let mut app = opened("meadow");
+            let (send, restart) = std::sync::mpsc::channel();
+            let mcp_port = None;
+            app.insert_resource(Restart { send, mcp_port });
+            app.insert_resource(headset);
+            app.update();
+            let mut bars = app.world_mut().query_filtered::<&UiRoot, With<TopBar>>();
+            let tree = &bars.single(app.world()).unwrap().tree;
+            let hidden = tree.element(find(tree, "leave_vr")).hidden;
+            assert_eq!(hidden, headset == XrState::Unavailable, "{headset:?}");
+            if !hidden {
+                send_on::<TopBar>(&mut app, "leave_vr", EventKind::Activate);
+                assert_eq!(
+                    crate::parse(restart.try_recv().unwrap()),
+                    Ok(crate::Launch::Client {
+                        address: Some(example("meadow")),
+                        mcp_port,
+                        vr: false,
+                    })
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_vr_preview_is_its_own_setting() {
         let mut app = opened("");
         let on = EventKind::Change(Value::Bool(true));
@@ -643,11 +569,11 @@ mod tests {
         assert_eq!(fly(&app), KeyCode::KeyG);
         send(&mut app, "fly_key", EventKind::Activate);
         tap(&mut app, KeyCode::Escape);
-        assert!(app.world().resource::<SettingsOpen>().0);
+        assert!(app.world().resource::<OpenSheet>().any());
         tap(&mut app, KeyCode::KeyH);
         assert_eq!(fly(&app), KeyCode::KeyG);
         tap(&mut app, KeyCode::Escape);
-        assert!(!app.world().resource::<SettingsOpen>().0);
+        assert!(!app.world().resource::<OpenSheet>().any());
     }
 
     #[test]
@@ -660,7 +586,7 @@ mod tests {
             send(&mut app, "immersive", kind);
             assert_eq!(on(&app), wanted);
         }
-        assert!(app.world().resource::<SettingsOpen>().0);
+        assert!(app.world().resource::<OpenSheet>().any());
         let mut binds = app.world_mut().resource_mut::<Keybinds>();
         assert!(binds.set(Action::Immersive, Keybind::read("G").unwrap()));
         for wanted in [true, false] {
@@ -688,7 +614,7 @@ mod tests {
     #[test]
     fn its_key_opens_and_closes_it_and_can_be_changed() {
         let mut app = opened("");
-        let open = |app: &App| app.world().resource::<SettingsOpen>().0;
+        let open = |app: &App| app.world().resource::<OpenSheet>().any();
         let held = |app: &mut App, key| {
             let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
             keys.press(KeyCode::AltLeft);
@@ -756,6 +682,6 @@ mod tests {
     fn going_somewhere_closes_it() {
         let mut app = opened("");
         travel(&mut app, &example("meadow"));
-        assert!(!app.world().resource::<SettingsOpen>().0);
+        assert!(!app.world().resource::<OpenSheet>().any());
     }
 }

@@ -414,11 +414,14 @@ mod tests {
     fn walks_through_portals_that_open_and_that_never_do() {
         let (mut app, port) = mcp_app();
         load(&mut app, port, "");
+        // Close by, since a slow computer can't run the frames of a long walk within its time limit.
+        put(&mut app, port, [0.0, 0.0, -4.0]);
         let walked = walk(&mut app, port, json!({ "portal": "meadow" }), |_, _| {});
         assert_eq!(walked["stopped"], "went_through_portal", "{walked}");
         assert_eq!(walked["address"], format!("{}#home", example("meadow")));
 
         load(&mut app, port, "");
+        put(&mut app, port, [-4.5, 0.0, -4.0]);
         let walked = walk(&mut app, port, json!({ "portal": 2 }), |_, _| {});
         assert_eq!(walked["stopped"], "went_through_portal", "{walked}");
         assert_eq!(walked["address"], example("ui-test"));

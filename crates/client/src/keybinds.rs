@@ -8,7 +8,7 @@ use bevy_mod_xr::session::{XrState, session_running};
 use crate::added_portals::OpenPortal;
 use crate::places::{Status, Travel};
 use crate::settings::{EnterOpens, Home, Immersive, Saving};
-use crate::settings_screen::SettingsOpen;
+use crate::sheets::{OpenSheet, Sheet};
 
 /// A key, pressed while holding exactly these modifiers.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -295,7 +295,7 @@ pub fn shortcuts(
     mut immersive: ResMut<Immersive>,
     mut saving: ResMut<Saving>,
     mut focus: ResMut<InputFocus>,
-    mut open: ResMut<SettingsOpen>,
+    mut open: ResMut<OpenSheet>,
     mut travel: MessageWriter<Travel>,
     mut portal: MessageWriter<OpenPortal>,
 ) {
@@ -305,7 +305,7 @@ pub fn shortcuts(
         bind.just_pressed(&keys) && !(typing && bind.types())
     };
     if pressed(Action::Settings) {
-        open.0 = !open.0;
+        open.toggle(Sheet::Settings);
         focus.clear();
     }
     if pressed(Action::Home) {

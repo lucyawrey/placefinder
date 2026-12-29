@@ -3,7 +3,11 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod added_portals;
+mod bookmarks;
+mod bookmarks_screen;
 mod bridge;
+mod choices;
+mod controllers;
 mod cuts;
 mod folders;
 mod frame;
@@ -24,11 +28,14 @@ mod portals;
 mod reach;
 mod ready;
 mod recents;
+mod reorder;
 mod restart;
 mod settings;
 mod settings_screen;
+mod sheets;
 mod sky;
 mod source;
+mod steady;
 mod suggestions;
 mod theme;
 mod top_bar;
@@ -117,7 +124,7 @@ fn main() {
         labels::LabelsPlugin,
         sky::SkyPlugin,
         top_bar::TopBarPlugin,
-        settings_screen::SettingsScreenPlugin,
+        sheets::SheetsPlugin,
         frame::FramePlugin,
         mouse_capture::MouseCapturePlugin,
         ui::UiPlugin,
@@ -137,6 +144,7 @@ fn main() {
         }
     }
     app.insert_resource(history::History::read());
+    app.insert_resource(bookmarks::Bookmarks::read());
     app.insert_resource(settings.panels);
     app.insert_resource(settings.portals);
     app.insert_resource(settings.keybinds);

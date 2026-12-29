@@ -1,10 +1,12 @@
 use bevy::prelude::*;
 use serde::Deserialize;
 
-/// The icons in `fonts/Icons.ttf`: Lucide's, by Lucide's names, and the browser's own Portal one.
+/// The icons in `fonts/Icons.ttf`: Lucide's, by Lucide's names, and the browser's own Portal and filled bookmark.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum IconName {
     ArrowRight,
+    Bookmark,
+    BookmarkFilled,
     ChevronDown,
     ChevronLeft,
     ChevronRight,
@@ -12,11 +14,13 @@ pub enum IconName {
     Ghost,
     House,
     Keyboard,
+    LayoutGrid,
     Locate,
     Maximize,
     Menu,
     Minimize,
     Minus,
+    Monitor,
     Navigation,
     Portal,
     Power,
@@ -26,6 +30,7 @@ pub enum IconName {
     Square,
     SquareChevronDown,
     SquareChevronUp,
+    Trash2,
     TriangleAlert,
     X,
 }
@@ -34,6 +39,8 @@ impl IconName {
     pub(crate) fn glyph(self) -> char {
         match self {
             IconName::ArrowRight => '\u{e049}',
+            IconName::Bookmark => '\u{e060}',
+            IconName::BookmarkFilled => '\u{f0002}',
             IconName::ChevronDown => '\u{e06d}',
             IconName::ChevronLeft => '\u{e06e}',
             IconName::ChevronRight => '\u{e06f}',
@@ -41,11 +48,13 @@ impl IconName {
             IconName::Ghost => '\u{e20e}',
             IconName::House => '\u{e0f5}',
             IconName::Keyboard => '\u{e284}',
+            IconName::LayoutGrid => '\u{e0ff}',
             IconName::Locate => '\u{e1da}',
             IconName::Maximize => '\u{e112}',
             IconName::Menu => '\u{e115}',
             IconName::Minimize => '\u{e11a}',
             IconName::Minus => '\u{e11c}',
+            IconName::Monitor => '\u{e11d}',
             IconName::Navigation => '\u{e123}',
             IconName::Portal => '\u{f0001}',
             IconName::Power => '\u{e140}',
@@ -55,6 +64,7 @@ impl IconName {
             IconName::Square => '\u{e167}',
             IconName::SquareChevronDown => '\u{e3cf}',
             IconName::SquareChevronUp => '\u{e3d2}',
+            IconName::Trash2 => '\u{e18e}',
             IconName::TriangleAlert => '\u{e193}',
             IconName::X => '\u{e1b2}',
         }

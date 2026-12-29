@@ -7,8 +7,9 @@ use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBin
 use bevy_mod_openxr::action_set_attaching::OxrAttachActionSet;
 use bevy_mod_openxr::action_set_syncing::{OxrActionSetSyncSet, OxrSyncActionSet};
 use bevy_mod_openxr::openxr_session_running;
+use bevy_mod_openxr::poll_events::{OxrEventHandlerExt, OxrEventIn};
 use bevy_mod_openxr::render::update_views_render_world;
-use bevy_mod_openxr::resources::OxrInstance;
+use bevy_mod_openxr::resources::{OxrInstance, Pipelined};
 use bevy_mod_openxr::session::OxrSession;
 use bevy_mod_openxr::spaces::OxrSpaceLocationFlags;
 use bevy_mod_xr::camera::XrCamera;
@@ -16,19 +17,21 @@ use bevy_mod_xr::session::{
     XrPreDestroySession, XrRenderSystems, XrSessionCreated, XrState, XrTracker, XrTrackingRoot,
     session_available,
 };
-use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
-use std::f32::consts::{FRAC_PI_2, PI};
+use bevy_mod_xr::spaces::XrSpaceSyncSet;
+use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, SessionState, Vector2f};
+use std::f32::consts::PI;
 use std::sync::Arc;
 use ui::{Event, EventKind, UiRoot};
 
+use crate::controllers::{Controller, ControllersPlugin, INDEX, MOTION, TOUCH, VIVE};
 use crate::loading::{Loading, loading};
 use crate::panels::{self, Panel};
 use crate::places::{Arrived, Status};
 use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Showing, Walking};
 use crate::portals::{LastEye, Looks, Portal, Pose};
-use crate::reach::Reaches;
 use crate::settings::PanelSizes;
 use crate::sky;
+use crate::steady::Steady;
 use crate::views::{self, Exit, View, Viewer};
 use crate::vr_ui::{VrScreen, VrUiPlugin, has_page};
 use crate::window_mode;
@@ -38,12 +41,17 @@ pub struct VrPlugin;
 
 impl Plugin for VrPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(VrUiPlugin)
+        // With it, bevy_mod_openxr places the hands a frame later than the time the frame is
+        // shown at, which the eyes use, so guessing further ahead makes them shake.
+        app.world_mut().remove_resource::<Pipelined>();
+        app.add_plugins((VrUiPlugin, ControllersPlugin))
             .init_resource::<Recenter>()
             .init_resource::<SnapTurn>()
             .init_resource::<Room>()
             .add_systems(Startup, unavailable.run_if(not(session_available)))
             .init_resource::<Laser>()
+            .init_resource::<Focused>()
+            .add_oxr_event_handler(note_focus)
             .add_systems(Startup, create_actions.run_if(session_available))
             .add_systems(PostStartup, follow_player)
             .add_systems(Update, ask_recenter.after(window_mode::act))
@@ -54,6 +62,12 @@ impl Plugin for VrPlugin {
                 PreUpdate,
                 sync_actions
                     .before(OxrActionSetSyncSet)
+                    .run_if(openxr_session_running),
+            )
+            .add_systems(
+                PreUpdate,
+                steady_aims
+                    .after(XrSpaceSyncSet)
                     .run_if(openxr_session_running),
             )
             .add_systems(
@@ -96,7 +110,11 @@ impl Plugin for VrPlugin {
             )
             .add_systems(
                 Update,
-                fade.after(views::update_views)
+                (
+                    fade.after(views::update_views),
+                    hold_controllers,
+                    show_controllers,
+                )
                     .run_if(openxr_session_running),
             )
             .add_observer(camera_added);
@@ -200,9 +218,12 @@ const REACH: f32 = 0.25;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
-/// How far the laser reaches when it isn't on the panel, in meters. A placeholder.
-const LASER_REACH: f32 = 2.0;
+/// How far the laser reaches when nothing is in its way, in meters. A placeholder.
+const LASER_REACH: f32 = 50.0;
 const LASER_WIDTH: f32 = 0.003;
+/// The radius of the dot where the laser lands, for each meter to it, so it looks as big from
+/// anywhere. A placeholder.
+const DOT: f32 = 0.005;
 const LASER_COLOR: Color = Color::srgb(0.5, 0.7, 1.0);
 const FLOOR_COLOR: Color = Color::srgb(0.35, 0.35, 0.38);
 /// Half the width of the room for UI-only Places, in meters. A placeholder.
@@ -247,12 +268,21 @@ impl Default for Laser {
     }
 }
 
+/// Whether the player's hands are the app's. While the runtime's own menu is open they're the
+/// menu's, which draws its own controllers and laser.
+#[derive(Resource, Default)]
+struct Focused(bool);
+
 /// A hand's aim, 0 left and 1 right, with its laser beam.
 #[derive(Component)]
 struct Aim(usize);
 
 #[derive(Component)]
 struct Beam;
+
+/// The dot where the laser lands.
+#[derive(Component)]
+struct Dot;
 
 /// The floor of the room a UI-only Place shows in.
 #[derive(Component)]
@@ -264,8 +294,9 @@ struct Head;
 #[derive(Component)]
 struct LeftAim;
 
+/// A hand's grip, 0 left and 1 right.
 #[derive(Component)]
-struct Grip;
+struct Grip(usize);
 
 fn unavailable() {
     error!("{}", place::Text::vr_unavailable.get());
@@ -314,8 +345,6 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
     commands.insert_resource(actions);
 }
 
-const VIVE: &str = "/interaction_profiles/htc/vive_controller";
-
 fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSuggestActionBinding>) {
     // Vive wands have trackpads where the others have thumbsticks. Index has no menu button, so
     // B opens the panel there. Triggers bind to their value, which the runtime thresholds for a
@@ -323,19 +352,19 @@ fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSugges
     // already gives its squeeze a value, so there it's bound to the force.
     for (profile, stick, menu, squeeze) in [
         (
-            "/interaction_profiles/oculus/touch_controller",
+            TOUCH,
             "thumbstick",
             "/user/hand/left/input/menu/click",
             "value",
         ),
         (
-            "/interaction_profiles/valve/index_controller",
+            INDEX,
             "thumbstick",
             "/user/hand/right/input/b/click",
             "force",
         ),
         (
-            "/interaction_profiles/microsoft/motion_controller",
+            MOTION,
             "thumbstick",
             "/user/hand/left/input/menu/click",
             "click",
@@ -424,6 +453,7 @@ fn start(
         .expect("every runtime has a view space");
     commands.spawn((head.0, Head, XrTracker));
     let beam = meshes.add(Cuboid::new(LASER_WIDTH, LASER_WIDTH, 1.0));
+    let dot = meshes.add(Sphere::new(1.0));
     let beam_material = materials.add(StandardMaterial {
         base_color: LASER_COLOR,
         unlit: true,
@@ -433,7 +463,13 @@ fn start(
         let aim = session
             .create_action_space(action, Path::NULL, Isometry3d::IDENTITY)
             .expect("aim is a pose action");
-        let mut aim = commands.spawn((aim, Aim(hand), XrTracker, Visibility::default()));
+        let mut aim = commands.spawn((
+            aim,
+            Aim(hand),
+            Steady::default(),
+            XrTracker,
+            Visibility::default(),
+        ));
         if hand == 0 {
             aim.insert(LeftAim);
         }
@@ -444,29 +480,60 @@ fn start(
             Transform::default(),
             Visibility::Hidden,
         ));
+        aim.with_child((
+            Dot,
+            Mesh3d(dot.clone()),
+            MeshMaterial3d(beam_material.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+        ));
     }
-    // A stand-in controller, lying along the grip's Z axis, which runs through the fist.
-    let mesh = meshes.add(Capsule3d::new(0.02, 0.1));
-    // Unlit, since nothing lights the loading screen's black space.
-    let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.2, 0.2, 0.22),
-        unlit: true,
-        ..default()
-    });
-    for grip in &actions.grips {
+    for (hand, grip) in actions.grips.iter().enumerate() {
         let grip = session
             .create_action_space(grip, Path::NULL, Isometry3d::IDENTITY)
             .expect("grip is a pose action");
-        commands
-            .spawn((grip, Grip, XrTracker, Visibility::default()))
-            .with_child((
-                Reaches,
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
-            ));
+        commands.spawn((
+            grip,
+            Grip(hand),
+            Controller::default(),
+            XrTracker,
+            Visibility::default(),
+        ));
     }
     recenter.0 = true;
+}
+
+fn note_focus(event: OxrEventIn, mut focused: ResMut<Focused>) {
+    if let openxr::Event::SessionStateChanged(change) = *event {
+        focused.0 = change.state() == SessionState::FOCUSED;
+    }
+}
+
+fn show_controllers(focused: Res<Focused>, mut grips: Query<&mut Visibility, With<Grip>>) {
+    for mut grip in &mut grips {
+        grip.set_if_neq(if focused.0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+/// Runtimes give the profile once a controller is on, and it changes when another is picked up.
+fn hold_controllers(
+    actions: Res<Actions>,
+    instance: Res<OxrInstance>,
+    session: Res<OxrSession>,
+    mut grips: Query<(&Grip, &mut Controller)>,
+) {
+    for (grip, mut controller) in &mut grips {
+        let profile = session
+            .current_interaction_profile(actions.hands[grip.0])
+            .ok()
+            .filter(|profile| *profile != Path::NULL)
+            .and_then(|profile| instance.path_to_string(profile).ok());
+        controller.set_if_neq(Controller::new(&profile.unwrap_or_default(), grip.0));
+    }
 }
 
 /// A session that restarts, as when a headset's stream drops, runs `start` again.
@@ -874,17 +941,35 @@ fn resize_panel(
     }
 }
 
+fn steady_aims(time: Res<Time<Real>>, mut aims: Query<(&mut Transform, &mut Steady)>) {
+    for (mut aim, mut steady) in &mut aims {
+        aim.rotation = steady.follow(aim.rotation, time.delta_secs());
+    }
+}
+
 /// Points the laser from the hand whose trigger was pressed last. Its trigger presses, and its
 /// grip is the right button.
 fn point(
     actions: Res<Actions>,
     session: Res<OxrSession>,
+    focused: Res<Focused>,
     mut laser: ResMut<Laser>,
     mut panel: ResMut<Panel>,
     mut pointer: MessageWriter<PointerInput>,
-    aims: Query<(&GlobalTransform, &Aim, &Children)>,
+    collision: Res<Collision>,
+    player: Single<&Transform, With<Player>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    aims: Query<(&Transform, &Aim, &Children)>,
     quads: Query<&GlobalTransform>,
-    mut beams: Query<(&mut Transform, &mut Visibility), With<Beam>>,
+    mut beams: Query<
+        (&mut Transform, &mut Visibility, Has<Dot>),
+        (
+            Or<(With<Beam>, With<Dot>)>,
+            Without<Aim>,
+            Without<Player>,
+            Without<XrTrackingRoot>,
+        ),
+    >,
 ) {
     for (hand, select) in actions.select.iter().enumerate() {
         if pressed(select, &session) && hand != laser.hand {
@@ -894,24 +979,37 @@ fn point(
     }
     let mut hit = None;
     for (aim, Aim(hand), children) in &aims {
-        let active = *hand == laser.hand && panel.open;
+        let active = *hand == laser.hand && panel.open && focused.0;
+        let mut reach = LASER_REACH;
         if active {
+            // Its `GlobalTransform` is last frame's.
+            let aim = player.mul_transform(**root).mul_transform(*aim);
             hit = quads
                 .get(panel.quad)
                 .ok()
-                .and_then(|quad| panels::hit(quad, aim.translation(), *aim.forward()));
+                .and_then(|quad| panels::hit(quad, aim.translation, *aim.forward()));
+            if let Some((_, distance)) = hit {
+                reach = distance;
+            } else if let Collision::Built(world) = &*collision {
+                let end = aim.translation + aim.forward() * LASER_REACH;
+                reach -= world.blocked(aim.translation, end);
+            }
         }
-        let reach = hit.map_or(LASER_REACH, |(_, distance)| distance);
         for child in children {
-            if let Ok((mut transform, mut visibility)) = beams.get_mut(*child) {
-                *visibility = if active {
+            if let Ok((mut transform, mut visibility, dot)) = beams.get_mut(*child) {
+                *visibility = if active && (!dot || reach < LASER_REACH) {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
                 };
                 // The beam runs along the aim's -Z, from the hand to where it lands.
-                transform.translation = Vec3::NEG_Z * reach / 2.0;
-                transform.scale = Vec3::new(1.0, 1.0, reach);
+                if dot {
+                    transform.translation = Vec3::NEG_Z * reach;
+                    transform.scale = Vec3::splat(DOT * reach);
+                } else {
+                    transform.translation = Vec3::NEG_Z * reach / 2.0;
+                    transform.scale = Vec3::new(1.0, 1.0, reach);
+                }
             }
         }
     }
