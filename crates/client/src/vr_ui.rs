@@ -170,9 +170,14 @@ fn act(
     status: Res<Status>,
     mut panel: ResMut<Panel>,
     mut sheet: ResMut<OpenSheet>,
+    mut last_sheet: Local<Option<Sheet>>,
     mut pointer: MessageWriter<PointerInput>,
 ) {
     let (root, ui) = *menu;
+    if sheet.0 != *last_sheet {
+        // Asked for in the window, as what's asked for below is already in `last_sheet`.
+        panel.sheet = false;
+    }
     let mut back = !opened.is_empty();
     for event in events.read().filter(|e| e.root == root) {
         if event.kind != EventKind::Activate {
@@ -184,7 +189,10 @@ fn act(
                 sheet.0 = Some(Sheet::Settings);
                 panel.sheet = true;
             }
-            "all_bookmarks" => panel.sheet = true,
+            "all_bookmarks" => {
+                sheet.0 = Some(Sheet::Bookmarks);
+                panel.sheet = true;
+            }
             _ => {}
         }
     }
@@ -200,6 +208,7 @@ fn act(
     if panel.sheet && !sheet.any() {
         panel.sheet = false;
     }
+    *last_sheet = sheet.0;
 }
 
 /// Whether the current Place is only a page, which the panel then shows.
@@ -344,6 +353,13 @@ mod tests {
         press::<TopBar>(&mut app, "settings");
         assert!(app.world().resource::<OpenSheet>().any() && !on_panel::<SettingsScreen>(&mut app));
         assert!(shown::<PanelMenu>(&mut app));
+
+        press::<TopBar>(&mut app, "settings");
+        press::<PanelMenu>(&mut app, "all_bookmarks");
+        assert!(on_panel::<BookmarksScreen>(&mut app));
+        press::<TopBar>(&mut app, "settings");
+        assert!(shown::<SettingsScreen>(&mut app) && !on_panel::<SettingsScreen>(&mut app));
+        assert!(shown::<PanelMenu>(&mut app));
     }
 
     #[test]
@@ -424,9 +440,22 @@ mod tests {
                 .clone()
         };
         assert_eq!(first(&app), addresses[1]);
-        laser(&mut app, from, false);
-        laser(&mut app, from, true);
-        laser(&mut app, to, true);
+        let hold = |app: &mut App| {
+            laser(app, from, false);
+            laser(app, from, true);
+            laser(app, to, true);
+        };
+        hold(&mut app);
+        let close = |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
+            panel.close(&mut pointer);
+        };
+        app.world_mut().run_system_once(close).unwrap();
+        (0..3).for_each(|_| app.update());
+        assert_eq!(first(&app), addresses[1], "closing the panel moves nothing");
+
+        app.world_mut().resource_mut::<Panel>().open = true;
+        (0..3).for_each(|_| app.update());
+        hold(&mut app);
         laser(&mut app, to, false);
         assert_eq!(first(&app), addresses[0]);
         assert!(app.world().resource::<Panel>().open);

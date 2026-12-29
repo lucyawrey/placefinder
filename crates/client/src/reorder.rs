@@ -6,6 +6,7 @@ use ui::{Drawn, Event, EventKind, Id};
 
 use crate::bookmarks::Bookmarks;
 use crate::nav;
+use crate::panels::Panel;
 use crate::sheets;
 
 /// Moves a bookmark that's dragged to another's spot, on the shelves and in the full list.
@@ -126,7 +127,8 @@ fn escape(mut roots: Query<&mut Reorder>, mut keys: ResMut<ButtonInput<KeyCode>>
 fn drag(
     mut events: MessageReader<Event>,
     time: Res<Time<Real>>,
-    mut roots: Query<(&Drawn, &Shown, &mut Reorder)>,
+    mut roots: Query<(&Drawn, &Shown, &mut Reorder, Has<UiTargetCamera>)>,
+    panel: Option<Res<Panel>>,
     laid_out: Query<(&ComputedNode, &UiGlobalTransform)>,
     mut scrolls: Query<&mut ScrollPosition>,
     mut transforms: Query<&mut UiTransform>,
@@ -141,8 +143,9 @@ fn drag(
         let area = Rect::from_center_size(transform.translation * scale, node.size() * scale);
         (!node.is_empty()).then_some(area)
     };
+    let closed = panel.is_some_and(|panel| !panel.open);
     for event in events.read() {
-        let Ok((drawn, shown, mut reorder)) = roots.get_mut(event.root) else {
+        let Ok((drawn, shown, mut reorder, on_panel)) = roots.get_mut(event.root) else {
             continue;
         };
         let scroll = reorder.scroll.and_then(|id| drawn.scrolled(id));
@@ -174,7 +177,11 @@ fn drag(
             }
             EventKind::Drop => {
                 reorder.ignored = None;
-                if let Some(drag) = reorder.drag.take_if(|drag| drag.is_of(shown)) {
+                // Closing the headset's panel lets go too, which moves nothing.
+                if let Some(drag) = reorder.drag.take()
+                    && drag.is_of(shown)
+                    && !(on_panel && closed)
+                {
                     let (_, to) = drag.landing(scrolled());
                     bookmarks.place(&drag.order[drag.from], to);
                     if reorder.scroll.is_some() {
@@ -187,7 +194,7 @@ fn drag(
             _ => {}
         }
     }
-    for (drawn, shown, mut reorder) in &mut roots {
+    for (drawn, shown, mut reorder, _) in &mut roots {
         let held = reorder.drag.as_ref().is_some_and(|drag| {
             drag.is_of(shown) && drawn.entity(drag.take).and_then(area).is_some()
         });
@@ -423,6 +430,17 @@ mod tests {
         hold(&mut app, from, to);
         let_go(&mut app, to);
         assert_eq!(order(&app), "1230", "it can be dragged again");
+    }
+
+    #[test]
+    fn another_button_pressed_during_a_drag_leaves_it_going() {
+        let mut app = with_list(4);
+        let [zero, three] = [0, 3].map(|n| card::<BookmarksScreen>(&mut app, n));
+        let (from, to) = (middle(&app, zero), middle(&app, three));
+        hold(&mut app, from, to);
+        point(&mut app, to, PointerAction::Press(PointerButton::Secondary));
+        let_go(&mut app, to);
+        assert_eq!(order(&app), "1230");
     }
 
     #[test]

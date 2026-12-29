@@ -1405,7 +1405,9 @@ const CONTROLLER_DRAG: f32 = 24.0;
 
 fn note_press(press: On<PointerPress>, mut last: ResMut<LastPress>, mut dragged: ResMut<Dragged>) {
     last.0 = Some(press.button);
-    dragged.0 = None;
+    if press.button == PointerButton::Primary {
+        dragged.0 = None;
+    }
 }
 
 /// Bevy presses buttons with any mouse button. Undone right away, it neither shows nor activates.
@@ -1516,7 +1518,8 @@ fn drop(
     mut dragged: ResMut<Dragged>,
     mut events: MessageWriter<Event>,
 ) {
-    if dragged.0 == Some(end.entity)
+    if end.button == PointerButton::Primary
+        && dragged.0 == Some(end.entity)
         && let Ok(draws) = drawn.get(end.entity)
     {
         dragged.0 = None;
