@@ -16,6 +16,7 @@ use crate::settings::{
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
+use crate::top_bar::TopBar;
 
 /// The settings, on a sheet over the dimmed Place, drawn by the UI system from
 /// `settings_screen.cml`.
@@ -156,7 +157,7 @@ fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
 /// Starts the app again in VR or on the desktop when asked, where the player is.
 fn restart(
     mut events: MessageReader<Event>,
-    screen: Single<(Entity, &UiRoot), With<SettingsScreen>>,
+    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<TopBar>)>>,
     status: Res<Status>,
     last: Res<LastPlace>,
     restart: Res<Restart>,
@@ -164,11 +165,11 @@ fn restart(
     mut saving: ResMut<Saving>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    let (root, ui) = *screen;
     let asked = events.read().any(|e| {
-        e.root == root
-            && e.kind == EventKind::Activate
-            && ui.tree.element(e.element).id == "restart"
+        e.kind == EventKind::Activate
+            && roots.get(e.root).is_ok_and(|ui| {
+                ["restart", "leave_vr"].contains(&ui.tree.element(e.element).id.as_str())
+            })
     });
     if asked {
         // Starting at the last Place also puts the player back where they stood.
@@ -466,9 +467,13 @@ mod tests {
     }
 
     fn send(app: &mut App, id: &str, kind: EventKind) {
+        send_on::<SettingsScreen>(app, id, kind);
+    }
+
+    fn send_on<T: Component>(app: &mut App, id: &str, kind: EventKind) {
         let mut screens = app
             .world_mut()
-            .query_filtered::<(Entity, &UiRoot), With<SettingsScreen>>();
+            .query_filtered::<(Entity, &UiRoot), With<T>>();
         let (root, ui) = screens.single(app.world()).unwrap();
         let element = find(&ui.tree, id);
         app.world_mut().write_message(Event {
@@ -510,6 +515,33 @@ mod tests {
                     vr: headset != Some(XrState::Running),
                 })
             );
+        }
+    }
+
+    #[test]
+    fn the_bar_has_a_way_out_of_vr_only_in_vr() {
+        for headset in [XrState::Unavailable, XrState::Idle, XrState::Running] {
+            let mut app = opened("meadow");
+            let (send, restart) = std::sync::mpsc::channel();
+            let mcp_port = None;
+            app.insert_resource(Restart { send, mcp_port });
+            app.insert_resource(headset);
+            app.update();
+            let mut bars = app.world_mut().query_filtered::<&UiRoot, With<TopBar>>();
+            let tree = &bars.single(app.world()).unwrap().tree;
+            let hidden = tree.element(find(tree, "leave_vr")).hidden;
+            assert_eq!(hidden, headset == XrState::Unavailable, "{headset:?}");
+            if !hidden {
+                send_on::<TopBar>(&mut app, "leave_vr", EventKind::Activate);
+                assert_eq!(
+                    crate::parse(restart.try_recv().unwrap()),
+                    Ok(crate::Launch::Client {
+                        address: Some(example("meadow")),
+                        mcp_port,
+                        vr: false,
+                    })
+                );
+            }
         }
     }
 

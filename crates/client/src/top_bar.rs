@@ -2,6 +2,7 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use bevy::window::PrimaryWindow;
+use bevy_mod_xr::session::XrState;
 use place::Text;
 use ui::{Drawn, Element, IconName, Id, Kind, Tree, UiRoot};
 
@@ -9,6 +10,7 @@ use crate::frame::edge;
 use crate::nav::{Nav, NavPlugin, change, find, read, set_tooltips};
 use crate::player::{Mode, Player};
 use crate::recents::Shelves;
+use crate::restart::in_vr;
 use crate::settings::EnterOpens;
 use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::{ThemeFonts, green_islands};
@@ -48,10 +50,11 @@ pub struct Pieces(pub Vec<Id>);
 pub struct TopBar;
 
 /// The address's piece, in logical pixels, the most that the pieces beside it take, and what the
-/// flying badge adds to that.
+/// flying badge or one more button adds to that.
 pub const ADDRESS_WIDTH: f32 = 560.0;
 const BESIDE_ADDRESS: f32 = 436.0;
 const BADGE: f32 = 90.0;
+const BUTTON: f32 = 32.0;
 /// A Place's card under the address, in logical pixels.
 const CARD: f32 = 104.0;
 /// How much narrower the shelves are than the address they drop down from, in logical pixels.
@@ -67,6 +70,7 @@ fn spawn(mut commands: Commands) {
             ("portals", Text::portals_or_go),
             ("settings", Text::settings),
             ("mode", Text::immersive_mode),
+            ("leave_vr", Text::restart_on_desktop),
         ],
     );
     let pieces = [
@@ -107,6 +111,7 @@ fn spawn(mut commands: Commands) {
 fn show(
     bar: Single<(&mut UiRoot, &mut Node, &mut Shelves), With<TopBar>>,
     immersive: IsImmersive,
+    headset: Option<Res<XrState>>,
     player: Option<Single<&Player>>,
     sheet: Res<OpenSheet>,
     enter: Res<EnterOpens>,
@@ -127,7 +132,14 @@ fn show(
         change(tree, id, to);
     };
     let badge = if mode == Mode::Walking { 0.0 } else { BADGE };
-    let width = (window.width() - BESIDE_ADDRESS - badge).clamp(0.0, ADDRESS_WIDTH);
+    let in_vr = in_vr(headset);
+    // Both the ways out of VR and into immersive mode show while the headset isn't in use.
+    let button = if in_vr && !immersive.in_headset() {
+        BUTTON
+    } else {
+        0.0
+    };
+    let width = (window.width() - BESIDE_ADDRESS - badge - button).clamp(0.0, ADDRESS_WIDTH);
     set("middle", &|e| e.width = Some(ui::Length::Px(width)));
     shelves.room = width - AROUND_SHELVES;
     let noclip = mode == Mode::Noclip;
@@ -151,6 +163,7 @@ fn show(
     });
     // The window is always in browser mode in VR.
     set("mode", &|e| e.hidden = immersive.in_headset());
+    set("leave_vr", &|e| e.hidden = !in_vr);
     show_on(tree, "settings", sheet.is(Sheet::Settings));
     show_on(tree, "portals", enter.0);
 }
