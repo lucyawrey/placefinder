@@ -72,12 +72,12 @@ pub struct SettingsScreen {
     bad_home: Option<String>,
 }
 
-/// The buttons that show and change keys: each action's first and second, and the id. Walking has
-/// one key each way.
+/// The buttons that show and change keys: each action's first and second, and the id. Walking and
+/// jumping have one.
 fn key_buttons() -> impl Iterator<Item = (Action, usize, String)> {
     use Action::*;
     Action::ALL.into_iter().flat_map(|action| {
-        let one = matches!(action, WalkForward | WalkBack | WalkLeft | WalkRight);
+        let one = matches!(action, WalkForward | WalkBack | WalkLeft | WalkRight | Jump);
         let first = (action, 0, action.field().to_string());
         let second = (!one).then(|| (action, 1, format!("{}_2", action.field())));
         std::iter::once(first).chain(second)
@@ -91,17 +91,16 @@ fn read() -> Tree {
     tree.update(title, |e| e.text = Text::settings.get().into());
     let done = find(&tree, "done");
     tree.update(done, |e| e.tooltip = Text::close_settings.get().into());
-    for (_, _, id) in key_buttons() {
-        let id = find(&tree, &id);
-        tree.update(id, |e| e.tooltip = Text::change_key.get().into());
-    }
     for (id, text) in [
         ("mode_name", Text::window_modes),
         ("enter_name", Text::what_enter_does),
         ("enter_goes", Text::go_there),
         ("enter_opens", Text::open_portal),
         ("keys_for_moving_label", Text::keys_for_moving),
-        ("walk_label", Text::walk),
+        ("walk_forward_label", Text::walk_forward),
+        ("walk_back_label", Text::walk_back),
+        ("walk_left_label", Text::walk_left),
+        ("walk_right_label", Text::walk_right),
         ("jump_label", Text::jump),
         ("fly_up_label", Text::fly_up),
         ("fly_down_label", Text::fly_down),
@@ -431,9 +430,19 @@ fn show(
         let bind = binds.get(action)[which];
         set(&id, &|e| {
             e.hidden = which == 1 && binds.get(action)[0].is_none();
+            // Without a key, it's a button that adds one, not a key called +.
+            e.background = Some(match bind {
+                Some(_) => Token::Background,
+                None => Token::Clear,
+            });
+            e.tooltip = match bind {
+                Some(_) => Text::change_key.get().into(),
+                None => Text::add_key.get().into(),
+            };
             e.border_color = Some(if hearing { Token::Accent } else { Token::Line });
         });
         set(&format!("{id}_shown"), &|e| {
+            e.color = bind.is_none().then_some(Token::Muted);
             e.text = match hearing {
                 true => "…".into(),
                 false => bind.map_or_else(|| "+".into(), |bind| bind.to_string()),

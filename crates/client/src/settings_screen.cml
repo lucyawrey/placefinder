@@ -30,20 +30,29 @@
               <Box direction=Horizontal align=Center height=Px(44.0)><Box width=Px(16.0)/><Text id="keys_for_moving_label" bold=true/></Box>
               <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
-                <Text id="walk_label"/>
-                <Box direction=Horizontal gap=S>
-                  <Box id="walk_forward_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_forward_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
-                  <Box id="walk_left_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_left_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
-                  <Box id="walk_back_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_back_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
-                  <Box id="walk_right_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_right_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
-                </Box>
+                <Text id="walk_forward_label"/>
+                <Box id="walk_forward_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_forward_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="walk_back_label"/>
+                <Box id="walk_back_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_back_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="walk_left_label"/>
+                <Box id="walk_left_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_left_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="walk_right_label"/>
+                <Box id="walk_right_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="walk_right_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
                 <Text id="jump_label"/>
                 <Box direction=Horizontal gap=S>
                   <Box id="jump_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="jump_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
-                  <Box id="jump_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="jump_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
                 </Box>
               </Box>
               <Box height=Px(1.0) background=Line/>
