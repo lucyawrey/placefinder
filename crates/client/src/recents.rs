@@ -37,7 +37,7 @@ impl Plugin for RecentsPlugin {
 }
 
 /// The most cards on a shelf.
-const SHOWN: usize = 5;
+const SHOWN: usize = 6;
 /// A shelf's gaps, and what's around its cards' frames, in logical pixels.
 const AROUND: f32 = 8.0;
 /// The room a character of a card's name takes, in logical pixels.

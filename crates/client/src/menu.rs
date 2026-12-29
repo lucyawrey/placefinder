@@ -52,19 +52,19 @@ const BUTTONS: [&str; 5] = ["back_to_place", "settings", "mode", "fullscreen", "
 const BUTTON: f32 = 132.0;
 const AROUND_BUTTONS: f32 = 60.0;
 /// A Place's card, in logical pixels.
-const CARD: f32 = 124.0;
+const CARD: f32 = 104.0;
 /// What's beside the address in its piece, and around the shelves in theirs, in logical pixels.
 const BESIDE_IN_PIECE: f32 = 132.0;
 const AROUND_SHELVES: f32 = 34.0;
 /// The least height of a window with room for both shelves, and for one, in logical pixels.
-const ROOM_FOR_SHELVES: f32 = 690.0;
-const ROOM_FOR_SHELF: f32 = 480.0;
+const ROOM_FOR_SHELVES: f32 = 610.0;
+const ROOM_FOR_SHELF: f32 = 430.0;
 /// The room the window's buttons take from the window's right edge, in logical pixels.
 const WINDOW_BUTTONS: f32 = 260.0;
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("menu.cml", include_str!("menu.cml"));
-    let nav = Nav::add(&mut tree, "menu_cards", CARD, false, false, 50);
+    let nav = Nav::add(&mut tree, "menu_cards", CARD, true, false, 50);
     fill(
         &mut tree,
         &[
@@ -247,7 +247,7 @@ pub(crate) mod tests {
     use bevy::input::keyboard::Key;
     use bevy::input::mouse::MouseButtonInput;
     use bevy::input_focus::FocusCause;
-    use bevy::window::WindowEvent;
+    use bevy::window::{WindowEvent, WindowResized};
 
     use super::*;
     use crate::added_portals::AddedPortalsPlugin;
@@ -390,17 +390,15 @@ pub(crate) mod tests {
         assert_eq!(state(&mut app), (true, false, false));
     }
 
-    #[test]
-    fn a_click_on_the_shelves_reaches_them_and_not_the_place() {
-        let mut app = exploring(true);
-        escape(&mut app);
+    /// Clicks an element of the menu, as the system reports it, and gives back what draws it.
+    fn click_on(app: &mut App, id: &str) -> Entity {
         (0..2).for_each(|_| app.update());
         let mut menus = (app.world_mut()).query_filtered::<(&UiRoot, &Drawn), With<Menu>>();
         let (ui, drawn) = menus.single(app.world()).unwrap();
-        let card = drawn.entity(find(&ui.tree, "all_bookmarks")).unwrap();
+        let clicked = drawn.entity(find(&ui.tree, id)).unwrap();
         let (node, transform) = (
-            app.world().get::<ComputedNode>(card).unwrap(),
-            app.world().get::<UiGlobalTransform>(card).unwrap(),
+            app.world().get::<ComputedNode>(clicked).unwrap(),
+            app.world().get::<UiGlobalTransform>(clicked).unwrap(),
         );
         let at = transform.translation * node.inverse_scale_factor();
         let mut windows = app.world_mut().query::<(Entity, &mut Window)>();
@@ -424,8 +422,33 @@ pub(crate) mod tests {
             app.update();
         }
         app.update();
+        clicked
+    }
+
+    #[test]
+    fn a_click_on_the_shelves_reaches_them_and_not_the_place() {
+        let mut app = exploring(true);
+        escape(&mut app);
+        click_on(&mut app, "all_bookmarks");
         assert!(app.world().resource::<OpenSheet>().is(Sheet::Bookmarks));
         assert!(app.world().resource::<MenuOpen>().0);
+    }
+
+    #[test]
+    fn a_click_on_the_address_reaches_it_level_with_the_window_buttons() {
+        let mut app = exploring(true);
+        let mut windows = app.world_mut().query::<(Entity, &mut Window)>();
+        let (window, mut resized) = windows.single_mut(app.world_mut()).unwrap();
+        let (width, height) = (1280.0, ROOM_FOR_SHELF);
+        resized.resolution.set(width, height);
+        app.world_mut().write_message(WindowResized {
+            window,
+            width,
+            height,
+        });
+        escape(&mut app);
+        let address = click_on(&mut app, "address");
+        assert_eq!(app.world().resource::<InputFocus>().get(), Some(address));
     }
 
     #[test]

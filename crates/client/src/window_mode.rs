@@ -276,13 +276,13 @@ fn show(
     set("lights_room", &|e| e.hidden = !beside_lights);
     show_on(tree, "settings", sheet.is(Sheet::Settings));
     show_on(tree, "portals", enter.0);
-    let all = tree.root();
-    change(tree, all, |e| {
-        e.justify = Some(match beside_lights {
-            true => ui::Justify::Start,
-            false => ui::Justify::End,
-        });
-    });
+    let justify = match beside_lights && !status.captures_mouse() {
+        true => JustifyContent::Start,
+        false => JustifyContent::End,
+    };
+    if node.justify_content != justify {
+        node.justify_content = justify;
+    }
 }
 
 /// Says for a moment that Escape opens the menu, once the player looks around in a Place they just
