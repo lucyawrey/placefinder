@@ -28,14 +28,14 @@ open_portal = "Open Portal"
 portals_or_go = "Toggle Travel Mode"
 
 // Bookmarks, and the recent Places above them
-add_bookmark = "[adds a bookmark here]"
-remove_bookmark = "[removes the bookmark here]"
-recent_places = "[recent]"
-bookmarks = "[bookmarks]"
-all_bookmarks = "[all bookmarks]"
-bookmarks_title = "[bookmarks title]"
-no_bookmarks = "[no bookmarks yet, and how to add one]"
-delete_bookmark = "[removes this bookmark]"
+add_bookmark = "Bookmark Place"
+remove_bookmark = "Remove Bookmark"
+recent_places = "Recent Places"
+bookmarks = "Bookmarks"
+all_bookmarks = "All Bookmarks"
+bookmarks_title = "Bookmarks"
+no_bookmarks = "No bookmarked Places yet."
+delete_bookmark = "Remove Bookmark"
 
 // Immersive mode and its menu
 browser_mode = "Browser Mode"
