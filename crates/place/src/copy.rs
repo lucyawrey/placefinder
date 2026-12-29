@@ -100,6 +100,8 @@ texts! {
     bookmarks_title,
     no_bookmarks,
     delete_bookmark,
+    bookmark_forward,
+    bookmark_back,
     port_too_large,
     vr_unavailable,
     unknown_argument,

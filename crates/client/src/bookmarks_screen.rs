@@ -1,14 +1,17 @@
+use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use place::{Address, Text};
 use ui::{
-    Align, Direction, Element, Event, EventKind, Font, IconName, Id, Kind, Length, Signal, Space,
-    TextSize, Tree, UiRoot,
+    Align, Direction, DrawUi, Drawn, Element, Event, EventKind, Font, IconName, Id, Kind, Length,
+    Signal, Space, TextSize, Tree, UiRoot,
 };
 
 use crate::bookmarks::Bookmarks;
+use crate::choices::{self, Choices};
 use crate::history::Named;
-use crate::nav::{self, Visit, change, find};
+use crate::nav::{self, To, Visit, change, find};
 use crate::recents::{Frames, add_picture};
+use crate::reorder::{Reorder, Shown, Spot};
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{ADDRESS, LONGEST_NAME, short};
 
@@ -17,12 +20,11 @@ pub struct BookmarksScreenPlugin;
 
 impl Plugin for BookmarksScreenPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<Visit>()
-            .init_resource::<Bookmarks>()
+        app.init_resource::<Bookmarks>()
             .add_systems(Startup, spawn)
             .add_systems(Update, act.before(nav::act))
             // Rows go only once everything that looks up a pressed element has.
-            .add_systems(PostUpdate, show);
+            .add_systems(PostUpdate, show.before(DrawUi));
     }
 }
 
@@ -44,8 +46,8 @@ struct Column {
 }
 
 fn spawn(mut commands: Commands) {
-    let mut tree = ui::read("bookmarks_screen.cml", include_str!("bookmarks_screen.cml"))
-        .expect("the bookmarks' file reads");
+    let mut tree = nav::read("bookmarks_screen.cml", include_str!("bookmarks_screen.cml"));
+    choices::fill(&mut tree);
     for (id, text) in [
         ("title", Text::bookmarks_title),
         ("none_text", Text::no_bookmarks),
@@ -60,10 +62,14 @@ fn spawn(mut commands: Commands) {
         tree.list(column, items, Named::line, add_row);
         Column { column, items }
     });
+    let reorder = Reorder::scrolling(find(&tree, "all"));
     commands.spawn((
         sheets::root("Bookmarks", Sheet::Bookmarks, tree),
         BookmarksScreen { columns },
         Frames::default(),
+        Choices::default(),
+        Shown::default(),
+        reorder,
     ));
 }
 
@@ -93,6 +99,7 @@ fn add_row(tree: &mut Tree, column: Id, bookmark: &Named) -> Id {
         row,
         Element {
             tooltip: address.clone(),
+            draggable: true,
             grow: true,
             height: Some(Length::Px(ROW)),
             padding: Some(Space::Px((ROW - PICTURE.y) / 2.0)),
@@ -172,34 +179,42 @@ impl BookmarksScreen {
 
 fn act(
     mut events: MessageReader<Event>,
-    screen: Single<(Entity, &UiRoot, &BookmarksScreen)>,
+    screen: Single<(Entity, &UiRoot, &Drawn, &BookmarksScreen, &mut Choices)>,
+    mut focus: ResMut<InputFocus>,
     mut bookmarks: ResMut<Bookmarks>,
     mut visit: MessageWriter<Visit>,
 ) {
-    let (root, ui, screen) = *screen;
-    for event in events.read() {
-        if event.root != root || event.kind != EventKind::Activate {
-            continue;
-        }
+    let (root, ui, drawn, screen, mut choices) = screen.into_inner();
+    for event in events.read().filter(|e| e.root == root) {
         for (address, [take, remove]) in screen.rows(&ui.tree) {
-            if event.element == take {
-                visit.write(Visit(address.clone()));
-            } else if event.element == remove {
-                bookmarks.remove(address);
+            let to = || To::again(address.to_string());
+            match event.kind {
+                EventKind::Activate if event.element == take => {
+                    visit.write(Visit {
+                        to: to(),
+                        ask: None,
+                    });
+                }
+                EventKind::Activate if event.element == remove => bookmarks.remove(address),
+                EventKind::RightClick(at) if event.element == take => {
+                    let menu = (&ui.tree, drawn, &mut *focus);
+                    choices.open(to(), at, false, Some(address.clone()), menu);
+                }
+                _ => {}
             }
         }
     }
 }
 
 fn show(
-    screen: Single<(&mut UiRoot, &BookmarksScreen, &mut Frames)>,
+    screen: Single<(&mut UiRoot, &BookmarksScreen, &mut Frames, &mut Shown)>,
     open: Res<OpenSheet>,
     bookmarks: Res<Bookmarks>,
 ) {
     if !open.is(Sheet::Bookmarks) {
         return;
     }
-    let (mut ui, screen, mut frames) = screen.into_inner();
+    let (mut ui, screen, mut frames, mut shown) = screen.into_inner();
     let tree = &mut ui.tree;
     let width = tree.element(find(tree, "sheet")).width;
     let two = !matches!(width, Some(Length::Px(width)) if width < TWO_COLUMNS);
@@ -224,6 +239,15 @@ fn show(
     frames.0 = rows
         .map(|(address, [take, _])| (tree.children(take)[0], address.clone()))
         .collect();
+    let rows = screen.rows(tree).map(|(address, [take, _])| Spot {
+        take,
+        moves: tree.parent(take).expect("a row"),
+        address: address.clone(),
+    });
+    shown.0 = rows.collect();
+    shown
+        .0
+        .sort_by_key(|spot| bookmarks.position(&spot.address));
 }
 
 #[cfg(test)]

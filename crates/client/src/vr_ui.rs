@@ -271,11 +271,13 @@ mod tests {
     use ui::Drawn;
 
     use super::*;
+    use crate::bookmarks::Bookmarks;
     use crate::bookmarks_screen::BookmarksScreen;
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
     use crate::mouse_capture::{Capture, MouseCapturePlugin};
     use crate::places::tests::{add_walking, app_with, example, tap, travel};
+    use crate::reorder::Shown;
     use crate::settings::{Immersive, PanelSizes};
     use crate::settings_screen::SettingsScreen;
     use crate::sheets::SheetsPlugin;
@@ -365,6 +367,22 @@ mod tests {
         assert!(shown::<PanelMenu>(&mut app));
     }
 
+    /// Points the laser at a pixel on the panel, with its trigger held or not.
+    fn laser(app: &mut App, at: Vec2, press: bool) {
+        app.world_mut()
+            .run_system_once(
+                move |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
+                    panel.point(Some(at), &mut pointer);
+                    match press {
+                        true => panel.press(PointerButton::Primary, &mut pointer),
+                        false => panel.release(&mut pointer),
+                    }
+                },
+            )
+            .unwrap();
+        (0..3).for_each(|_| app.update());
+    }
+
     #[test]
     fn the_laser_hovers_and_presses_the_menus_buttons() {
         let mut app = in_headset("");
@@ -375,25 +393,43 @@ mod tests {
         let button = drawn.entity(find(&ui.tree, "back_to_place")).unwrap();
         let at = app.world().get::<UiGlobalTransform>(button).unwrap();
         let at = at.translation;
-        let laser = |app: &mut App, press: bool| {
-            app.world_mut()
-                .run_system_once(
-                    move |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
-                        panel.point(Some(at), &mut pointer);
-                        match press {
-                            true => panel.press(PointerButton::Primary, &mut pointer),
-                            false => panel.release(&mut pointer),
-                        }
-                    },
-                )
-                .unwrap();
-            (0..3).for_each(|_| app.update());
-        };
-        laser(&mut app, false);
+        laser(&mut app, at, false);
         assert!(app.world().get::<Hovered>(button).unwrap().get());
-        laser(&mut app, true);
-        laser(&mut app, false);
+        laser(&mut app, at, true);
+        laser(&mut app, at, false);
         assert!(!app.world().resource::<Panel>().open);
+    }
+
+    #[test]
+    fn the_laser_drags_a_bookmark_to_another_spot() {
+        let mut app = in_headset("");
+        let addresses = ["a", "b"].map(|name| {
+            let address = place::Address::parse(&format!("place://a.com/{name}")).unwrap();
+            let mut bookmarks = app.world_mut().resource_mut::<Bookmarks>();
+            bookmarks.add(&address, name);
+            address
+        });
+        (0..3).for_each(|_| app.update());
+        let mut menus = app
+            .world_mut()
+            .query_filtered::<(&Drawn, &Shown), With<PanelMenu>>();
+        let (drawn, shown) = menus.single(app.world()).unwrap();
+        let [from, to] = [0, 1].map(|at| {
+            let card = drawn.entity(shown.0[at].take).unwrap();
+            (app.world().get::<UiGlobalTransform>(card).unwrap()).translation
+        });
+        let first = |app: &App| {
+            app.world().resource::<Bookmarks>().list()[0]
+                .address
+                .clone()
+        };
+        assert_eq!(first(&app), addresses[1]);
+        laser(&mut app, from, false);
+        laser(&mut app, from, true);
+        laser(&mut app, to, true);
+        laser(&mut app, to, false);
+        assert_eq!(first(&app), addresses[0]);
+        assert!(app.world().resource::<Panel>().open);
     }
 
     #[test]

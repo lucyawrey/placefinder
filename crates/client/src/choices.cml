@@ -1,4 +1,6 @@
 <Box id="choices" position=Absolute width=Px(220.0) padding=Xs background=Surface border=Px(1.0) border_color=Line radius=Px(17.0) shadow=true>
   <Box id="choose_go" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(36.0) radius=Px(13.0)><Box/><Icon icon=ArrowRight font_size=Px(16.0)/><Text id="choose_go_text"/></Box>
   <Box id="choose_open" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(36.0) radius=Px(13.0)><Box/><Icon icon=Portal font_size=Px(16.0)/><Text id="choose_open_text"/></Box>
+  <Box id="choose_forward" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(36.0) radius=Px(13.0)><Box/><Icon icon=ChevronLeft font_size=Px(16.0)/><Text id="choose_forward_text"/></Box>
+  <Box id="choose_back" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(36.0) radius=Px(13.0)><Box/><Icon icon=ChevronRight font_size=Px(16.0)/><Text id="choose_back_text"/></Box>
 </Box>

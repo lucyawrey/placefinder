@@ -1,18 +1,17 @@
-use bevy::input_focus::{FocusCause, InputFocus};
+use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::EditableText;
-use bevy::ui::ComputedUiRenderTargetInfo;
 use place::{Address, Text};
-use ui::{
-    Color as Token, Drawn, Element, Event, EventKind, IconName, Id, Length, Tree, UiRoot, Value,
-};
+use ui::{Color as Token, Drawn, Element, Event, EventKind, IconName, Id, Tree, UiRoot, Value};
 
 use crate::added_portals::OpenPortal;
 use crate::bookmarks::Bookmarks;
+use crate::choices::{self, Choices, ChoicesPlugin};
 use crate::history::History;
 use crate::places::{Status, Stop, Travel};
 use crate::portals::PlaceNames;
 use crate::recents::{self, Frames, Shelves};
+use crate::reorder::{Reorder, ReorderPlugin, Shown};
 use crate::settings::{EnterOpens, Home};
 use crate::suggestions::{ADDRESS, Ask, LONGEST_NAME, Suggestion, Suggestions, pick, short};
 
@@ -27,16 +26,19 @@ impl Plugin for NavPlugin {
             .init_resource::<Bookmarks>()
             .init_resource::<Home>()
             .init_resource::<EnterOpens>()
-            .add_plugins(recents::RecentsPlugin)
+            .add_plugins((recents::RecentsPlugin, ChoicesPlugin, ReorderPlugin))
             .init_resource::<WasFocused>()
             .add_systems(Update, (leave_input, pick, act, show, move_line).chain())
             .add_systems(Last, note_focus);
     }
 }
 
-/// Asks to go to a bookmark, as Enter would.
+/// Asks to go somewhere or open a Portal to it, or without an `ask`, what Enter would do.
 #[derive(Message)]
-pub struct Visit(pub Address);
+pub struct Visit {
+    pub to: To,
+    pub ask: Option<Ask>,
+}
 
 /// What had focus at the end of the last frame.
 #[derive(Resource, Default)]
@@ -45,12 +47,12 @@ struct WasFocused(Option<Entity>);
 fn note_focus(
     focus: Res<InputFocus>,
     mut was: ResMut<WasFocused>,
-    mut navs: Query<(&UiRoot, &Drawn, &mut Nav, &Suggestions, &Shelves)>,
+    mut navs: Query<(&UiRoot, &Drawn, &mut Nav, &Suggestions, &Shelves, &Choices)>,
 ) {
     was.0 = focus.get();
-    for (ui, drawn, mut nav, list, shelves) in &mut navs {
+    for (ui, drawn, mut nav, list, shelves, choices) in &mut navs {
         nav.was_open =
-            nav.choosing.is_some() || nav.focused(list, shelves, &ui.tree, drawn, &focus);
+            choices.0.is_some() || nav.focused(list, shelves, choices, &ui.tree, drawn, &focus);
     }
 }
 
@@ -88,29 +90,20 @@ pub struct Nav {
     drops_shelves: bool,
     /// How many of the address's characters fit in a suggestion without a name.
     longest_address: usize,
-    choosing: Option<Choosing>,
     /// Whether the address or a right-clicked Place's menu was in use at the end of the last frame.
     pub was_open: bool,
 }
 
-/// A right-clicked Place, with a menu of what to do with it, open while that has focus.
-struct Choosing {
-    to: To,
-    /// Where it was clicked, in the window's logical pixels.
-    at: Vec2,
-    /// Whether it's in what the address drops down, which then stays open.
-    dropped: bool,
-}
-
 /// Somewhere picked or typed.
-struct To {
+#[derive(Clone)]
+pub struct To {
     address: String,
     /// Whether it loads again when the player is already there.
     again: bool,
 }
 
 impl To {
-    fn again(address: String) -> To {
+    pub fn again(address: String) -> To {
         To {
             address,
             again: true,
@@ -136,9 +129,6 @@ impl To {
         })
     }
 }
-
-/// The menu's size, in logical pixels.
-const CHOICES: Vec2 = Vec2::new(220.0, 82.0);
 
 pub fn find(tree: &Tree, id: &str) -> Id {
     tree.find(id)
@@ -187,7 +177,7 @@ impl Nav {
         close: bool,
         drops_shelves: bool,
         longest_address: usize,
-    ) -> (Nav, Suggestions, Shelves, Frames) {
+    ) -> (Nav, Suggestions, Shelves, Frames, Choices, Shown, Reorder) {
         set_tooltips(
             tree,
             &[
@@ -197,14 +187,9 @@ impl Nav {
                 ("why", Text::why_failed),
             ],
         );
-        for (id, text) in [
-            ("again_text", Text::try_again),
-            ("choose_go_text", Text::go_there),
-            ("choose_open_text", Text::open_portal),
-        ] {
-            let id = find(tree, id);
-            tree.update(id, |e| e.text = text.get().into());
-        }
+        choices::fill(tree);
+        let again = find(tree, "again_text");
+        tree.update(again, |e| e.text = Text::try_again.get().into());
         let list = ["address", "suggestions", "suggested"];
         let list = Suggestions::add(tree, list, 44.0);
         let shelves = Shelves::add(tree, shelves, width, close);
@@ -213,10 +198,17 @@ impl Nav {
             typed: None,
             drops_shelves,
             longest_address,
-            choosing: None,
             was_open: false,
         };
-        (nav, list, shelves, Frames::default())
+        (
+            nav,
+            list,
+            shelves,
+            Frames::default(),
+            Choices::default(),
+            Shown::default(),
+            Reorder::default(),
+        )
     }
 
     /// Whether the address or what it drops down has focus.
@@ -224,13 +216,14 @@ impl Nav {
         &self,
         list: &Suggestions,
         shelves: &Shelves,
+        choices: &Choices,
         tree: &Tree,
         drawn: &Drawn,
         focus: &InputFocus,
     ) -> bool {
         list.focused(drawn, focus)
             || (self.drops_shelves && shelves.focused(tree, drawn, focus))
-            || self.choosing.as_ref().is_some_and(|c| c.dropped)
+            || choices.0.as_ref().is_some_and(|c| c.dropped)
     }
 }
 
@@ -250,7 +243,7 @@ impl EnterOpens {
 }
 
 /// Whether Portals can be opened in the current Place: only in one with a scene.
-fn can_open(status: &Status) -> bool {
+pub fn can_open(status: &Status) -> bool {
     (status.current.as_ref()).is_some_and(|c| c.manifest.scene.is_some())
 }
 
@@ -272,6 +265,7 @@ pub fn act(
         &mut Nav,
         &mut Suggestions,
         &Shelves,
+        &mut Choices,
     )>,
     mut status: ResMut<Status>,
     history: Res<History>,
@@ -291,11 +285,11 @@ pub fn act(
     };
     let mut go = None;
     let mut portal = None;
-    let visit = visits.read().last();
-    let mut entered = visit.map(|visit| (To::again(visit.0.to_string()), None));
+    let mut entered = visits.read().last().map(|v| (v.to.clone(), v.ask));
     let shift = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     for event in events.read() {
-        let Ok((_, ui, drawn, mut nav, mut list, shelves)) = navs.get_mut(event.root) else {
+        let Ok((_, ui, drawn, mut nav, mut list, shelves, mut choices)) = navs.get_mut(event.root)
+        else {
             continue;
         };
         let id = ui.tree.element(event.element).id.as_str();
@@ -314,14 +308,10 @@ pub fn act(
             EventKind::RightClick(at) => {
                 let dropped = list.pressed(event.element).is_some() || nav.drops_shelves;
                 if let Some(to) = To::pressed(&list, shelves, event.element) {
-                    nav.choosing = Some(Choosing {
-                        to,
-                        at: *at,
-                        dropped,
-                    });
-                    if let Some(first) = drawn.entity(find(&ui.tree, "choose_go")) {
-                        focus.set(first, FocusCause::Navigated);
-                    }
+                    let bookmark = shelves.pressed(event.element).filter(|on| on.1);
+                    let bookmark = bookmark.map(|(address, _)| address.clone());
+                    let menu = (&ui.tree, drawn, &mut *focus);
+                    choices.open(to, *at, dropped, bookmark, menu);
                 }
             }
             EventKind::Activate => match id {
@@ -346,13 +336,6 @@ pub fn act(
                     go = missed.or(current).map(Travel::to);
                 }
                 "why" => nav.card = !nav.card,
-                "choose_go" | "choose_open" => {
-                    let ask = match id {
-                        "choose_go" => Ask::Go,
-                        _ => Ask::Open,
-                    };
-                    entered = nav.choosing.take().map(|c| (c.to, Some(ask)));
-                }
                 _ => {
                     let to = To::pressed(&list, shelves, event.element);
                     entered = to.map(|to| (to, None)).or(entered);
@@ -383,9 +366,11 @@ pub fn act(
         focus.clear();
         return;
     }
-    let focused = navs.iter().any(|(_, ui, drawn, nav, list, shelves)| {
-        nav.choosing.is_some() || nav.focused(list, shelves, &ui.tree, drawn, &focus)
-    });
+    let focused = navs
+        .iter()
+        .any(|(_, ui, drawn, nav, list, shelves, choices)| {
+            nav.focused(list, shelves, choices, &ui.tree, drawn, &focus)
+        });
     if focused && keys.just_pressed(KeyCode::Escape) {
         focus.clear();
         status.clear_problems();
@@ -450,7 +435,7 @@ fn suggest(
     found
 }
 
-fn show(
+pub fn show(
     mut navs: Query<(
         &mut UiRoot,
         &Drawn,
@@ -458,7 +443,8 @@ fn show(
         &mut Suggestions,
         &mut Shelves,
         &mut Frames,
-        &ComputedUiRenderTargetInfo,
+        &mut Shown,
+        &Choices,
     )>,
     status: Res<Status>,
     history: Res<History>,
@@ -467,16 +453,10 @@ fn show(
     enter: Res<EnterOpens>,
     focus: Res<InputFocus>,
 ) {
-    for (mut ui, drawn, mut nav, mut list, mut shelves, mut frames, target) in &mut navs {
+    for (mut ui, drawn, mut nav, mut list, mut shelves, mut frames, mut shown, choices) in &mut navs
+    {
         let nav = &mut *nav;
-        let chooses = ["choose_go", "choose_open"].iter().any(|id| {
-            let choice = drawn.entity(find(&ui.tree, id));
-            choice.is_some() && choice == focus.get()
-        });
-        if !chooses {
-            nav.choosing = None;
-        }
-        let focused = nav.focused(&list, &shelves, &ui.tree, drawn, &focus);
+        let focused = nav.focused(&list, &shelves, choices, &ui.tree, drawn, &focus);
         if !focused {
             nav.typed = None;
         }
@@ -509,27 +489,13 @@ fn show(
         };
 
         let tree = &mut ui.tree;
-        shelves.show(tree, &status, &history, &bookmarks, &mut frames);
+        shelves.show(tree, &status, &history, &bookmarks, &mut frames, &mut shown);
         let drops = nav.drops_shelves && focused && typed.is_empty();
         let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
             let id = find(tree, id);
             change(tree, id, to);
         };
         set("recents", &|e| e.hidden = !drops);
-        set("choices", &|e| {
-            e.hidden = nav.choosing.is_none();
-            if let Some(choosing) = &nav.choosing {
-                let at = choosing
-                    .at
-                    .min(target.logical_size() - CHOICES)
-                    .max(Vec2::ZERO);
-                (e.left, e.top) = (Some(Length::Px(at.x)), Some(Length::Px(at.y)));
-            }
-        });
-        set("choose_open", &|e| {
-            e.disabled = !can_open;
-            e.color = (!can_open).then_some(Token::Muted);
-        });
         for (button, icon, entry) in [
             ("back", "back_icon", history.back()),
             ("forward", "forward_icon", history.forward()),
@@ -653,10 +619,11 @@ fn move_line(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use bevy::camera::NormalizedRenderTarget;
     use bevy::input::ButtonState;
     use bevy::input::keyboard::{Key, KeyboardInput};
+    use bevy::input_focus::FocusCause;
     use bevy::picking::pointer::{Location, PointerAction, PointerButton, PointerId, PointerInput};
     use bevy::window::WindowRef;
 
@@ -839,7 +806,7 @@ mod tests {
         world.get::<UiGlobalTransform>(entity).unwrap().translation * scale
     }
 
-    fn point(app: &mut App, at: Vec2, action: PointerAction) {
+    pub(crate) fn point(app: &mut App, at: Vec2, action: PointerAction) {
         let mut windows = app
             .world_mut()
             .query_filtered::<Entity, With<PrimaryWindow>>();
@@ -855,7 +822,7 @@ mod tests {
         (0..2).for_each(|_| app.update());
     }
 
-    fn click(app: &mut App, at: Vec2, button: PointerButton) {
+    pub(crate) fn click(app: &mut App, at: Vec2, button: PointerButton) {
         for action in [
             PointerAction::Move { delta: Vec2::ZERO },
             PointerAction::Press(button),

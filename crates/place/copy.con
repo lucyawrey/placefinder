@@ -36,6 +36,8 @@ all_bookmarks = "All Bookmarks"
 bookmarks_title = "Bookmarks"
 no_bookmarks = "No bookmarked Places yet."
 delete_bookmark = "Remove Bookmark"
+bookmark_forward = "[moves this bookmark one step towards the front]"
+bookmark_back = "[moves this bookmark one step towards the back]"
 
 // Immersive mode and its menu
 browser_mode = "Browser Mode"

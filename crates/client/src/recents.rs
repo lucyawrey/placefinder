@@ -3,10 +3,11 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
+use bevy::ui::UiSystems;
 use place::{Address, Text};
 use ui::{
-    Align, Color as Token, Direction, Drawn, Element, IconName, Id, Justify, Kind, Length, Space,
-    TextSize, Tree,
+    Align, Color as Token, Direction, DrawUi, Drawn, Element, IconName, Id, Justify, Kind, Length,
+    Space, TextSize, Tree,
 };
 
 use crate::bookmarks::Bookmarks;
@@ -16,6 +17,7 @@ use crate::nav::{change, find};
 use crate::places::{Arrived, Place, Status};
 use crate::player::Eye;
 use crate::ready::Ready;
+use crate::reorder::{Shown, Spot};
 use crate::sky::{self, Gradient};
 use crate::suggestions::short;
 use crate::views::Viewer;
@@ -26,13 +28,13 @@ pub struct RecentsPlugin;
 
 impl Plugin for RecentsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Pictures>().add_systems(
-            Update,
-            (
-                take_picture.run_if(resource_exists::<Gradient>),
-                hang_pictures,
-            ),
-        );
+        app.init_resource::<Pictures>()
+            .add_systems(Update, take_picture.run_if(resource_exists::<Gradient>))
+            // In the frame a picture's frame changes hands, so another Place's doesn't flash there.
+            .add_systems(
+                PostUpdate,
+                hang_pictures.after(DrawUi).before(UiSystems::Prepare),
+            );
     }
 }
 
@@ -97,6 +99,9 @@ impl Shelves {
         tree.update(list, |e| e.gap = Some(Space::Px(gap)));
         let recents = Shelf::add(tree, list, Text::recent_places, width, SHOWN, close);
         let bookmarks = Shelf::add(tree, list, Text::bookmarks, width, SHOWN - 1, close);
+        for card in &bookmarks.cards {
+            tree.update(card.take, |e| e.draggable = true);
+        }
         let all = add_card(tree, bookmarks.row, width);
         tree.update(all.take, |e| e.id = "all_bookmarks".into());
         tree.update(all.name, |e| e.text = Text::all_bookmarks.get().into());
@@ -144,6 +149,7 @@ impl Shelves {
         history: &History,
         bookmarks: &Bookmarks,
         frames: &mut Frames,
+        shown: &mut Shown,
     ) {
         let fit = ((self.room / self.width) as usize).clamp(1, SHOWN);
         let gap = (self.room - self.width * fit as f32) / (fit - 1).max(1) as f32;
@@ -160,6 +166,14 @@ impl Shelves {
             let cards = shelf.cards.iter().map(|card| card.picture);
             frames.0.extend(cards.zip(shelf.shown.iter().cloned()));
         }
+        let bookmarks = self.bookmarks.cards.iter().zip(&self.bookmarks.shown);
+        shown.0 = bookmarks
+            .map(|(card, address)| Spot {
+                take: card.take,
+                moves: card.take,
+                address: address.clone(),
+            })
+            .collect();
     }
 }
 

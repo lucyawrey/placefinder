@@ -7,7 +7,7 @@ use place::Address;
 use crate::history::Named;
 use crate::settings::replace;
 
-/// The bookmarked Places, and spots in them, newest first.
+/// The bookmarked Places, and spots in them, in the player's order. New ones go first.
 #[derive(Resource, Default)]
 pub struct Bookmarks {
     list: Vec<Named>,
@@ -44,6 +44,39 @@ impl Bookmarks {
 
     pub fn remove(&mut self, address: &Address) {
         self.edit(|text| *text = without(text, address));
+    }
+
+    pub fn position(&self, address: &Address) -> Option<usize> {
+        self.list.iter().position(|b| b.address == *address)
+    }
+
+    /// Moves a bookmark to `position` in the list.
+    pub fn place(&mut self, address: &Address, position: usize) {
+        if self.position(address).is_none_or(|now| now == position) {
+            return;
+        }
+        self.edit(|text| {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            let is_it = |line: &&str| Named::read(line).is_some_and(|b| b.address == *address);
+            let Some(line) = text.split_inclusive('\n').find(is_it).map(String::from) else {
+                return;
+            };
+            let rest = without(text, address);
+            let mut before = Vec::new();
+            let mut at = 0;
+            for line in rest.split_inclusive('\n') {
+                if let Some(other) = Named::read(line).filter(|b| !before.contains(&b.address)) {
+                    if before.len() == position {
+                        break;
+                    }
+                    before.push(other.address);
+                }
+                at += line.len();
+            }
+            *text = format!("{}{line}{}", &rest[..at], &rest[at..]);
+        });
     }
 
     /// Changes the text as it is in the file now, which may have been changed by hand.
@@ -113,5 +146,27 @@ mod tests {
             text,
             "place://a.com/x#door\tX\na note\nplace://a.com/y\tMine\n"
         );
+    }
+
+    #[test]
+    fn moving_a_bookmark_keeps_the_other_lines_whole() {
+        let line = |place: &str| format!("place://a.com/{place}\t{place}\n");
+        let [a, b, c] = ["a", "b", "c"].map(line);
+        let text = format!("{a}a note\n{b}{a}{}", c.trim_end());
+        let moved = |place: &str, position| {
+            let mut bookmarks = Bookmarks {
+                text: text.clone(),
+                ..default()
+            };
+            bookmarks.edit(|_| {});
+            let address = Address::parse(&format!("place://a.com/{place}")).unwrap();
+            bookmarks.place(&address, position);
+            assert_eq!(bookmarks.position(&address), Some(position));
+            bookmarks.text
+        };
+        assert_eq!(moved("a", 2), format!("a note\n{b}{c}{a}"));
+        assert_eq!(moved("c", 0), format!("{c}{a}a note\n{b}{a}"));
+        assert_eq!(moved("c", 1), format!("{a}a note\n{c}{b}{a}"));
+        assert_eq!(moved("b", 1), text);
     }
 }

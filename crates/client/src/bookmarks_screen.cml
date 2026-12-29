@@ -12,4 +12,4 @@
       <Box id="right" grow=true gap=S/>
     </Box>
   </Box>
-</Box>
+{choices}</Box>

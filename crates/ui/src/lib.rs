@@ -13,7 +13,7 @@ pub use element::{
     Space, TextSize, Value,
 };
 pub use icon::IconName;
-pub use plugin::{Drawn, Event, EventKind, FollowLink, UiPlugin, UiRoot};
+pub use plugin::{DrawUi, Drawn, Event, EventKind, FollowLink, UiPlugin, UiRoot};
 pub use read::{ReadError, read};
 pub use screen::{Screen, Shown};
 pub use theme::Theme;

@@ -63,6 +63,8 @@ pub struct Element {
     pub heading: Option<Heading>,
     pub pressable: bool,
     pub focusable: bool,
+    /// Reports being dragged, if it's pressable. A press that drags it doesn't activate it.
+    pub draggable: bool,
     pub scroll: Option<Scroll>,
     pub position: Option<Position>,
     pub top: Option<Length>,
