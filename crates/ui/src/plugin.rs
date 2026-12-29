@@ -1277,9 +1277,11 @@ fn show_scrollbars(
 #[derive(Component)]
 struct Tooltip;
 
-/// Shows the hovered element's tooltip once it's been hovered a moment, until it's pressed or left.
+/// Shows the hovered element's tooltip once it's been hovered a moment, until it's pressed,
+/// right-clicked or left.
 fn show_tooltip(
     time: Res<Time>,
+    mut events: MessageReader<Event>,
     hovered: Query<(Entity, &Hovered, &Draws, Has<Pressed>)>,
     roots: Query<&UiRoot>,
     shown: Query<Entity, With<Tooltip>>,
@@ -1299,6 +1301,13 @@ fn show_tooltip(
         Some((last, seconds)) if last == entity => (entity, seconds + time.delta_secs()),
         _ => (entity, 0.0),
     });
+    let mut clicked = events.read().map(|event| &event.kind);
+    if let Some((_, seconds)) = &mut *over
+        && clicked.any(|kind| matches!(kind, EventKind::RightClick(_)))
+    {
+        // Not again until it's left.
+        *seconds = f32::NEG_INFINITY;
+    }
     let due = over.is_some_and(|(_, seconds)| seconds >= TOOLTIP_DELAY);
     let moved = before.map(|(entity, _)| entity) != over.map(|(entity, _)| entity);
     if !due || moved {

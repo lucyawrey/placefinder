@@ -223,22 +223,11 @@ impl Shelf {
                 e.tooltip = place.map_or(String::new(), |p| format!("{}\n{}", p.name, p.address));
             });
             if let Some(place) = place {
-                change(tree, card.name, |e| e.text = label(place, longest));
+                change(tree, card.name, |e| e.text = short(&place.name, longest));
             }
         }
         self.shown = places.iter().map(|place| place.address.clone()).collect();
     }
-}
-
-/// A Place's name, with the Portal in its address after it.
-fn label(place: &Named, longest: usize) -> String {
-    let Some(portal) = place.address.fragment() else {
-        return short(&place.name, longest);
-    };
-    let portal = format!(" #{portal}");
-    // The Portal is what tells a Place's bookmarks apart.
-    let room = longest.saturating_sub(portal.chars().count()).max(4);
-    short(&(short(&place.name, room) + &portal), longest)
 }
 
 fn px(length: f32) -> Option<Length> {
