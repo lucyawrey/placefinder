@@ -7,6 +7,7 @@ use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBin
 use bevy_mod_openxr::action_set_attaching::OxrAttachActionSet;
 use bevy_mod_openxr::action_set_syncing::{OxrActionSetSyncSet, OxrSyncActionSet};
 use bevy_mod_openxr::openxr_session_running;
+use bevy_mod_openxr::poll_events::{OxrEventHandlerExt, OxrEventIn};
 use bevy_mod_openxr::render::update_views_render_world;
 use bevy_mod_openxr::resources::{OxrInstance, Pipelined};
 use bevy_mod_openxr::session::OxrSession;
@@ -17,7 +18,7 @@ use bevy_mod_xr::session::{
     session_available,
 };
 use bevy_mod_xr::spaces::XrSpaceSyncSet;
-use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
+use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, SessionState, Vector2f};
 use std::f32::consts::PI;
 use std::sync::Arc;
 use ui::{Event, EventKind, UiRoot};
@@ -49,6 +50,8 @@ impl Plugin for VrPlugin {
             .init_resource::<Room>()
             .add_systems(Startup, unavailable.run_if(not(session_available)))
             .init_resource::<Laser>()
+            .init_resource::<Focused>()
+            .add_oxr_event_handler(note_focus)
             .add_systems(Startup, create_actions.run_if(session_available))
             .add_systems(PostStartup, follow_player)
             .add_systems(Update, ask_recenter.after(window_mode::act))
@@ -107,7 +110,12 @@ impl Plugin for VrPlugin {
             )
             .add_systems(
                 Update,
-                (fade.after(views::update_views), hold_controllers).run_if(openxr_session_running),
+                (
+                    fade.after(views::update_views),
+                    hold_controllers,
+                    show_controllers,
+                )
+                    .run_if(openxr_session_running),
             )
             .add_observer(camera_added);
         app.sub_app_mut(RenderApp)
@@ -259,6 +267,11 @@ impl Default for Laser {
         }
     }
 }
+
+/// Whether the player's hands are the app's. While the runtime's own menu is open they're the
+/// menu's, which draws its own controllers and laser.
+#[derive(Resource, Default)]
+struct Focused(bool);
 
 /// A hand's aim, 0 left and 1 right, with its laser beam.
 #[derive(Component)]
@@ -488,6 +501,22 @@ fn start(
         ));
     }
     recenter.0 = true;
+}
+
+fn note_focus(event: OxrEventIn, mut focused: ResMut<Focused>) {
+    if let openxr::Event::SessionStateChanged(change) = *event {
+        focused.0 = change.state() == SessionState::FOCUSED;
+    }
+}
+
+fn show_controllers(focused: Res<Focused>, mut grips: Query<&mut Visibility, With<Grip>>) {
+    for mut grip in &mut grips {
+        grip.set_if_neq(if focused.0 {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
 }
 
 /// Runtimes give the profile once a controller is on, and it changes when another is picked up.
@@ -923,6 +952,7 @@ fn steady_aims(time: Res<Time<Real>>, mut aims: Query<(&mut Transform, &mut Stea
 fn point(
     actions: Res<Actions>,
     session: Res<OxrSession>,
+    focused: Res<Focused>,
     mut laser: ResMut<Laser>,
     mut panel: ResMut<Panel>,
     mut pointer: MessageWriter<PointerInput>,
@@ -949,7 +979,7 @@ fn point(
     }
     let mut hit = None;
     for (aim, Aim(hand), children) in &aims {
-        let active = *hand == laser.hand && panel.open;
+        let active = *hand == laser.hand && panel.open && focused.0;
         let mut reach = LASER_REACH;
         if active {
             // Its `GlobalTransform` is last frame's.
