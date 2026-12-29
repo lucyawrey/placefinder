@@ -6,6 +6,7 @@ mod added_portals;
 mod bookmarks;
 mod bookmarks_screen;
 mod bridge;
+mod controllers;
 mod cuts;
 mod folders;
 mod frame;

@@ -17,16 +17,16 @@ use bevy_mod_xr::session::{
     session_available,
 };
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::PI;
 use std::sync::Arc;
 use ui::{Event, EventKind, UiRoot};
 
+use crate::controllers::{Controller, ControllersPlugin, INDEX, MOTION, TOUCH, VIVE};
 use crate::loading::{Loading, loading};
 use crate::panels::{self, Panel};
 use crate::places::{Arrived, Status};
 use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Showing, Walking};
 use crate::portals::{LastEye, Looks, Portal, Pose};
-use crate::reach::Reaches;
 use crate::settings::PanelSizes;
 use crate::sky;
 use crate::views::{self, Exit, View, Viewer};
@@ -38,7 +38,7 @@ pub struct VrPlugin;
 
 impl Plugin for VrPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(VrUiPlugin)
+        app.add_plugins((VrUiPlugin, ControllersPlugin))
             .init_resource::<Recenter>()
             .init_resource::<SnapTurn>()
             .init_resource::<Room>()
@@ -96,8 +96,7 @@ impl Plugin for VrPlugin {
             )
             .add_systems(
                 Update,
-                fade.after(views::update_views)
-                    .run_if(openxr_session_running),
+                (fade.after(views::update_views), hold_controllers).run_if(openxr_session_running),
             )
             .add_observer(camera_added);
         app.sub_app_mut(RenderApp)
@@ -264,8 +263,9 @@ struct Head;
 #[derive(Component)]
 struct LeftAim;
 
+/// A hand's grip, 0 left and 1 right.
 #[derive(Component)]
-struct Grip;
+struct Grip(usize);
 
 fn unavailable() {
     error!("{}", place::Text::vr_unavailable.get());
@@ -314,8 +314,6 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
     commands.insert_resource(actions);
 }
 
-const VIVE: &str = "/interaction_profiles/htc/vive_controller";
-
 fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSuggestActionBinding>) {
     // Vive wands have trackpads where the others have thumbsticks. Index has no menu button, so
     // B opens the panel there. Triggers bind to their value, which the runtime thresholds for a
@@ -323,19 +321,19 @@ fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSugges
     // already gives its squeeze a value, so there it's bound to the force.
     for (profile, stick, menu, squeeze) in [
         (
-            "/interaction_profiles/oculus/touch_controller",
+            TOUCH,
             "thumbstick",
             "/user/hand/left/input/menu/click",
             "value",
         ),
         (
-            "/interaction_profiles/valve/index_controller",
+            INDEX,
             "thumbstick",
             "/user/hand/right/input/b/click",
             "force",
         ),
         (
-            "/interaction_profiles/microsoft/motion_controller",
+            MOTION,
             "thumbstick",
             "/user/hand/left/input/menu/click",
             "click",
@@ -445,28 +443,36 @@ fn start(
             Visibility::Hidden,
         ));
     }
-    // A stand-in controller, lying along the grip's Z axis, which runs through the fist.
-    let mesh = meshes.add(Capsule3d::new(0.02, 0.1));
-    // Unlit, since nothing lights the loading screen's black space.
-    let material = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.2, 0.2, 0.22),
-        unlit: true,
-        ..default()
-    });
-    for grip in &actions.grips {
+    for (hand, grip) in actions.grips.iter().enumerate() {
         let grip = session
             .create_action_space(grip, Path::NULL, Isometry3d::IDENTITY)
             .expect("grip is a pose action");
-        commands
-            .spawn((grip, Grip, XrTracker, Visibility::default()))
-            .with_child((
-                Reaches,
-                Mesh3d(mesh.clone()),
-                MeshMaterial3d(material.clone()),
-                Transform::from_rotation(Quat::from_rotation_x(FRAC_PI_2)),
-            ));
+        commands.spawn((
+            grip,
+            Grip(hand),
+            Controller::default(),
+            XrTracker,
+            Visibility::default(),
+        ));
     }
     recenter.0 = true;
+}
+
+/// Runtimes give the profile once a controller is on, and it changes when another is picked up.
+fn hold_controllers(
+    actions: Res<Actions>,
+    instance: Res<OxrInstance>,
+    session: Res<OxrSession>,
+    mut grips: Query<(&Grip, &mut Controller)>,
+) {
+    for (grip, mut controller) in &mut grips {
+        let profile = session
+            .current_interaction_profile(actions.hands[grip.0])
+            .ok()
+            .filter(|profile| *profile != Path::NULL)
+            .and_then(|profile| instance.path_to_string(profile).ok());
+        controller.set_if_neq(Controller::new(&profile.unwrap_or_default(), grip.0));
+    }
 }
 
 /// A session that restarts, as when a headset's stream drops, runs `start` again.
