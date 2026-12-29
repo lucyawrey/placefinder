@@ -72,15 +72,11 @@ pub struct SettingsScreen {
     bad_home: Option<String>,
 }
 
-/// The buttons that show and change keys: each action's first and second, and the id. Walking and
-/// jumping have one.
+/// The buttons that show and change keys: each action's first and second, and the id.
 fn key_buttons() -> impl Iterator<Item = (Action, usize, String)> {
-    use Action::*;
     Action::ALL.into_iter().flat_map(|action| {
-        let one = matches!(action, WalkForward | WalkBack | WalkLeft | WalkRight | Jump);
-        let first = (action, 0, action.field().to_string());
-        let second = (!one).then(|| (action, 1, format!("{}_2", action.field())));
-        std::iter::once(first).chain(second)
+        let field = action.field();
+        [(action, 0, field.into()), (action, 1, format!("{field}_2"))]
     })
 }
 
