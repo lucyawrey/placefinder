@@ -33,6 +33,7 @@ mod settings_screen;
 mod sheets;
 mod sky;
 mod source;
+mod steady;
 mod suggestions;
 mod theme;
 mod top_bar;

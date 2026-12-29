@@ -8,7 +8,7 @@ use bevy_mod_openxr::action_set_attaching::OxrAttachActionSet;
 use bevy_mod_openxr::action_set_syncing::{OxrActionSetSyncSet, OxrSyncActionSet};
 use bevy_mod_openxr::openxr_session_running;
 use bevy_mod_openxr::render::update_views_render_world;
-use bevy_mod_openxr::resources::OxrInstance;
+use bevy_mod_openxr::resources::{OxrInstance, Pipelined};
 use bevy_mod_openxr::session::OxrSession;
 use bevy_mod_openxr::spaces::OxrSpaceLocationFlags;
 use bevy_mod_xr::camera::XrCamera;
@@ -16,6 +16,7 @@ use bevy_mod_xr::session::{
     XrPreDestroySession, XrRenderSystems, XrSessionCreated, XrState, XrTracker, XrTrackingRoot,
     session_available,
 };
+use bevy_mod_xr::spaces::XrSpaceSyncSet;
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, Vector2f};
 use std::f32::consts::PI;
 use std::sync::Arc;
@@ -29,6 +30,7 @@ use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Sh
 use crate::portals::{LastEye, Looks, Portal, Pose};
 use crate::settings::PanelSizes;
 use crate::sky;
+use crate::steady::Steady;
 use crate::views::{self, Exit, View, Viewer};
 use crate::vr_ui::{VrScreen, VrUiPlugin, has_page};
 use crate::window_mode;
@@ -38,6 +40,9 @@ pub struct VrPlugin;
 
 impl Plugin for VrPlugin {
     fn build(&self, app: &mut App) {
+        // With it, bevy_mod_openxr places the hands a frame later than the time the frame is
+        // shown at, which the eyes use, so guessing further ahead makes them shake.
+        app.world_mut().remove_resource::<Pipelined>();
         app.add_plugins((VrUiPlugin, ControllersPlugin))
             .init_resource::<Recenter>()
             .init_resource::<SnapTurn>()
@@ -54,6 +59,12 @@ impl Plugin for VrPlugin {
                 PreUpdate,
                 sync_actions
                     .before(OxrActionSetSyncSet)
+                    .run_if(openxr_session_running),
+            )
+            .add_systems(
+                PreUpdate,
+                steady_aims
+                    .after(XrSpaceSyncSet)
                     .run_if(openxr_session_running),
             )
             .add_systems(
@@ -199,9 +210,12 @@ const REACH: f32 = 0.25;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
-/// How far the laser reaches when it isn't on the panel, in meters. A placeholder.
-const LASER_REACH: f32 = 2.0;
+/// How far the laser reaches when nothing is in its way, in meters. A placeholder.
+const LASER_REACH: f32 = 50.0;
 const LASER_WIDTH: f32 = 0.003;
+/// The radius of the dot where the laser lands, for each meter to it, so it looks as big from
+/// anywhere. A placeholder.
+const DOT: f32 = 0.005;
 const LASER_COLOR: Color = Color::srgb(0.5, 0.7, 1.0);
 const FLOOR_COLOR: Color = Color::srgb(0.35, 0.35, 0.38);
 /// Half the width of the room for UI-only Places, in meters. A placeholder.
@@ -252,6 +266,10 @@ struct Aim(usize);
 
 #[derive(Component)]
 struct Beam;
+
+/// The dot where the laser lands.
+#[derive(Component)]
+struct Dot;
 
 /// The floor of the room a UI-only Place shows in.
 #[derive(Component)]
@@ -422,6 +440,7 @@ fn start(
         .expect("every runtime has a view space");
     commands.spawn((head.0, Head, XrTracker));
     let beam = meshes.add(Cuboid::new(LASER_WIDTH, LASER_WIDTH, 1.0));
+    let dot = meshes.add(Sphere::new(1.0));
     let beam_material = materials.add(StandardMaterial {
         base_color: LASER_COLOR,
         unlit: true,
@@ -431,13 +450,26 @@ fn start(
         let aim = session
             .create_action_space(action, Path::NULL, Isometry3d::IDENTITY)
             .expect("aim is a pose action");
-        let mut aim = commands.spawn((aim, Aim(hand), XrTracker, Visibility::default()));
+        let mut aim = commands.spawn((
+            aim,
+            Aim(hand),
+            Steady::default(),
+            XrTracker,
+            Visibility::default(),
+        ));
         if hand == 0 {
             aim.insert(LeftAim);
         }
         aim.with_child((
             Beam,
             Mesh3d(beam.clone()),
+            MeshMaterial3d(beam_material.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+        ));
+        aim.with_child((
+            Dot,
+            Mesh3d(dot.clone()),
             MeshMaterial3d(beam_material.clone()),
             Transform::default(),
             Visibility::Hidden,
@@ -880,6 +912,12 @@ fn resize_panel(
     }
 }
 
+fn steady_aims(time: Res<Time<Real>>, mut aims: Query<(&mut Transform, &mut Steady)>) {
+    for (mut aim, mut steady) in &mut aims {
+        aim.rotation = steady.follow(aim.rotation, time.delta_secs());
+    }
+}
+
 /// Points the laser from the hand whose trigger was pressed last. Its trigger presses, and its
 /// grip is the right button.
 fn point(
@@ -888,9 +926,20 @@ fn point(
     mut laser: ResMut<Laser>,
     mut panel: ResMut<Panel>,
     mut pointer: MessageWriter<PointerInput>,
-    aims: Query<(&GlobalTransform, &Aim, &Children)>,
+    collision: Res<Collision>,
+    player: Single<&Transform, With<Player>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    aims: Query<(&Transform, &Aim, &Children)>,
     quads: Query<&GlobalTransform>,
-    mut beams: Query<(&mut Transform, &mut Visibility), With<Beam>>,
+    mut beams: Query<
+        (&mut Transform, &mut Visibility, Has<Dot>),
+        (
+            Or<(With<Beam>, With<Dot>)>,
+            Without<Aim>,
+            Without<Player>,
+            Without<XrTrackingRoot>,
+        ),
+    >,
 ) {
     for (hand, select) in actions.select.iter().enumerate() {
         if pressed(select, &session) && hand != laser.hand {
@@ -901,23 +950,36 @@ fn point(
     let mut hit = None;
     for (aim, Aim(hand), children) in &aims {
         let active = *hand == laser.hand && panel.open;
+        let mut reach = LASER_REACH;
         if active {
+            // Its `GlobalTransform` is last frame's.
+            let aim = player.mul_transform(**root).mul_transform(*aim);
             hit = quads
                 .get(panel.quad)
                 .ok()
-                .and_then(|quad| panels::hit(quad, aim.translation(), *aim.forward()));
+                .and_then(|quad| panels::hit(quad, aim.translation, *aim.forward()));
+            if let Some((_, distance)) = hit {
+                reach = distance;
+            } else if let Collision::Built(world) = &*collision {
+                let end = aim.translation + aim.forward() * LASER_REACH;
+                reach -= world.blocked(aim.translation, end);
+            }
         }
-        let reach = hit.map_or(LASER_REACH, |(_, distance)| distance);
         for child in children {
-            if let Ok((mut transform, mut visibility)) = beams.get_mut(*child) {
-                *visibility = if active {
+            if let Ok((mut transform, mut visibility, dot)) = beams.get_mut(*child) {
+                *visibility = if active && (!dot || reach < LASER_REACH) {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
                 };
                 // The beam runs along the aim's -Z, from the hand to where it lands.
-                transform.translation = Vec3::NEG_Z * reach / 2.0;
-                transform.scale = Vec3::new(1.0, 1.0, reach);
+                if dot {
+                    transform.translation = Vec3::NEG_Z * reach;
+                    transform.scale = Vec3::splat(DOT * reach);
+                } else {
+                    transform.translation = Vec3::NEG_Z * reach / 2.0;
+                    transform.scale = Vec3::new(1.0, 1.0, reach);
+                }
             }
         }
     }

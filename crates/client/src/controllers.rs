@@ -62,12 +62,29 @@ fn swap(
     for (hand, controller) in &controllers {
         let mut hand = commands.entity(hand);
         hand.despawn_related::<Children>();
-        if let Some(file) = controller.0 {
-            let file = AssetPath::from_path_buf(embedded_path!(file)).with_source("embedded");
+        if let Some(name) = controller.0 {
+            let file = AssetPath::from_path_buf(embedded_path!(name)).with_source("embedded");
             let model = assets.load(GltfAssetLabel::Scene(0).from_asset(file));
-            hand.with_child(WorldAssetRoot(model));
+            hand.with_child((WorldAssetRoot(model), seat(name)));
         }
     }
+}
+
+/// Where a model goes from the grip pose. The Index models' origins aren't at SteamVR's grip pose,
+/// so these line them up with SteamVR's own models.
+fn seat(file: &str) -> Transform {
+    let (at, turn) = match file {
+        "controllers/valve-index-left.glb" => (
+            Vec3::new(-0.0010, -0.0017, -0.0288),
+            Vec3::new(-0.0312, 0.0337, -0.0142),
+        ),
+        "controllers/valve-index-right.glb" => (
+            Vec3::new(0.0011, -0.0031, -0.0323),
+            Vec3::new(-0.0309, -0.0336, 0.0142),
+        ),
+        _ => return Transform::IDENTITY,
+    };
+    Transform::from_translation(at).with_rotation(Quat::from_scaled_axis(turn))
 }
 
 fn reach_with(
