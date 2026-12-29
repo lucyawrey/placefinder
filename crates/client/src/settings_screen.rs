@@ -66,6 +66,10 @@ pub struct SettingsScreen {
     hearing: Option<(Action, usize)>,
     /// Whether the last key pressed for it can't be used.
     refused: bool,
+    /// Whether the page's reset button was pressed once, and resets it if pressed again.
+    resetting: bool,
+    /// Whether the sliders have to be set again.
+    reset: bool,
     /// Whether the home address has focus.
     editing: bool,
     /// What's wrong with the home address typed.
@@ -236,10 +240,11 @@ fn act(
     mut home: ResMut<Home>,
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
-    (mut immersive, mut preview, mut look): (
+    (mut immersive, mut preview, mut look, mut binds): (
         ResMut<Immersive>,
         ResMut<VrPreview>,
         ResMut<LookSpeed>,
+        ResMut<Keybinds>,
     ),
     mut distances: ResMut<PortalDistances>,
     mut panels: ResMut<PanelSizes>,
@@ -248,6 +253,9 @@ fn act(
     let (root, ui, drawn, mut screen, list) = screen.into_inner();
     let typed_home = find(&ui.tree, "home");
     let mut new_home = None;
+    let group = GROUPS[screen.group].0;
+    screen.resetting =
+        screen.resetting && drawn.entity(find(&ui.tree, &format!("reset_{group}"))) == focus.get();
     for event in events.read().filter(|e| e.root == root) {
         let id = ui.tree.element(event.element).id.as_str();
         match &event.kind {
@@ -294,6 +302,10 @@ fn act(
                 panels.menu.distance = *value;
                 saving.number("menu_panel_distance", *value);
             }
+            EventKind::Activate if id.starts_with("reset_") => {
+                screen.reset = screen.resetting;
+                screen.resetting = !screen.resetting;
+            }
             EventKind::Activate => match id {
                 _ if key_buttons().any(|(.., button)| button == id) => {
                     screen.hearing = (key_buttons().find(|(.., button)| button == id))
@@ -312,6 +324,39 @@ fn act(
             },
             _ => {}
         }
+    }
+    if screen.reset {
+        let mut fields = Vec::new();
+        match group {
+            "general" => {
+                immersive.0 = false;
+                last.turn(false);
+                enter.0 = false;
+                *home = Home::default();
+                *distances = PortalDistances::default();
+                screen.bad_home = None;
+                fields.extend([
+                    "immersive",
+                    "start_at_last_place",
+                    "enter_opens_portals",
+                    "home",
+                    "portal_load_distance",
+                    "opened_portal_distance",
+                ]);
+            }
+            "controls" => {
+                *binds = Keybinds::default();
+                *look = LookSpeed::default();
+                fields.extend(Action::ALL.map(Action::field));
+                fields.push("look_speed");
+            }
+            _ => {
+                preview.0 = false;
+                panels.menu = PanelSizes::default().menu;
+                fields.extend(["vr_preview", "menu_panel_width", "menu_panel_distance"]);
+            }
+        }
+        saving.forget(&fields);
     }
     let editing = open.is(Sheet::Settings) && list.focused(drawn, &focus);
     if screen.editing && !editing {
@@ -362,6 +407,9 @@ fn show(
     };
     if open.is_changed() {
         *screen = SettingsScreen::default();
+    }
+    if open.is_changed() || screen.reset {
+        screen.reset = false;
         // Dragging changes them on the sheet before they apply.
         set("portal_load_distance", &|e| {
             e.value = Value::Number(distances.load)
@@ -377,6 +425,14 @@ fn show(
     }
     if !open.is(Sheet::Settings) {
         return;
+    }
+    for (group, _) in GROUPS.iter().filter(|(group, _)| *group != "movement") {
+        set(&format!("reset_{group}_text"), &|e| {
+            (e.text, e.color) = match screen.resetting {
+                true => (Text::reset_page_sure.get().into(), Some(Token::Danger)),
+                false => (Text::reset_page.get().into(), None),
+            };
+        });
     }
     set("page", &|e| e.text = GROUPS[screen.group].1.get().into());
     for (at, (group, name)) in GROUPS.iter().enumerate() {
@@ -653,6 +709,26 @@ mod tests {
         assert_eq!(fly(&app), "G");
         tap(&mut app, KeyCode::Escape);
         assert!(!app.world().resource::<OpenSheet>().any());
+    }
+
+    #[test]
+    fn pressing_a_pages_reset_twice_resets_only_that_page() {
+        let mut app = opened("");
+        let g = Keybind::read("G").unwrap();
+        (app.world_mut().resource_mut::<Keybinds>()).set(Action::Fly, 0, g);
+        app.world_mut().resource_mut::<VrPreview>().0 = true;
+        send(&mut app, "to_controls", EventKind::Activate);
+        let fly = |app: &App| app.world().resource::<Keybinds>().text(Action::Fly);
+        focus(&mut app, "reset_controls");
+        send(&mut app, "reset_controls", EventKind::Activate);
+        focus(&mut app, "fly_key");
+        app.update();
+        focus(&mut app, "reset_controls");
+        send(&mut app, "reset_controls", EventKind::Activate);
+        assert_eq!(fly(&app), "G", "leaving the button cancels");
+        send(&mut app, "reset_controls", EventKind::Activate);
+        assert_eq!(fly(&app), "F");
+        assert!(app.world().resource::<VrPreview>().0);
     }
 
     #[test]

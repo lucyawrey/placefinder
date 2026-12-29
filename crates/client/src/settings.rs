@@ -154,19 +154,28 @@ impl Saving {
     }
 
     fn save(&mut self, field: &str, value: &str) {
+        self.change(|old| with_field(old, field, value));
+    }
+
+    /// Goes back to the fields' defaults.
+    pub fn forget(&mut self, fields: &[&str]) {
+        self.change(|old| without_fields(old, fields));
+    }
+
+    fn change(&mut self, change: impl Fn(&str) -> String) {
         if let Some(path) = &self.path {
-            self.problem = write(path, field, value).err();
+            self.problem = write(path, change).err();
         }
     }
 }
 
-/// Changes one field, and leaves the file alone if it's broken or would be.
-fn write(path: &Path, field: &str, value: &str) -> Result<(), String> {
+/// Changes the file, and leaves it alone if it's broken or would be.
+fn write(path: &Path, change: impl Fn(&str) -> String) -> Result<(), String> {
     // Renaming onto a link would replace the link instead of the file it leads to.
     let path = &path.canonicalize().unwrap_or_else(|_| path.into());
     let old = read_text(path)?;
     parse(path, &old)?;
-    let new = with_field(&old, field, value);
+    let new = change(&old);
     parse(path, &new)?;
     replace(path, &new).map_err(|e| e.to_string())
 }
@@ -179,14 +188,23 @@ pub fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&written, path)
 }
 
+/// What comes after `field =`, if that's what the line has.
+fn value_on<'a>(line: &'a str, field: &str) -> Option<&'a str> {
+    let rest = line.trim_start().strip_prefix(field)?;
+    rest.trim_start().strip_prefix('=').map(str::trim_start)
+}
+
+fn without_fields(text: &str, fields: &[&str]) -> String {
+    (text.split_inclusive('\n'))
+        .filter(|line| fields.iter().all(|field| value_on(line, field).is_none()))
+        .collect()
+}
+
 /// `text` with the field's value replaced on its line, or with a line for it added.
 fn with_field(text: &str, field: &str, value: &str) -> String {
     let mut start = 0;
     for line in text.split_inclusive('\n') {
-        let old = (line.trim_start().strip_prefix(field))
-            .and_then(|rest| rest.trim_start().strip_prefix('='))
-            .map(str::trim_start);
-        if let Some(old) = old {
+        if let Some(old) = value_on(line, field) {
             let at = start + line.len() - old.len();
             return format!("{}{value}{}", &text[..at], &old[value_end(old)..])
                 + &text[start + line.len()..];
@@ -519,6 +537,16 @@ mod tests {
             ),
             "// Mine\nfly_key = \"G\"\n  home = \"C:\\\\a\" // work\nmenu_panel_width = 0.9"
         );
+    }
+
+    #[test]
+    fn forgetting_fields_keeps_the_rest_of_the_file() {
+        let text = "// Mine\nhome_key = \"G\"\nhome = \"place://a.com\"\nvr = true";
+        let mut saving = settings_from("forget", Some(text)).saving;
+        saving.forget(&["home", "vr", "immersive"]);
+        assert_eq!(saving.problem, None);
+        let text = std::fs::read_to_string(saving.path.unwrap()).unwrap();
+        assert_eq!(text, "// Mine\nhome_key = \"G\"\n");
     }
 
     #[test]

@@ -58,6 +58,8 @@ texts! {
     what_enter_does,
     window_modes,
     flying_locked,
+    reset_page,
+    reset_page_sure,
     settings_not_saved,
     headset_connected,
     recenter,

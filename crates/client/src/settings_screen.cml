@@ -194,6 +194,7 @@
                 <Text color=Muted font=Mono font_size=S>Shift+F10</Text>
               </Box>
               </Box><Box width=Px(16.0)/></Box>
+              <Box id="reset_controls" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="reset_controls_text"/></Box>
             </Box>
             <Box id="movement" gap=S>
               <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
@@ -242,6 +243,7 @@
                 <Box direction=Horizontal align=Center><Slider id="opened_portal_distance" width=Px(280.0) min=1.5 max=5.0 step=0.5/><Box width=Px(56.0) align=End><Text id="opened_portal_distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
               </Box>
               </Box><Box width=Px(16.0)/></Box>
+              <Box id="reset_general" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="reset_general_text"/></Box>
             </Box>
             <Box id="vr" gap=S>
               <Box id="restart" pressable=true focusable=true direction=Horizontal align=Center justify=Center gap=S height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Icon id="restart_icon" icon=RectangleGoggles font_size=Px(18.0)/><Text id="restart_text"/></Box>
@@ -258,6 +260,7 @@
                 <Box direction=Horizontal align=Center><Slider id="distance" width=Px(280.0) min=0.5 max=2.0 step=0.1/><Box width=Px(56.0) align=End><Text id="distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
               </Box>
               </Box><Box width=Px(16.0)/></Box>
+              <Box id="reset_vr" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="reset_vr_text"/></Box>
             </Box>
           </Box>
           <Box width=Px(2.0)/>
