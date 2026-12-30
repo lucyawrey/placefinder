@@ -9,14 +9,14 @@ use crate::history::History;
 use crate::keybinds::{Action, Input, Keybind, Keybinds, just_pressed, shortcuts};
 use crate::last_place::LastPlace;
 use crate::mcp::Server;
-use crate::menu::MenuOpen;
+use crate::menu::{Menu, MenuOpen};
 use crate::nav::{change, find};
 use crate::places::Status;
 use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
     ChatFolder, ChatOn, EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances,
-    Saving, VrPreview, shown_folder, typed_folder,
+    Saving, SmoothTurning, VrMovement, VrPreview, shown_folder, typed_folder,
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
@@ -35,6 +35,8 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<PortalDistances>()
             .init_resource::<Keybinds>()
             .init_resource::<VrPreview>()
+            .init_resource::<VrMovement>()
+            .init_resource::<SmoothTurning>()
             .init_resource::<LookSpeed>()
             .init_resource::<ChatFolder>()
             .init_resource::<ChatOn>()
@@ -103,6 +105,13 @@ fn read() -> Tree {
     for (id, text) in [
         ("mode_name", Text::window_modes),
         ("enter_name", Text::what_enter_does),
+        ("moving_name", Text::how_you_move),
+        ("move_walk", Text::move_walk),
+        ("move_teleport", Text::move_teleport),
+        ("move_both", Text::move_both),
+        ("turning_name", Text::how_you_turn),
+        ("turn_steps", Text::turn_in_steps),
+        ("turn_smooth", Text::turn_smoothly),
         ("enter_goes", Text::go_there),
         ("enter_opens", Text::open_portal),
         ("keys_for_moving_label", Text::keys_for_moving),
@@ -220,7 +229,7 @@ fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
 /// Starts the app again in VR or on the desktop when asked, where the player is.
 fn restart(
     mut events: MessageReader<Event>,
-    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<TopBar>)>>,
+    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<TopBar>, With<Menu>)>>,
     status: Res<Status>,
     last: Res<LastPlace>,
     restart: Res<Restart>,
@@ -231,7 +240,7 @@ fn restart(
     let asked = events.read().any(|e| {
         e.kind == EventKind::Activate
             && roots.get(e.root).is_ok_and(|ui| {
-                ["restart", "leave_vr"].contains(&ui.tree.element(e.element).id.as_str())
+                ["restart", "switch_vr"].contains(&ui.tree.element(e.element).id.as_str())
             })
     });
     if asked {
@@ -262,9 +271,11 @@ fn act(
     ),
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
-    (mut immersive, mut preview, mut look, mut binds): (
+    (mut immersive, mut preview, mut moving, mut smooth, mut look, mut binds): (
         ResMut<Immersive>,
         ResMut<VrPreview>,
+        ResMut<VrMovement>,
+        ResMut<SmoothTurning>,
         ResMut<LookSpeed>,
         ResMut<Keybinds>,
     ),
@@ -305,6 +316,19 @@ fn act(
             EventKind::Change(Value::Bool(on)) => {
                 last.turn(*on);
                 saving.flag(id, *on);
+            }
+            EventKind::Change(value) if id == "moving" => {
+                let chosen = VrMovement::ALL
+                    .iter()
+                    .find(|(name, _)| *name == value.text());
+                if let Some((name, chosen)) = chosen {
+                    *moving = *chosen;
+                    saving.choice("vr_movement", name);
+                }
+            }
+            EventKind::Change(value) if id == "turning" => {
+                smooth.0 = value.text() == "smooth";
+                saving.flag("smooth_turning", smooth.0);
             }
             EventKind::Change(value) if id == "enter" => {
                 enter.turn(value.text() == "open", &mut saving);
@@ -398,7 +422,15 @@ fn act(
             _ => {
                 preview.0 = false;
                 panels.menu = PanelSizes::default().menu;
-                fields.extend(["vr_preview", "menu_panel_width", "menu_panel_distance"]);
+                *moving = VrMovement::default();
+                smooth.0 = false;
+                fields.extend([
+                    "vr_preview",
+                    "vr_movement",
+                    "smooth_turning",
+                    "menu_panel_width",
+                    "menu_panel_distance",
+                ]);
             }
         }
         saving.forget(&fields);
@@ -457,7 +489,12 @@ fn show(
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
-    (preview, look): (Res<VrPreview>, Res<LookSpeed>),
+    (preview, moving, smooth, look): (
+        Res<VrPreview>,
+        Res<VrMovement>,
+        Res<SmoothTurning>,
+        Res<LookSpeed>,
+    ),
     distances: Res<PortalDistances>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
@@ -519,11 +556,10 @@ fn show(
         });
     }
 
-    let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked);
+    let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked());
     let mode = player.mode();
     let in_vr = in_vr(headset.as_ref().map(Res::clone));
     let in_headset = session_running(headset);
-    let disabled = locked || in_headset;
     set("restart_icon", &|e| e.hidden = in_vr);
     set("restart_text", &|e| {
         let text = if in_vr {
@@ -535,11 +571,11 @@ fn show(
     });
     set("fly", &|e| {
         e.checked = mode != Mode::Walking;
-        e.disabled = disabled;
+        e.disabled = locked;
     });
     set("noclip", &|e| {
         e.checked = mode == Mode::Noclip;
-        e.disabled = disabled;
+        e.disabled = locked;
     });
     for (action, which, id) in key_buttons() {
         let hearing = screen.hearing == Some((action, which));
@@ -575,6 +611,14 @@ fn show(
     }
     set("start_at_last_place", &|e| e.checked = last.on);
     set("vr_preview", &|e| e.checked = preview.0);
+    set("moving", &|e| {
+        let name = (VrMovement::ALL.iter()).find(|(_, m)| m == &*moving);
+        e.value = Value::Text(name.unwrap().0.into());
+    });
+    set("turning", &|e| {
+        let how = if smooth.0 { "smooth" } else { "steps" };
+        e.value = Value::Text(how.into());
+    });
     set("enter", &|e| {
         let does = if enter.0 { "open" } else { "go" };
         e.value = Value::Text(does.into());
@@ -649,6 +693,7 @@ fn show(
 
 #[cfg(test)]
 mod tests {
+    use crate::headset::Connected;
     use bevy::input::ButtonState;
     use bevy::input::mouse::MouseButtonInput;
     use bevy::input_focus::FocusCause;
@@ -726,26 +771,35 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_has_a_way_out_of_vr_only_in_vr() {
-        for headset in [XrState::Unavailable, XrState::Idle, XrState::Running] {
+    fn the_bar_and_menu_have_a_way_into_vr_with_a_headset_connected_and_out_of_it_in_vr() {
+        for (headset, connected, vr) in [
+            (XrState::Unavailable, false, None),
+            (XrState::Unavailable, true, Some(true)),
+            (XrState::Idle, false, Some(false)),
+            (XrState::Running, false, Some(false)),
+        ] {
             let mut app = opened("meadow");
             let (send, restart) = std::sync::mpsc::channel();
             let mcp_port = None;
             app.insert_resource(Restart { send, mcp_port });
             app.insert_resource(headset);
+            app.insert_resource(Connected(connected));
             app.update();
-            let mut bars = app.world_mut().query_filtered::<&UiRoot, With<TopBar>>();
-            let tree = &bars.single(app.world()).unwrap().tree;
-            let hidden = tree.element(find(tree, "leave_vr")).hidden;
-            assert_eq!(hidden, headset == XrState::Unavailable, "{headset:?}");
-            if !hidden {
-                send_on::<TopBar>(&mut app, "leave_vr", EventKind::Activate);
+            let mut roots =
+                (app.world_mut()).query_filtered::<&UiRoot, Or<(With<TopBar>, With<Menu>)>>();
+            for ui in roots.iter(app.world()) {
+                let hidden = ui.tree.element(find(&ui.tree, "switch_vr")).hidden;
+                assert_eq!(hidden, vr.is_none(), "{headset:?}");
+            }
+            let Some(vr) = vr else { continue };
+            for send_on in [send_on::<TopBar>, send_on::<Menu>] {
+                send_on(&mut app, "switch_vr", EventKind::Activate);
                 assert_eq!(
                     crate::parse(restart.try_recv().unwrap()),
                     Ok(crate::Launch::Client {
                         address: Some(example("meadow")),
                         mcp_port,
-                        vr: false,
+                        vr,
                     })
                 );
             }
@@ -760,6 +814,20 @@ mod tests {
         assert!(app.world().resource::<VrPreview>().0);
         assert!(!app.world().resource::<Immersive>().0);
         assert!(!app.world().resource::<LastPlace>().on);
+    }
+
+    #[test]
+    fn turning_smoothly_is_a_setting_that_the_vr_pages_reset_turns_off() {
+        let mut app = opened("");
+        let smooth = |app: &App| app.world().resource::<SmoothTurning>().0;
+        let kind = EventKind::Change(Value::Text("smooth".into()));
+        send(&mut app, "turning", kind);
+        assert!(smooth(&app));
+        send(&mut app, "to_vr", EventKind::Activate);
+        focus(&mut app, "reset_vr");
+        send(&mut app, "reset_vr", EventKind::Activate);
+        send(&mut app, "reset_vr", EventKind::Activate);
+        assert!(!smooth(&app));
     }
 
     #[test]

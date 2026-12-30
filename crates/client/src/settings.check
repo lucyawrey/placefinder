@@ -1,5 +1,11 @@
 namespace settings
 
+enum VrMovement {
+  Walk
+  Teleport
+  Both
+}
+
 class Settings(
   home: String? = None
   start_at_last_place: Bool = false
@@ -7,6 +13,8 @@ class Settings(
   vr: Bool = false
   immersive: Bool = false
   vr_preview: Bool = false
+  vr_movement: VrMovement = VrMovement.Both
+  smooth_turning: Bool = false
   portal_load_distance: Float? = None
   opened_portal_distance: Float? = None
   menu_panel_width: Float? = None

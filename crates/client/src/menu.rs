@@ -10,6 +10,7 @@ use crate::mouse_capture::{Capture, ChatOpen};
 use crate::nav::{Nav, change, find, read};
 use crate::places::{Arrived, Status};
 use crate::recents::Shelves;
+use crate::restart::SwitchVr;
 use crate::sheets::{OpenSheet, dim};
 use crate::theme::green_islands;
 use crate::top_bar::{ADDRESS_WIDTH, BOTTOM, Over, Pieces};
@@ -49,7 +50,14 @@ pub struct Menu;
 const BESIDE_ADDRESS: f32 = 170.0;
 /// The buttons in the row at the bottom, how wide each is, and the least that's around and between
 /// them, in logical pixels.
-const BUTTONS: [&str; 5] = ["back_to_place", "settings", "mode", "fullscreen", "quit"];
+const BUTTONS: [&str; 6] = [
+    "back_to_place",
+    "settings",
+    "mode",
+    "switch_vr",
+    "fullscreen",
+    "quit",
+];
 const BUTTON: f32 = 132.0;
 const AROUND_BUTTONS: f32 = 60.0;
 /// A Place's card, in logical pixels.
@@ -184,6 +192,7 @@ fn show(
     screen: Single<(&mut UiRoot, &mut Node, &mut BackgroundColor, &mut Shelves), With<Menu>>,
     menu: Res<MenuOpen>,
     sheet: Res<OpenSheet>,
+    switch_vr: SwitchVr,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let (mut ui, mut node, mut background, mut shelves) = screen.into_inner();
@@ -212,10 +221,20 @@ fn show(
     shelves.room = width - AROUND_SHELVES;
     shelves.low = height < ROOM_FOR_SHELVES;
     set("middle", &|e| e.width = Some(ui::Length::Px(address)));
-    let button = ((window.width() - AROUND_BUTTONS) / BUTTONS.len() as f32).clamp(0.0, BUTTON);
+    let buttons = BUTTONS.len() - usize::from(!switch_vr.shows());
+    let button = ((window.width() - AROUND_BUTTONS) / buttons as f32).clamp(0.0, BUTTON);
     for id in BUTTONS {
         set(id, &|e| e.width = Some(ui::Length::Px(button)));
     }
+    set("switch_vr", &|e| e.hidden = !switch_vr.shows());
+    set("switch_vr_icon", &|e| e.icon = Some(switch_vr.icon()));
+    set("switch_vr_text", &|e| {
+        let text = match switch_vr.leaves() {
+            true => Text::menu_leave_vr,
+            false => Text::menu_enter_vr,
+        };
+        e.text = text.get().into();
+    });
     set("fullscreen_icon", &|e| {
         e.icon = Some(fullscreen_icon(fullscreen));
     });

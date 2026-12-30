@@ -788,6 +788,7 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     use bevy::asset::AssetMetaCheck;
+    use bevy::ecs::system::RunSystemOnce;
     use bevy::input::ButtonState;
     use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
     use bevy::render::RenderPlugin;
@@ -897,7 +898,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn count<C: Component>(app: &mut App) -> usize {
+    pub(crate) fn count<C: Component>(app: &mut App) -> usize {
         app.world_mut().query::<&C>().iter(app.world()).count()
     }
 
@@ -1372,7 +1373,7 @@ pub(crate) mod tests {
 
     /// Runs `ticks` ticks of the player's movement, one a frame, once there's ground to walk on.
     /// Returns where their feet were after each.
-    fn ticks(app: &mut App, ticks: usize) -> Vec<Vec3> {
+    pub(crate) fn ticks(app: &mut App, ticks: usize) -> Vec<Vec3> {
         run_until_solid(app);
         let tick = Time::<Fixed>::default().timestep();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(tick));
@@ -1398,7 +1399,7 @@ pub(crate) mod tests {
 
     #[test]
     fn players_move_by_the_rules_of_the_place_theyre_in() {
-        let museum = ruled("museum", "speed = 1.5, jump_height = 0.0, locked = true");
+        let museum = ruled("museum", "speed = 1.5, jump_height = 0.0, lock = Locked");
         let mut app = walking_app();
         let near = |a: f32, b: f32| (a - b).abs() < 0.05;
         assert!(near(walks(&mut app, &museum), 1.5));
@@ -1411,14 +1412,14 @@ pub(crate) mod tests {
         assert_eq!(app.world().resource::<Movement>().0.speed, 4.0);
     }
 
-    fn player(app: &mut App) -> (Mode, Vec3) {
+    pub(crate) fn player(app: &mut App) -> (Mode, Vec3) {
         let mut player = app.world_mut().query::<&Player>();
         let player = player.single(app.world()).unwrap();
         (player.mode(), player.feet())
     }
 
     /// Puts the player's feet at `feet` in `mode`.
-    fn put(app: &mut App, feet: Vec3, mode: Mode) {
+    pub(crate) fn put(app: &mut App, feet: Vec3, mode: Mode) {
         let mut players = app.world_mut().query::<(&mut Transform, &mut Player)>();
         players.single_mut(app.world_mut()).unwrap().1.fly(false);
         match mode {
@@ -1513,20 +1514,14 @@ pub(crate) mod tests {
 
     #[test]
     fn flying_goes_up_and_down_by_key() {
-        let mut app = app_with(add_walking);
+        let mut app = walking_app();
         travel(&mut app, &example(""));
-        let height = |app: &mut App| {
-            let mut players = app.world_mut().query_filtered::<&Transform, With<Player>>();
-            players.single(app.world()).unwrap().translation.y
-        };
+        ticks(&mut app, 1);
         tap(&mut app, KeyCode::KeyF);
         for (key, way) in [(KeyCode::Space, 1.0), (KeyCode::KeyC, -1.0)] {
             hold_key(&mut app, key);
-            let from = height(&mut app);
-            for _ in 0..20 {
-                app.update();
-            }
-            assert!((height(&mut app) - from) * way > 0.1, "{key:?}");
+            let feet = ticks(&mut app, 20);
+            assert!((feet[19].y - feet[0].y) * way > 0.1, "{key:?}");
             app.world_mut()
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .release(key);
@@ -1536,7 +1531,7 @@ pub(crate) mod tests {
     #[test]
     fn nobody_flies_in_a_locked_place() {
         let mut app = walking_app();
-        travel(&mut app, &ruled("no-flying", "locked = true"));
+        travel(&mut app, &ruled("no-flying", "lock = Locked"));
         ticks(&mut app, 1);
         for key in [KeyCode::KeyF, KeyCode::KeyV] {
             tap(&mut app, key);
@@ -1545,13 +1540,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn flying_goes_on_through_a_portal_only_where_the_keys_can_stop_it() {
-        let through = |name: &str, place: &str, end, mode, height: f32| {
+    fn flying_goes_on_through_a_portal_only_where_a_control_can_stop_it() {
+        let through = |name: &str, place: &str, end, mode, height: f32, headset| {
             let there = to_the_meadow(name, place, ", name = \"gate\"") + end;
             let mut app = walking_app();
             travel(&mut app, &example(""));
             ticks(&mut app, 1);
             put(&mut app, Vec3::new(0.0, height, 0.0), mode);
+            if headset {
+                app.insert_resource(XrState::Running);
+            }
             app.world_mut().write_message(Travel {
                 target: there.clone(),
                 from_portal: false,
@@ -1570,9 +1568,11 @@ pub(crate) mod tests {
             (mode, ticks(&mut app, 1)[0].y)
         };
         let captured = "capture_mouse = true";
-        let open = through("fly-open", captured, "", Mode::Noclip, 0.9);
+        let open = through("fly-open", captured, "", Mode::Noclip, 0.9, false);
         assert_eq!(open, (Mode::Noclip, 1.9));
-        let locked = "capture_mouse = true\nmovement = (locked = true)";
+        let in_headset = through("fly-headset", "", "", Mode::Noclip, 0.9, true);
+        assert_eq!(in_headset, open);
+        let locked = "capture_mouse = true\nmovement = (lock = Locked)";
         // Under the floor, only a named Portal could let someone in.
         for (name, place, end) in [
             ("fly-locked", locked, ""),
@@ -1580,25 +1580,35 @@ pub(crate) mod tests {
             ("fly-uncaptured", "", "#gate"),
         ] {
             for height in [0.9, -2.5] {
-                let (mode, y) = through(name, place, end, Mode::Noclip, height);
+                let (mode, y) = through(name, place, end, Mode::Noclip, height, false);
                 assert_eq!(mode, Mode::Walking);
                 assert!(y.abs() < 0.05, "{name}: {y}");
             }
         }
         // Someone who stopped flying just before the Portal falls from no higher than a jump.
-        let (_, y) = through("fall-locked", locked, "#gate", Mode::Walking, 0.9);
+        let (_, y) = through("fall-locked", locked, "#gate", Mode::Walking, 0.9, false);
         assert!((y - 1.0).abs() < 0.05, "{y}");
     }
 
     #[test]
-    fn a_headset_session_ends_flying() {
+    fn the_body_follows_the_head_while_flying_and_through_walls_in_noclip() {
         let mut app = walking_app();
         travel(&mut app, &example(""));
         ticks(&mut app, 1);
-        put(&mut app, Vec3::Y, Mode::Flying);
-        app.insert_resource(XrState::Running);
-        app.update();
-        assert_eq!(player(&mut app).0, Mode::Walking);
+        for (mode, by) in [(Mode::Flying, 0.5), (Mode::Noclip, 50.0)] {
+            put(&mut app, Vec3::Y, mode);
+            let moved = app.world_mut().run_system_once(
+                move |mut player: Single<&mut Player>,
+                      collision: Res<Collision>,
+                      movement: Res<Movement>| {
+                    let Collision::Built(world) = &*collision else {
+                        panic!("Home has a collision world");
+                    };
+                    player.follow(world, &movement.0, Vec3::X * by)
+                },
+            );
+            assert!((moved.unwrap().x - by).abs() < 0.05, "{mode:?}");
+        }
     }
 
     #[test]

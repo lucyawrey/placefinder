@@ -2,7 +2,6 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use bevy::window::PrimaryWindow;
-use bevy_mod_xr::session::XrState;
 use place::Text;
 use ui::{Drawn, Element, IconName, Id, Kind, Tree, UiRoot};
 
@@ -11,7 +10,7 @@ use crate::mouse_capture::ChatOpen;
 use crate::nav::{Nav, NavPlugin, change, find, read, set_tooltips};
 use crate::player::{Mode, Player};
 use crate::recents::Shelves;
-use crate::restart::in_vr;
+use crate::restart::SwitchVr;
 use crate::settings::{ChatOn, EnterOpens};
 use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::{ThemeFonts, green_islands};
@@ -73,7 +72,6 @@ fn spawn(mut commands: Commands) {
             ("portals", Text::portals_or_go),
             ("settings", Text::settings),
             ("mode", Text::immersive_mode),
-            ("leave_vr", Text::restart_on_desktop),
         ],
     );
     let pieces = [
@@ -114,7 +112,7 @@ fn spawn(mut commands: Commands) {
 fn show(
     bar: Single<(&mut UiRoot, &mut Node, &mut Shelves), With<TopBar>>,
     immersive: IsImmersive,
-    headset: Option<Res<XrState>>,
+    switch_vr: SwitchVr,
     player: Option<Single<&Player>>,
     sheet: Res<OpenSheet>,
     (enter, chat_on): (Res<EnterOpens>, Res<ChatOn>),
@@ -135,9 +133,8 @@ fn show(
         change(tree, id, to);
     };
     let badge = if mode == Mode::Walking { 0.0 } else { BADGE };
-    let in_vr = in_vr(headset);
-    // Both the ways out of VR and into immersive mode show while the headset isn't in use.
-    let button = if in_vr && !immersive.in_headset() {
+    // Both this and the way into immersive mode show while no headset is in use.
+    let button = if switch_vr.shows() && !immersive.in_headset() {
         BUTTON
     } else {
         0.0
@@ -167,7 +164,15 @@ fn show(
     });
     // The window is always in browser mode in VR.
     set("mode", &|e| e.hidden = immersive.in_headset());
-    set("leave_vr", &|e| e.hidden = !in_vr);
+    set("switch_vr", &|e| {
+        let text = match switch_vr.leaves() {
+            true => Text::restart_on_desktop,
+            false => Text::restart_in_vr,
+        };
+        e.tooltip = text.get().into();
+        e.hidden = !switch_vr.shows();
+    });
+    set("switch_vr_icon", &|e| e.icon = Some(switch_vr.icon()));
     show_on(tree, "settings", sheet.is(Sheet::Settings));
     show_on(tree, "portals", enter.0);
 }

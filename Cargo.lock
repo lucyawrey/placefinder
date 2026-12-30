@@ -2464,6 +2464,7 @@ dependencies = [
  "check-core",
  "check-serde",
  "image",
+ "libloading 0.8.9",
  "motor",
  "objc2-app-kit 0.2.2",
  "objc2-foundation 0.2.2",

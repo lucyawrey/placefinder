@@ -19,6 +19,7 @@ use bevy_mod_xr::session::{
 };
 use bevy_mod_xr::spaces::XrSpaceSyncSet;
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, SessionState, Vector2f};
+use place::Lock;
 use std::f32::consts::PI;
 use std::sync::Arc;
 use ui::{Event, EventKind, UiRoot};
@@ -26,12 +27,15 @@ use ui::{Event, EventKind, UiRoot};
 use crate::controllers::{Controller, ControllersPlugin, INDEX, MOTION, TOUCH, VIVE};
 use crate::loading::{Loading, loading};
 use crate::panels::{self, Panel};
-use crate::places::{Arrived, Status};
-use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Showing, Walking};
+use crate::places::{Arrived, Status, Travel};
+use crate::player::{
+    Arriving, Collision, EYE, Eye, Mode, Movement, Placing, Player, Showing, Walking,
+};
 use crate::portals::{LastEye, Looks, Portal, Pose};
-use crate::settings::PanelSizes;
+use crate::settings::{PanelSizes, SmoothTurning, VrMovement};
 use crate::sky;
 use crate::steady::Steady;
+use crate::teleport::{self, Aimer, Goal, Painter};
 use crate::toasts::Toast;
 use crate::views::{self, Exit, View, Viewer};
 use crate::vr_toasts::{self, ToastQuad};
@@ -49,7 +53,9 @@ impl Plugin for VrPlugin {
         app.add_plugins((VrUiPlugin, ControllersPlugin))
             .init_resource::<Recenter>()
             .init_resource::<SnapTurn>()
+            .init_resource::<Aiming>()
             .init_resource::<Room>()
+            .add_systems(Startup, teleport::make_looks)
             .add_systems(Startup, unavailable.run_if(not(session_available)))
             .init_resource::<Laser>()
             .init_resource::<Focused>()
@@ -90,7 +96,7 @@ impl Plugin for VrPlugin {
                         summon,
                         resize_panel.run_if(resource_changed::<PanelSizes>),
                         scroll,
-                        turn.run_if(not(loading)),
+                        (teleport, turn).chain().run_if(not(loading)),
                         walk,
                         press,
                         show_room,
@@ -114,7 +120,10 @@ impl Plugin for VrPlugin {
             .add_systems(
                 Update,
                 (
-                    fade.after(views::update_views),
+                    (
+                        show_arc.before(views::update_views),
+                        fade.after(views::update_views),
+                    ),
                     (hold_controllers, remind).chain(),
                     show_controllers,
                     vr_toasts::follow::<Head>,
@@ -203,6 +212,10 @@ struct Room {
 #[derive(Resource)]
 struct SnapTurn(bool);
 
+/// The hand a teleport is being aimed with, while its stick is pushed.
+#[derive(Resource, Default)]
+struct Aiming(Option<usize>);
+
 impl Default for SnapTurn {
     fn default() -> Self {
         SnapTurn(true)
@@ -222,6 +235,8 @@ const REACH: f32 = 0.25;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
+/// Radians per second at a full push, when turning smoothly. A placeholder.
+const SMOOTH: f32 = PI * 2.0 / 3.0;
 /// How far the laser reaches when nothing is in its way, in meters. A placeholder.
 const LASER_REACH: f32 = 50.0;
 const LASER_WIDTH: f32 = 0.003;
@@ -252,7 +267,8 @@ struct Actions {
     select: [Action<bool>; 2],
     /// The grips' buttons, which are the laser's right button.
     squeeze: [Action<bool>; 2],
-    /// Vive trackpad clicks, which a Vive trackpad needs held to scroll. The right one jumps.
+    /// Vive trackpad clicks, which a Vive trackpad needs held to scroll or turn smoothly. The right
+    /// one jumps.
     pad_click: [Action<bool>; 2],
     hands: [Path; 2],
     vive: Path,
@@ -736,7 +752,7 @@ fn follow_head(
         return;
     }
     let turn = Quat::from_rotation_y(player.yaw());
-    let moved = player.shift(world, &movement.0, turn * offset.normalize() * pull);
+    let moved = player.follow(world, &movement.0, turn * offset.normalize() * pull);
     room.now -= turn.inverse() * flat(moved);
 }
 
@@ -750,10 +766,11 @@ fn fade(
     views: Query<&View>,
     portals: Query<(&Portal, &GlobalTransform)>,
     root: Single<&Transform, With<XrTrackingRoot>>,
-    player: Single<&Transform, With<Player>>,
+    player: Single<(&Transform, &Player)>,
 ) {
+    let (player, mode) = (player.0, player.1.mode());
     let dark = match &*collision {
-        Collision::Built(world) if !loading.0 => {
+        Collision::Built(world) if !loading.0 && mode != Mode::Noclip => {
             let room = player.mul_transform(**root);
             let seen = room.transform_point(head.translation);
             let body = player.translation + Vec3::Y * head.translation.y;
@@ -857,18 +874,35 @@ fn turn(
     actions: Res<Actions>,
     session: Res<OxrSession>,
     laser: Res<Laser>,
+    aiming: Res<Aiming>,
+    time: Res<Time>,
+    smooth: Res<SmoothTurning>,
     mut armed: ResMut<SnapTurn>,
     mut room: ResMut<Room>,
     head: Single<&Transform, With<Head>>,
     mut player: Single<(&mut Transform, &mut Player), Without<Head>>,
 ) {
-    if laser.on_panel && laser.hand == 1 {
+    if laser.on_panel && laser.hand == 1 || aiming.0 == Some(1) {
         return;
     }
     let Ok(stick) = actions.turn.state(&session, Path::NULL) else {
         return;
     };
     let x = stick.current_state.x;
+    if smooth.0 {
+        let push = (x.abs() - RELEASE) / (1.0 - RELEASE);
+        if push > 0.0 && !rests(&actions, &session, 1) {
+            let angle = SMOOTH * push * x.signum() * time.delta_secs();
+            let (transform, player) = &mut *player;
+            player.turn(transform, -angle);
+            // Both, so what's drawn between ticks carries on.
+            let Room { previous, now } = &mut *room;
+            for offset in [previous, now] {
+                *offset = turned(*offset, flat(head.translation), angle);
+            }
+        }
+        return;
+    }
     if x.abs() < RELEASE {
         armed.0 = true;
     }
@@ -895,12 +929,15 @@ fn walk(
     session: Res<OxrSession>,
     laser: Res<Laser>,
     loading: Res<Loading>,
+    scheme: Res<VrMovement>,
+    status: Res<Status>,
     aim: Single<&Transform, With<LeftAim>>,
     root: Single<&Transform, With<XrTrackingRoot>>,
     mut player: Single<(&Transform, &mut Player)>,
 ) {
     let (transform, player) = &mut *player;
-    if loading.0 || (laser.on_panel && laser.hand == 0) {
+    let teleports = teleport_hand(*scheme, player.mode(), strict(&status)) == Some(0);
+    if loading.0 || teleports || (laser.on_panel && laser.hand == 0) {
         player.wish(Vec3::ZERO);
         return;
     }
@@ -910,13 +947,157 @@ fn walk(
     let Vector2f { x, y } = stick.current_state;
     // Its `GlobalTransform` is last frame's, from before a Portal turned the player.
     let aim = transform.mul_transform(**root).mul_transform(**aim);
-    let forward = flat(*aim.forward()).normalize_or_zero();
-    let right = Vec3::new(-forward.z, 0.0, forward.x);
+    let forward = match player.mode() {
+        Mode::Walking => flat(*aim.forward()).normalize_or_zero(),
+        Mode::Flying | Mode::Noclip => *aim.forward(),
+    };
+    let ahead = flat(forward).normalize_or_zero();
+    let right = Vec3::new(-ahead.z, 0.0, ahead.x);
     player.wish((forward * y + right * x).clamp_length_max(1.0));
 }
 
 /// How far from a Vive trackpad's middle a click still jumps, from 0 to 1.
 const PAD_MIDDLE: f32 = 0.5;
+
+/// Whether the current Place lets nobody teleport.
+fn strict(status: &Status) -> bool {
+    (status.current.as_ref()).is_some_and(|c| c.manifest.movement.lock == Lock::Strict)
+}
+
+/// The hand whose stick teleports. A stick that has to walk or fly doesn't.
+fn teleport_hand(scheme: VrMovement, mode: Mode, strict: bool) -> Option<usize> {
+    match scheme {
+        VrMovement::Walk => None,
+        VrMovement::Teleport => (mode == Mode::Walking && !strict).then_some(0),
+        VrMovement::Both => Some(1),
+    }
+}
+
+/// Whether a stick is pushed forward, and not to the side as for turning.
+fn forward(stick: Vec2) -> bool {
+    stick.y > PUSH && stick.x.abs() < stick.y / 2.0
+}
+
+/// Aims while the stick is pushed forward, and teleports once it's let go.
+fn teleport(
+    (actions, session): (Res<Actions>, Res<OxrSession>),
+    laser: Res<Laser>,
+    scheme: Res<VrMovement>,
+    status: Res<Status>,
+    armed: Res<SnapTurn>,
+    aimer: Aimer,
+    aims: Query<(&Aim, &Transform)>,
+    head: Single<&Transform, With<Head>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    mut aiming: ResMut<Aiming>,
+    mut refused: Local<bool>,
+    mut arrived: MessageReader<Arrived>,
+    mut room: ResMut<Room>,
+    mut last: ResMut<LastEye>,
+    mut player: Single<
+        (&mut Transform, &mut Player),
+        (Without<Aim>, Without<Head>, Without<XrTrackingRoot>),
+    >,
+    (mut toasts, mut travel): (MessageWriter<Toast>, MessageWriter<Travel>),
+) {
+    let strict = strict(&status);
+    if arrived.read().count() > 0 {
+        aiming.0 = None;
+        if strict && *scheme == VrMovement::Teleport {
+            toasts.write(Toast::TeleportingLocked);
+        }
+    }
+    let (transform, player) = &mut *player;
+    let hand = teleport_hand(*scheme, player.mode(), strict)
+        .filter(|hand| !(laser.on_panel && laser.hand == *hand));
+    let stick = hand.and_then(|hand| {
+        let stick = [&actions.walk, &actions.turn][hand].state(&session, Path::NULL);
+        let stick = stick.ok().filter(|stick| stick.is_active)?.current_state;
+        Some(Vec2::new(stick.x, stick.y))
+    });
+    let (Some(hand), Some(mut stick)) = (hand, stick) else {
+        aiming.0 = None;
+        return;
+    };
+    if rests(&actions, &session, hand) {
+        stick = Vec2::ZERO;
+    }
+    let pushed = forward(stick) && (hand == 0 || armed.0);
+    if strict {
+        if pushed && !*refused {
+            toasts.write(Toast::TeleportingLocked);
+        }
+        *refused = pushed || (*refused && stick.length() > RELEASE);
+        return;
+    }
+    if aiming.0.is_none() {
+        aiming.0 = pushed.then_some(hand);
+        return;
+    }
+    if stick.length() > RELEASE {
+        return;
+    }
+    aiming.0 = None;
+    let Some((_, aim)) = aims.iter().find(|(aim, _)| aim.0 == hand) else {
+        return;
+    };
+    let room_now = transform.mul_transform(**root);
+    let eye = room_now.transform_point(head.translation);
+    let arc = aimer.aim(player, eye, &room_now.mul_transform(*aim));
+    let Some(goal) = arc.goal.filter(|_| aimer.allows(player, &arc)) else {
+        return;
+    };
+    match goal {
+        Goal::Here(feet) => {
+            player.put(transform, feet);
+            room.now = -flat(head.translation);
+            room.previous = room.now;
+            // A jump past a Portal isn't walking through it.
+            last.0 = None;
+        }
+        Goal::Through(portal, landing) => {
+            if let Some(into) = aimer.enter(player, portal, eye, arc.end(), landing) {
+                travel.write(into);
+            }
+        }
+    }
+}
+
+/// How often what's reached by walking is worked out again while aiming, in seconds.
+const RETHINK: f32 = 0.1;
+
+fn show_arc(
+    aiming: Res<Aiming>,
+    time: Res<Time<Real>>,
+    aimer: Aimer,
+    aims: Query<(&Aim, &Transform)>,
+    head: Single<&Transform, With<Head>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    player: Single<(&Transform, &Player)>,
+    mut painter: Painter,
+    mut thought: Local<Option<(f32, bool)>>,
+) {
+    painter.clear();
+    let aim = aims.iter().find(|(aim, _)| Some(aim.0) == aiming.0);
+    let Some((_, aim)) = aim else {
+        *thought = None;
+        return;
+    };
+    let (transform, player) = *player;
+    let room = transform.mul_transform(**root);
+    let eye = room.transform_point(head.translation);
+    let arc = aimer.aim(player, eye, &room.mul_transform(*aim));
+    let now = time.elapsed_secs();
+    let allowed = match *thought {
+        Some((at, allowed)) if now - at < RETHINK => allowed,
+        _ => {
+            let allowed = aimer.allows(player, &arc);
+            *thought = Some((now, allowed));
+            allowed
+        }
+    };
+    painter.draw(&arc, allowed);
+}
 
 fn press(
     actions: Res<Actions>,
@@ -1117,8 +1298,15 @@ fn point(
     }
 }
 
-/// The laser hand's stick scrolls what the laser is on. A Vive trackpad scrolls only while
-/// clicked, so a resting thumb doesn't.
+/// Whether the hand has a Vive trackpad that isn't clicked, where a thumb may only be resting.
+fn rests(actions: &Actions, session: &OxrSession, hand: usize) -> bool {
+    let vive = session
+        .current_interaction_profile(actions.hands[hand])
+        .is_ok_and(|profile| profile == actions.vive);
+    vive && !held(&actions.pad_click[hand], session)
+}
+
+/// The laser hand's stick scrolls what the laser is on.
 fn scroll(
     time: Res<Time>,
     actions: Res<Actions>,
@@ -1131,10 +1319,7 @@ fn scroll(
         return;
     }
     let hand = laser.hand;
-    let vive = session
-        .current_interaction_profile(actions.hands[hand])
-        .is_ok_and(|profile| profile == actions.vive);
-    if vive && !held(&actions.pad_click[hand], &session) {
+    if rests(&actions, &session, hand) {
         return;
     }
     let stick = if hand == 0 {
@@ -1174,6 +1359,26 @@ mod tests {
     /// Where the head is from the feet, in the world, for a player's yaw and room offset.
     fn head_from_feet(yaw: f32, room: Vec3, head: Vec3) -> Vec3 {
         Quat::from_rotation_y(yaw) * (room + head)
+    }
+
+    #[test]
+    fn a_slight_forward_push_while_turning_doesnt_teleport() {
+        for (stick, teleports) in [
+            ((0.0, 0.9), true),
+            ((0.3, 0.9), true),
+            ((0.9, 0.3), false),
+            ((0.7, 0.71), false),
+            ((0.0, 0.5), false),
+            ((0.0, -1.0), false),
+        ] {
+            assert_eq!(forward(Vec2::from(stick)), teleports, "{stick:?}");
+        }
+    }
+
+    #[test]
+    fn someone_who_only_teleports_walks_in_a_strict_place_and_teleports_again_after() {
+        let hand = |strict| teleport_hand(VrMovement::Teleport, Mode::Walking, strict);
+        assert_eq!([true, false].map(hand), [None, Some(0)]);
     }
 
     #[test]

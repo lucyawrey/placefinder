@@ -41,6 +41,7 @@ pub enum Toast {
     AgentDone,
     #[cfg_attr(not(feature = "agent-chat"), expect(dead_code))]
     AgentAsks,
+    TeleportingLocked,
 }
 
 impl Toast {
@@ -50,6 +51,7 @@ impl Toast {
             Toast::MovementLocked => Text::flying_locked,
             Toast::AgentDone => Text::agent_done,
             Toast::AgentAsks => Text::agent_asks,
+            Toast::TeleportingLocked => Text::teleporting_locked,
         }
     }
 
@@ -58,7 +60,10 @@ impl Toast {
         match self {
             Toast::OpenMenu => Some("Esc"),
             Toast::OpenPanel(button) => Some(button),
-            Toast::MovementLocked | Toast::AgentDone | Toast::AgentAsks => None,
+            Toast::MovementLocked
+            | Toast::TeleportingLocked
+            | Toast::AgentDone
+            | Toast::AgentAsks => None,
         }
     }
 }
@@ -144,7 +149,7 @@ pub fn show(
             Toast::OpenPanel(_) => {
                 !immersive.in_headset() || panel.is_some_and(|panel| panel.shows_menu())
             }
-            Toast::MovementLocked => false,
+            Toast::MovementLocked | Toast::TeleportingLocked => false,
             Toast::AgentDone | Toast::AgentAsks => chat.0,
         };
         if done || *left <= 0.0 {
@@ -189,6 +194,8 @@ mod tests {
 
     use bevy::time::TimeUpdateStrategy;
 
+    use place::Lock;
+
     use super::*;
     use crate::menu::tests::{escape, exploring};
     use crate::places::Status;
@@ -221,7 +228,7 @@ mod tests {
         assert_eq!(shown(&mut app), None);
         let mut status = app.world_mut().resource_mut::<Status>();
         let current = status.current.as_mut().unwrap();
-        current.manifest.movement.locked = true;
+        current.manifest.movement.lock = Lock::Locked;
         tap(&mut app, KeyCode::KeyV);
         assert_eq!(shown(&mut app).as_deref(), Some(Text::flying_locked.get()));
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(6)));

@@ -275,6 +275,85 @@ pub fn path(world: &World, settings: &Settings, feet: Vec3, across: Vec3) -> Opt
     Some(at)
 }
 
+/// Where a player who gets to `at`, on a surface, stands: beside any wall there, on ground they can
+/// walk on.
+pub fn stand(world: &World, settings: &Settings, at: Vec3) -> Option<Vec3> {
+    let body = Body { world, settings };
+    let above = at + Vec3::Y * SKIN;
+    let beside = body.push_out(above);
+    let (drop, _) = body.ground(beside, settings.step_height)?;
+    let feet = beside - Vec3::Y * drop;
+    // Out of a thin wall may be on its other side.
+    let same_side = world.blocked(above, beside + Vec3::Y * settings.radius) == 0.0;
+    (same_side && fits(world, settings, feet)).then_some(feet)
+}
+
+/// What's in the way of a tick of walking, besides the world.
+pub enum Way {
+    Clear,
+    Blocked,
+    /// It got to somewhere that ends the walk.
+    There,
+}
+
+/// Seconds, as long as the client's.
+const TICK: f32 = 1.0 / 64.0;
+/// The most ticks a walk is simulated for, in all its tries.
+const TICKS: usize = 500;
+/// How near a walk has to get, in meters across the ground.
+const NEAR: f32 = 0.1;
+/// How far under both its ends a walk may fall, in meters.
+const DEEPEST: f32 = 5.0;
+
+/// How the player is after walking straight from `from` to `to`, dropping off edges, and jumping
+/// at gaps and ledges where that doesn't get there. `way` judges each tick.
+pub fn walk_to(
+    world: &World,
+    settings: &Settings,
+    from: State,
+    to: Vec3,
+    way: impl Fn(&State, &State) -> Way,
+) -> Option<State> {
+    let across = |feet: Vec3| Vec3::new(to.x - feet.x, 0.0, to.z - feet.z);
+    let lowest = from.feet.y.min(to.y) - DEEPEST;
+    let mut ticks = 0..TICKS;
+    // Where to start from, and whether with a jump.
+    let mut tries = vec![(from, false)];
+    while let Some((start, mut jump)) = tries.pop() {
+        let jumped = jump;
+        let mut state = start;
+        while state.feet.y > lowest {
+            ticks.next()?;
+            let left = across(state.feet);
+            let level = (to.y - state.feet.y).abs() <= settings.step_height;
+            if state.standing && level && left.length() < NEAR {
+                return Some(state);
+            }
+            let wish = (left / (settings.speed * TICK)).clamp_length_max(1.0);
+            let next = step(world, settings, state, Input { wish, jump }, TICK);
+            match way(&state, &next) {
+                Way::Clear => {}
+                Way::Blocked => break,
+                Way::There => return Some(next),
+            }
+            if state.standing && !jump {
+                let gained = left.length() - across(next.feet).length();
+                let stuck = gained < wish.length() * settings.speed * TICK * 0.1;
+                let again = jumped && state.feet.distance(start.feet) < NEAR;
+                if (stuck || !next.standing) && !again && settings.jump_height > 0.0 {
+                    tries.push((state, true));
+                }
+                if stuck {
+                    break;
+                }
+            }
+            jump = false;
+            state = next;
+        }
+    }
+    None
+}
+
 /// Moves the player at `velocity`, free of gravity: colliding with `world`, or through everything
 /// when it's `None`. At rest they stay put, even inside something solid.
 pub fn fly(
