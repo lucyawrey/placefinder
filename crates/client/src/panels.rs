@@ -31,6 +31,10 @@ pub struct Panel {
     /// The pointer's last position on the image, in pixels, if it's on the panel.
     at: Option<Vec2>,
     pressed: Option<PointerButton>,
+    /// Where it was pressed, until the laser has moved `STEADY` from there.
+    pressed_at: Option<Vec2>,
+    /// Whether the trigger was pulled during the grip's press, which then mustn't right-click.
+    took_over: bool,
 }
 
 /// The image's size, in pixels.
@@ -44,6 +48,10 @@ const BACKGROUND: Color = Color::srgb(0.12, 0.12, 0.14);
 pub const MENU_SCALE: f32 = 1.2;
 /// Scroll speed at a full stick push, in pixels per second.
 const SCROLL: f32 = 900.0;
+
+/// How far the laser moves after a press before the pointer follows, in pixels. Pulling a trigger
+/// jerks the hand, and a click has to end on what it began on.
+const STEADY: f32 = 24.0;
 
 /// The VR laser's picking pointer.
 pub const LASER: PointerId = PointerId::Custom(Uuid::from_u128(0x006c_6173_6572));
@@ -117,6 +125,12 @@ impl Panel {
         if at == self.at || (at.is_none() && self.pressed.is_some()) {
             return;
         }
+        if let (Some(from), Some(at)) = (self.pressed_at, at)
+            && at.distance(from) < STEADY
+        {
+            return;
+        }
+        self.pressed_at = None;
         // Off the panel is outside the image, which ends hovering.
         let off = Vec2::splat(-1.0);
         let delta = (at.unwrap_or(off) - self.at.unwrap_or(off)) / self.target().scale_factor;
@@ -128,15 +142,22 @@ impl Panel {
         ));
     }
 
-    /// Presses where the laser is. A press only lands on the panel.
+    pub fn pressed(&self) -> Option<PointerButton> {
+        self.pressed
+    }
+
+    /// Presses where the laser is. A press only lands on the panel. The trigger's takes over from
+    /// the grip's, since gripping a controller firmly can press that.
     pub fn press(&mut self, button: PointerButton, pointer: &mut MessageWriter<PointerInput>) {
-        if self.pressed.is_some() {
+        if self.pressed == Some(button) || self.pressed == Some(PointerButton::Primary) {
             return;
         }
         let Some(at) = self.at.filter(|_| self.open) else {
             return;
         };
+        self.took_over = self.pressed.is_some();
         self.pressed = Some(button);
+        self.pressed_at = Some(at);
         pointer.write(PointerInput::new(
             LASER,
             self.location(at),
@@ -148,12 +169,21 @@ impl Panel {
         let Some(button) = self.pressed.take() else {
             return;
         };
+        self.pressed_at = None;
         let at = self.at.unwrap_or(Vec2::splat(-1.0));
         pointer.write(PointerInput::new(
             LASER,
             self.location(at),
             PointerAction::Release(button),
         ));
+        // Not on taking over: a cancel ends hovering for its frame, and the press would miss.
+        if std::mem::take(&mut self.took_over) {
+            pointer.write(PointerInput::new(
+                LASER,
+                self.location(at),
+                PointerAction::Cancel,
+            ));
+        }
     }
 
     /// Scrolls at the laser by a stick's push, from -1 to 1, over `seconds`.
@@ -248,6 +278,8 @@ pub fn spawn(
         size: sizes.menu,
         at: None,
         pressed: None,
+        pressed_at: None,
+        took_over: false,
     });
 }
 
@@ -353,6 +385,81 @@ mod tests {
         let quad = GlobalTransform::from(Transform::from_xyz(0.0, 0.0, -2.0));
         let origin = Vec3::new(0.0, 0.0, -4.0);
         assert!(hit(&quad, origin, Vec3::Z).is_none());
+    }
+
+    #[derive(Resource, Default)]
+    struct Clicked(Vec<PointerButton>);
+
+    type Step = fn(&mut Panel, &mut MessageWriter<PointerInput>, Vec2);
+
+    /// The buttons that click something 40 pixels wide in the middle of the panel, with a frame
+    /// for each step.
+    fn clicks(steps: &[Step]) -> Vec<PointerButton> {
+        use bevy::ecs::system::RunSystemOnce;
+        use bevy::picking::events::PointerClick;
+        let mut app = crate::places::tests::app();
+        app.init_resource::<Clicked>()
+            .init_resource::<PanelSizes>()
+            .add_systems(Startup, spawn)
+            .add_systems(Update, show);
+        app.update();
+        let mut panel = app.world_mut().resource_mut::<Panel>();
+        panel.open = true;
+        panel.page = true;
+        let camera = panel.camera;
+        let corner = (PIXELS.as_vec2() - 40.0) / 2.0;
+        app.world_mut()
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(corner.x),
+                    top: px(corner.y),
+                    width: px(40),
+                    height: px(40),
+                    ..default()
+                },
+                UiTargetCamera(camera),
+            ))
+            .observe(|click: On<PointerClick>, mut clicked: ResMut<Clicked>| {
+                clicked.0.push(click.button);
+            });
+        app.update();
+        for &step in steps {
+            app.world_mut()
+                .run_system_once(
+                    move |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
+                        step(&mut panel, &mut pointer, PIXELS.as_vec2() / 2.0);
+                    },
+                )
+                .unwrap();
+            app.update();
+        }
+        app.update();
+        app.world().resource::<Clicked>().0.clone()
+    }
+
+    #[test]
+    fn a_trigger_pull_that_jerks_the_laser_off_a_button_still_clicks_it() {
+        let clicked = clicks(&[
+            |panel, pointer, middle| panel.point(Some(middle + Vec2::X * 15.0), pointer),
+            |panel, pointer, _| panel.press(PointerButton::Primary, pointer),
+            |panel, pointer, middle| panel.point(Some(middle + Vec2::X * 35.0), pointer),
+            |panel, pointer, _| panel.release(pointer),
+        ]);
+        assert_eq!(clicked, [PointerButton::Primary]);
+    }
+
+    #[test]
+    fn a_trigger_pulled_while_gripping_clicks_and_doesnt_right_click() {
+        let clicked = clicks(&[
+            |panel, pointer, middle| panel.point(Some(middle), pointer),
+            |panel, pointer, _| panel.press(PointerButton::Secondary, pointer),
+            |panel, pointer, _| panel.press(PointerButton::Primary, pointer),
+            |panel, pointer, _| panel.release(pointer),
+            |panel, pointer, _| panel.press(PointerButton::Primary, pointer),
+            |panel, pointer, _| panel.release(pointer),
+        ]);
+        assert_eq!(clicked, [PointerButton::Primary; 2]);
     }
 
     #[derive(Resource, Default)]
