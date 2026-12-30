@@ -8,7 +8,6 @@ use ui::{Color as Token, Element, Event, EventKind, IconName, Tree, UiRoot};
 
 use crate::frame::{Fullscreen, Lights, Maximize};
 use crate::menu::{CloseMenu, MenuOpen, MenuPlugin};
-use crate::mouse_capture::ChatOpen;
 use crate::nav::{self, change, find, read, set_tooltips};
 use crate::places::Status;
 use crate::player::{Mode, Player};
@@ -243,7 +242,6 @@ fn show(
     menu: Res<MenuOpen>,
     sheet: Res<OpenSheet>,
     enter: Res<EnterOpens>,
-    chat: Res<ChatOpen>,
     status: Res<Status>,
 ) {
     let (mut ui, mut node) = corner.into_inner();
@@ -261,7 +259,7 @@ fn show(
         change(tree, id, to);
     };
     set("corner", &|e| {
-        e.hidden = !screen && !chat.0 && status.captures_mouse();
+        e.hidden = !screen && status.captures_mouse();
     });
     set("menu", &|e| e.hidden = screen);
     for id in ["portals", "settings"] {

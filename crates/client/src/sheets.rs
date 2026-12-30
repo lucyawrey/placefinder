@@ -32,6 +32,7 @@ impl Plugin for SheetsPlugin {
 pub enum Sheet {
     Settings,
     Bookmarks,
+    Chat,
 }
 
 #[derive(Resource, Default)]
@@ -57,7 +58,7 @@ const SIZE: Vec2 = Vec2::new(880.0, 576.0);
 const BESIDE: f32 = 16.0;
 
 /// A sheet's size in a window, or one on a panel, with `above` kept free above and below it.
-pub fn size_in(space: Vec2, above: f32) -> Vec2 {
+fn size_in(space: Vec2, above: f32) -> Vec2 {
     (SIZE.min(space - 2.0 * Vec2::new(BESIDE, above))).max(Vec2::ZERO)
 }
 

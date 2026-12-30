@@ -13,27 +13,25 @@ use agent_client_protocol::v1::schema::{
     SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolKind,
 };
 use bevy::clipboard::Clipboard;
-use bevy::ecs::system::SystemParam;
 use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::EditableText;
-use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use place::{Base, Text};
 use ui::{
     Align, Color as Token, Direction, Drawn, Element, Event, EventKind, Font, IconName, Id,
     Justify, Kind, Length, Space, TextSize, Tree, UiRoot, Value,
 };
 
-use crate::menu::{self, MenuOpen};
-use crate::mouse_capture::{ChatOpen, grab_cursor};
-use crate::nav::{change, find, read, set_tooltips};
+use crate::menu;
+use crate::mouse_capture::grab_cursor;
+use crate::nav::{EscapeCloses, change, find, read, set_tooltips};
 use crate::places::Status;
 use crate::settings::{ChatFolder, ChatOn, shown_folder, typed_folder};
-use crate::sheets::{self, OpenSheet};
+use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::short;
 use crate::theme::green_islands;
 use crate::toasts::{self, Toast, Toasts};
-use crate::top_bar::{HEIGHT, Pieces};
+use crate::top_bar::Pieces;
 use crate::window_mode::{self, Buttons, IsImmersive, show_on};
 use connection::{Approval, Chat, Said};
 use message::{Block, Style};
@@ -44,14 +42,14 @@ impl Plugin for ChatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Agent>()
             .init_resource::<ChatFolder>()
-            .init_resource::<ChatOpen>()
             .init_resource::<ChatOn>()
             .add_systems(Startup, (spawn, spawn_box))
             .add_systems(
                 Update,
-                (act, turn_off, close, listen, show, show_box, follow)
+                (act, turn_off, listen, show, show_box, follow)
                     .chain()
                     .after(window_mode::act)
+                    .after(sheets::close)
                     .before(menu::keep)
                     .before(grab_cursor)
                     .before(toasts::show),
@@ -181,7 +179,7 @@ fn spawn(mut commands: Commands) {
         &[
             ("folder", Text::chat_folder),
             ("new", Text::new_chat),
-            ("close_chat", Text::close_chat),
+            ("done", Text::close_chat),
         ],
     );
     let mode = find(&tree, "agent_mode");
@@ -205,26 +203,7 @@ fn spawn(mut commands: Commands) {
         copies: HashMap::new(),
         ending: Ending::default(),
     };
-    commands.spawn((
-        Name::new("Chat"),
-        Node {
-            position_type: PositionType::Absolute,
-            display: Display::None,
-            ..default()
-        },
-        // Over the page, and under the menu and the sheets.
-        GlobalZIndex(1),
-        ZIndex(-1),
-        Pieces(vec![tree.root()]),
-        UiRoot {
-            tree,
-            theme: green_islands(),
-            assets: String::new(),
-            tab_group: 0,
-            see_through: true,
-        },
-        panel,
-    ));
+    commands.spawn((sheets::root("Chat", Sheet::Chat, tree), panel));
 }
 
 /// The folder a new conversation works in: the person's own, unless they're in a Place that's
@@ -279,11 +258,11 @@ fn show_box(
     chat_box: Single<(&mut UiRoot, &mut Node), (With<ChatBox>, Without<Toasts>)>,
     mut toasts: Query<&mut Node, With<Toasts>>,
     panel: Single<&Panel>,
-    open: Res<ChatOpen>,
+    sheet: Res<OpenSheet>,
     immersive: IsImmersive,
 ) {
     let (mut ui, mut node) = chat_box.into_inner();
-    let shown = panel.boxed(&open, &immersive);
+    let shown = panel.boxed(&sheet, &immersive);
     let display = if shown { Display::Flex } else { Display::None };
     if node.display != display {
         node.display = display;
@@ -317,8 +296,8 @@ fn show_box(
 
 impl Panel {
     /// Whether the box stands for the chat.
-    fn boxed(&self, open: &ChatOpen, immersive: &IsImmersive) -> bool {
-        self.talked && !open.0 && !immersive.on() && !immersive.in_headset()
+    fn boxed(&self, sheet: &OpenSheet, immersive: &IsImmersive) -> bool {
+        self.talked && !sheet.is(Sheet::Chat) && !immersive.on() && !immersive.in_headset()
     }
 
     /// Where the next conversation works.
@@ -980,15 +959,6 @@ fn offer(tree: &mut Tree, modes: &[SessionMode]) {
     }
 }
 
-/// What opening the chat closes, and what it frees.
-#[derive(SystemParam)]
-struct Around<'w> {
-    open: ResMut<'w, ChatOpen>,
-    sheet: ResMut<'w, OpenSheet>,
-    menu: ResMut<'w, MenuOpen>,
-    focus: ResMut<'w, InputFocus>,
-}
-
 /// Does what's pressed or typed asks for.
 fn act(
     mut events: MessageReader<Event>,
@@ -1000,7 +970,10 @@ fn act(
     mut clipboard: ResMut<Clipboard>,
     mut inputs: Query<&mut EditableText>,
     (own, on): (Res<ChatFolder>, Res<ChatOn>),
-    mut around: Around,
+    immersive: IsImmersive,
+    mut sheet: ResMut<OpenSheet>,
+    mut focus: ResMut<InputFocus>,
+    mut commands: Commands,
 ) {
     let (root, mut ui, drawn, mut panel) = panel.into_inner();
     let now = time.elapsed_secs();
@@ -1008,15 +981,14 @@ fn act(
         if let Ok(bar) = bars.get(event.root) {
             let pressed = event.kind == EventKind::Activate;
             let id = bar.tree.element(event.element).id.as_str();
-            if !pressed || !on.0 || !["chat", "box"].contains(&id) {
+            if !pressed || !on.0 || immersive.in_headset() || !["chat", "box"].contains(&id) {
                 continue;
             }
-            around.open.0 = !around.open.0;
-            if !around.open.0 {
-                around.focus.clear();
+            sheet.toggle(Sheet::Chat);
+            if !sheet.any() {
+                focus.clear();
                 continue;
             }
-            (around.sheet.0, around.menu.0) = (None, false);
         } else if event.root != root || !ui.tree.contains(event.element) {
             continue;
         } else {
@@ -1050,7 +1022,7 @@ fn act(
                 }
                 (EventKind::Activate, "folder") => {
                     if let Some(input) = drawn.entity(find(tree, "folder_input")) {
-                        around.focus.set(input, FocusCause::Navigated);
+                        focus.set(input, FocusCause::Navigated);
                     }
                     continue;
                 }
@@ -1064,11 +1036,7 @@ fn act(
                         panel.clear(tree, folder);
                     }
                 }
-                (EventKind::Activate, "close_chat") => {
-                    around.open.0 = false;
-                    around.focus.clear();
-                    continue;
-                }
+                (EventKind::Activate, "done") => continue,
                 (EventKind::Activate, _) => {
                     panel.press(tree, event.element, &mut clipboard, now);
                     continue;
@@ -1093,8 +1061,11 @@ fn act(
                 }
             }
         }
-        if let Some(input) = drawn.entity(find(&ui.tree, "text")) {
-            around.focus.set(input, FocusCause::Navigated);
+        if sheet.is(Sheet::Chat)
+            && let Some(input) = drawn.entity(find(&ui.tree, "text"))
+        {
+            commands.entity(input).insert(EscapeCloses);
+            focus.set(input, FocusCause::Navigated);
         }
     }
     panel.show_copied(&mut ui.tree, now);
@@ -1105,7 +1076,7 @@ fn turn_off(
     on: Res<ChatOn>,
     panel: Single<(&mut UiRoot, &mut Panel)>,
     mut bars: Query<&mut UiRoot, (With<Buttons>, Without<Panel>)>,
-    mut open: ResMut<ChatOpen>,
+    mut sheet: ResMut<OpenSheet>,
 ) {
     if !on.is_changed() {
         return;
@@ -1118,26 +1089,9 @@ fn turn_off(
         let (mut ui, mut panel) = panel.into_inner();
         panel.clear(&mut ui.tree, PathBuf::new());
         (panel.unseen, panel.news, panel.chosen) = (false, None, None);
-        open.0 = false;
-    }
-}
-
-/// Escape closes the chat, unless something else takes it first, as a captured mouse does.
-fn close(
-    mut keys: ResMut<ButtonInput<KeyCode>>,
-    cursor: Single<&CursorOptions, With<PrimaryWindow>>,
-    immersive: IsImmersive,
-    mut around: Around,
-) {
-    let first = around.sheet.any() || around.menu.0 || immersive.in_headset();
-    if around.open.0
-        && !first
-        && cursor.grab_mode == CursorGrabMode::None
-        && keys.just_pressed(KeyCode::Escape)
-    {
-        keys.clear_just_pressed(KeyCode::Escape);
-        around.open.0 = false;
-        around.focus.clear();
+        if sheet.is(Sheet::Chat) {
+            sheet.0 = None;
+        }
     }
 }
 
@@ -1155,43 +1109,30 @@ fn listen(panel: Single<(&mut UiRoot, &mut Panel)>) {
 }
 
 fn show(
-    panel: Single<(&mut UiRoot, &Drawn, &mut Node, &mut Panel)>,
+    panel: Single<(&mut UiRoot, &Drawn, &mut Panel)>,
     mut bars: Query<&mut UiRoot, (With<Buttons>, Without<Panel>)>,
-    open: Res<ChatOpen>,
+    sheet: Res<OpenSheet>,
     status: Res<Status>,
     own: Res<ChatFolder>,
     focus: Res<InputFocus>,
     immersive: IsImmersive,
-    window: Single<&Window, With<PrimaryWindow>>,
     mut toasts: MessageWriter<Toast>,
 ) {
-    let (mut ui, drawn, mut node, mut panel) = panel.into_inner();
-    let shown = open.0 && !immersive.in_headset();
+    let (mut ui, drawn, mut panel) = panel.into_inner();
+    let shown = sheet.is(Sheet::Chat);
     if shown {
         panel.unseen = !panel.cards.is_empty();
     }
     // The box says it itself.
-    let quiet = shown || panel.boxed(&open, &immersive);
+    let quiet = shown || panel.boxed(&sheet, &immersive);
     if let Some(news) = panel.news.take().filter(|_| !quiet) {
         toasts.write(news);
     }
     for mut bar in &mut bars {
-        show_on(&mut bar.tree, "chat", open.0);
+        show_on(&mut bar.tree, "chat", shown);
         let dot = find(&bar.tree, "chat_dot");
         change(&mut bar.tree, dot, |e| e.hidden = shown || !panel.unseen);
     }
-    let size = sheets::size_in(window.size(), HEIGHT);
-    let at = (window.size() - size) / 2.0;
-    let place = Node {
-        position_type: PositionType::Absolute,
-        display: if shown { Display::Flex } else { Display::None },
-        left: px(at.x),
-        top: px(at.y),
-        width: px(size.x),
-        height: px(size.y),
-        ..default()
-    };
-    node.set_if_neq(place);
     if !shown {
         return;
     }
@@ -1302,11 +1243,15 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use bevy::input::keyboard::Key;
+    use bevy::input_focus::tab_navigation::NavAction;
+    use bevy::ui_widgets::{MenuAction, MenuEvent};
+    use bevy::window::{CursorGrabMode, CursorOptions};
 
     use super::*;
     use crate::keybinds::{Action, Keybind, Keybinds};
+    use crate::menu::MenuOpen;
     use crate::menu::tests::{escape, exploring_with};
-    use crate::places::tests::{press_and_release, tap};
+    use crate::places::tests::{example, press_and_release, tap, travel};
     use crate::top_bar::TopBar;
 
     /// An app in a Place that captures the mouse, with the chat just opened by its key.
@@ -1333,7 +1278,7 @@ mod tests {
         let world = app.world();
         (
             grab != CursorGrabMode::None,
-            world.resource::<ChatOpen>().0,
+            world.resource::<OpenSheet>().is(Sheet::Chat),
             world.resource::<MenuOpen>().0,
         )
     }
@@ -1439,7 +1384,7 @@ mod tests {
         run_until(&mut app, |panel| !panel.cards.is_empty());
         app.update();
         assert!(!dot(&mut app));
-        let button = find(&panel(&mut app).1.tree, "close_chat");
+        let button = find(&panel(&mut app).1.tree, "done");
         send(&mut app, button, EventKind::Activate);
         assert!(dot(&mut app));
         assert!(panel(&mut app).3.working);
@@ -1491,7 +1436,7 @@ mod tests {
         for immersive in [false, true] {
             let mut app = chatting(immersive);
             let (root, ui, ..) = panel(&mut app);
-            let (input, button) = (find(&ui.tree, "text"), find(&ui.tree, "close_chat"));
+            let (input, button) = (find(&ui.tree, "text"), find(&ui.tree, "done"));
             // In the same frame, so the agent can't finish before the chat closes.
             app.world_mut().write_message(Event {
                 root,
@@ -1563,10 +1508,10 @@ mod tests {
     }
 
     #[test]
-    fn opens_from_the_menu_in_immersive_mode() {
+    fn opens_from_the_menu_in_immersive_mode_and_goes_back_to_it() {
         let mut app = chatting(true);
-        // Ends typing, closes the chat, and opens the menu.
-        (0..3).for_each(|_| escape(&mut app));
+        // Closes the chat, and opens the menu.
+        (0..2).for_each(|_| escape(&mut app));
         assert_eq!(state(&mut app), (false, false, true));
         let mut corners = (app.world_mut())
             .query_filtered::<(Entity, &UiRoot), (With<Buttons>, Without<TopBar>)>();
@@ -1578,35 +1523,52 @@ mod tests {
             kind: EventKind::Activate,
         });
         app.update();
-        assert_eq!(state(&mut app), (false, true, false));
+        assert_eq!(state(&mut app), (false, true, true));
+        escape(&mut app);
+        assert_eq!(state(&mut app), (false, false, true));
     }
 
     #[test]
-    fn escape_ends_typing_then_closes_the_chat() {
+    fn one_escape_closes_the_chat_while_typing_a_message() {
         for immersive in [false, true] {
             let mut app = chatting(immersive);
-            (0..3).for_each(|_| app.update());
             assert!(app.world().resource::<InputFocus>().get().is_some());
             escape(&mut app);
-            assert_eq!(state(&mut app), (false, true, false));
-            assert_eq!(app.world().resource::<InputFocus>().get(), None);
-            escape(&mut app);
-            // Without the chat, immersive mode goes back to walking.
+            // Immersive mode goes back to walking.
             assert_eq!(state(&mut app), (immersive, false, false));
+            assert_eq!(app.world().resource::<InputFocus>().get(), None);
         }
     }
 
     #[test]
-    fn escape_with_the_mouse_captured_only_frees_it() {
-        for immersive in [false, true] {
-            let mut app = chatting(immersive);
-            app.world_mut().resource_mut::<InputFocus>().clear();
-            app.world_mut().write_message(crate::mouse_capture::Capture);
-            app.update();
-            assert_eq!(state(&mut app), (true, true, false));
-            escape(&mut app);
-            assert_eq!(state(&mut app), (false, true, false));
-        }
+    fn escape_leaves_the_folder_or_the_list_of_modes_before_it_closes_the_chat() {
+        let mut app = chatting(false);
+        let folder = find(&panel(&mut app).1.tree, "folder");
+        send(&mut app, folder, EventKind::Activate);
+        app.update();
+        escape(&mut app);
+        assert_eq!(state(&mut app), (false, true, false));
+
+        let (root, ..) = panel(&mut app);
+        let mut ui = app.world_mut().get_mut::<UiRoot>(root).unwrap();
+        offer(&mut ui.tree, &[SessionMode::new("plan", "Plan")]);
+        app.update();
+        let (_, ui, drawn, _) = panel(&mut app);
+        let source = drawn.entity(find(&ui.tree, "agent_mode")).unwrap();
+        let action = MenuAction::Open(NavAction::First);
+        app.world_mut().trigger(MenuEvent { source, action });
+        (0..3).for_each(|_| app.update());
+        escape(&mut app);
+        assert_eq!(state(&mut app), (false, true, false));
+        escape(&mut app);
+        assert_eq!(state(&mut app), (false, false, false));
+    }
+
+    #[test]
+    fn going_somewhere_closes_the_chat() {
+        let mut app = chatting(false);
+        travel(&mut app, &example("meadow"));
+        assert!(!state(&mut app).1);
     }
 
     #[test]

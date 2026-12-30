@@ -6,7 +6,7 @@ use ui::{Drawn, Element, Tree, UiRoot};
 
 use crate::added_portals::Opened;
 use crate::loading::Loading;
-use crate::mouse_capture::{Capture, ChatOpen};
+use crate::mouse_capture::Capture;
 use crate::nav::{Nav, change, find, read};
 use crate::places::{Arrived, Status};
 use crate::recents::Shelves;
@@ -25,7 +25,6 @@ impl Plugin for MenuPlugin {
         app.add_message::<CloseMenu>()
             .add_message::<Capture>()
             .init_resource::<MenuOpen>()
-            .init_resource::<ChatOpen>()
             .init_resource::<Loading>()
             .add_systems(Startup, spawn)
             .add_systems(
@@ -138,7 +137,7 @@ pub fn keep(
     immersive: IsImmersive,
     sheet: Res<OpenSheet>,
     status: Res<Status>,
-    (loading, chat): (Res<Loading>, Res<ChatOpen>),
+    loading: Res<Loading>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     over: Over,
@@ -173,14 +172,13 @@ pub fn keep(
     if menu.0 && (close || escaped || clicked) {
         menu.0 = false;
         focus.clear();
-    } else if (escaped && !chat.0)
-        || (status.is_changed() && status.error.is_some() && status.current.is_none())
+    } else if escaped || (status.is_changed() && status.error.is_some() && status.current.is_none())
     {
         menu.0 = true;
         focus.clear();
     }
     let free = cursor.grab_mode == CursorGrabMode::None;
-    if status.captures_mouse() && free && !menu.0 && !sheet.any() && !chat.0 {
+    if status.captures_mouse() && free && !menu.0 && !sheet.any() {
         match window.focused {
             true => _ = capture.write(Capture),
             false => menu.0 = true,

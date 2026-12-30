@@ -6,7 +6,6 @@ use place::Text;
 use ui::{Drawn, Element, IconName, Id, Kind, Tree, UiRoot};
 
 use crate::frame::edge;
-use crate::mouse_capture::ChatOpen;
 use crate::nav::{Nav, NavPlugin, change, find, read, set_tooltips};
 use crate::player::{Mode, Player};
 use crate::recents::Shelves;
@@ -25,7 +24,6 @@ impl Plugin for TopBarPlugin {
         app.add_plugins((NavPlugin, WindowModePlugin))
             .init_resource::<ThemeFonts>()
             .init_resource::<OpenSheet>()
-            .init_resource::<ChatOpen>()
             .init_resource::<ChatOn>()
             .add_systems(Startup, spawn)
             .add_systems(

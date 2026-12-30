@@ -1,30 +1,32 @@
-<Box id="chat" width=Fill height=Fill padding=L gap=L background=Surface border=Px(1.0) border_color=Line radius=Px(28.0) shadow=true>
-  <Box direction=Horizontal align=Center gap=S height=Px(44.0)>
-    <Box/>
+<Box width=Fill height=Fill align=Center justify=Center>
+  <Box id="sheet" padding=L gap=L background=Surface border=Px(1.0) border_color=Line radius=Px(28.0) shadow=true>
+    <Box direction=Horizontal align=Center gap=S height=Px(44.0)>
+      <Box/>
+      <Box grow=true>
+        <Text id="title" bold=true heading=H2/>
+        <Box id="folder" pressable=true focusable=true quiet=true radius=Px(4.0) align=Start><Text id="folder_path" color=Muted font=Mono font_size=S/></Box>
+        <TextInput id="folder_input" select_all_on_focus=true width=Fill background=Background border=Px(1.0) radius=Px(16.0) font=Mono font_size=S/>
+      </Box>
+      <Box id="new" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=Plus font_size=Px(18.0)/></Box>
+      <Box id="done" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=X font_size=Px(18.0)/></Box>
+    </Box>
+    <Box id="folder_note" direction=Horizontal align=Center gap=S><Box/><Text id="folder_note_text" font_size=S/><Box width=Px(4.0)/><Box id="start_next" pressable=true focusable=true height=Px(32.0) direction=Horizontal align=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(16.0)/><Text id="start_next_text" bold=true font_size=S/><Box width=Px(16.0)/></Box></Box>
     <Box grow=true>
-      <Text id="title" bold=true heading=H2/>
-      <Box id="folder" pressable=true focusable=true quiet=true radius=Px(4.0) align=Start><Text id="folder_path" color=Muted font=Mono font_size=S/></Box>
-      <TextInput id="folder_input" select_all_on_focus=true width=Fill background=Background border=Px(1.0) radius=Px(16.0) font=Mono font_size=S/>
+      <Box id="messages" position=Absolute top=Px(-8.0) bottom=Px(0.0) left=Px(-8.0) right=Px(0.0) scroll=Vertical>
+        <Box id="rows" selectable=true padding=S gap=S/>
+      </Box>
     </Box>
-    <Box id="new" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=Plus font_size=Px(18.0)/></Box>
-    <Box id="close_chat" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=X font_size=Px(18.0)/></Box>
-  </Box>
-  <Box id="folder_note" direction=Horizontal align=Center gap=S><Box/><Text id="folder_note_text" font_size=S/><Box width=Px(4.0)/><Box id="start_next" pressable=true focusable=true height=Px(32.0) direction=Horizontal align=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(16.0)/><Text id="start_next_text" bold=true font_size=S/><Box width=Px(16.0)/></Box></Box>
-  <Box grow=true>
-    <Box id="messages" position=Absolute top=Px(-8.0) bottom=Px(0.0) left=Px(-8.0) right=Px(0.0) scroll=Vertical>
-      <Box id="rows" selectable=true padding=S gap=S/>
-    </Box>
-  </Box>
-  <Box padding=S gap=S background=Background border=Px(1.0) border_color=Line radius=Px(20.0)>
-    <Box>
-      <Text id="hint" position=Absolute top=Px(8.0) left=Px(8.0) color=Muted/>
-      <TextInput id="text" lines=6 background=Clear radius=Px(12.0)/>
-    </Box>
-    <Box direction=Horizontal align=Center justify=Between>
-      <Select id="agent_mode" background=Clear color=Muted font_size=S/>
-      <Box id="send" pressable=true focusable=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center>
-        <Box id="send_arrow"><Icon icon=ArrowUp font_size=Px(18.0)/></Box>
-        <Box id="stop_square" width=Px(10.0) height=Px(10.0) background=Foreground radius=Px(2.0)/>
+    <Box padding=S gap=S background=Background border=Px(1.0) border_color=Line radius=Px(20.0)>
+      <Box>
+        <Text id="hint" position=Absolute top=Px(8.0) left=Px(8.0) color=Muted/>
+        <TextInput id="text" lines=6 background=Clear radius=Px(12.0)/>
+      </Box>
+      <Box direction=Horizontal align=Center justify=Between>
+        <Select id="agent_mode" background=Clear color=Muted font_size=S/>
+        <Box id="send" pressable=true focusable=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center>
+          <Box id="send_arrow"><Icon icon=ArrowUp font_size=Px(18.0)/></Box>
+          <Box id="stop_square" width=Px(10.0) height=Px(10.0) background=Foreground radius=Px(2.0)/>
+        </Box>
       </Box>
     </Box>
   </Box>

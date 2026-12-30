@@ -4,11 +4,11 @@ use place::Text;
 use ui::{Element, UiRoot};
 
 use crate::menu::MenuOpen;
-use crate::mouse_capture::ChatOpen;
 use crate::nav::{change, find, read};
 use crate::panels::Panel;
 use crate::places::Arrived;
 use crate::settings::Immersive;
+use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::green_islands;
 use crate::top_bar::Pieces;
 use crate::window_mode::{self, IsImmersive};
@@ -19,7 +19,7 @@ pub struct ToastsPlugin;
 impl Plugin for ToastsPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Toast>()
-            .init_resource::<ChatOpen>()
+            .init_resource::<OpenSheet>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
@@ -136,7 +136,7 @@ pub fn show(
     mut root: Single<&mut UiRoot, With<Toasts>>,
     immersive: IsImmersive,
     menu: Res<MenuOpen>,
-    chat: Res<ChatOpen>,
+    sheet: Res<OpenSheet>,
     panel: Option<Res<Panel>>,
     time: Res<Time<Real>>,
     mut asked: MessageReader<Toast>,
@@ -150,7 +150,7 @@ pub fn show(
                 !immersive.in_headset() || panel.is_some_and(|panel| panel.shows_menu())
             }
             Toast::MovementLocked | Toast::TeleportingLocked => false,
-            Toast::AgentDone | Toast::AgentAsks => chat.0,
+            Toast::AgentDone | Toast::AgentAsks => sheet.is(Sheet::Chat),
         };
         if done || *left <= 0.0 {
             *showing = None;
