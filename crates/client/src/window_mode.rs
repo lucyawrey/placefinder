@@ -150,6 +150,18 @@ pub fn act(
                     }
                 }
             }
+            "fly" => {
+                if let Some(player) = &mut player {
+                    let on = player.mode() == Mode::Walking;
+                    player.fly(on);
+                }
+            }
+            "noclip" => {
+                if let Some(player) = &mut player {
+                    let on = player.mode() != Mode::Noclip;
+                    player.noclip(on);
+                }
+            }
             "mode" => {
                 let on = !immersive.0;
                 immersive.turn(on, &mut saving);

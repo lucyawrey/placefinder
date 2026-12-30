@@ -269,11 +269,17 @@ fn show_menu(
     let (mut ui, mut node) = menu.into_inner();
     set_display(&mut node, panel.shows_menu() && !panel.sheet);
     show_on(&mut ui.tree, "portals", enter.0);
-    let flies = player.is_some_and(|player| player.mode() != Mode::Walking);
-    show_on(&mut ui.tree, "flying", flies);
+    let mode = player.map_or(Mode::Walking, |player| player.mode());
+    show_on(&mut ui.tree, "fly", mode != Mode::Walking);
+    show_on(&mut ui.tree, "noclip", mode == Mode::Noclip);
+    // The menu is centered, so as much room beside it keeps the flying button under the laser.
+    for id in ["noclip", "beside_menu"] {
+        let id = find(&ui.tree, id);
+        change(&mut ui.tree, id, |e| e.hidden = mode == Mode::Walking);
+    }
     let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked());
-    let flying = find(&ui.tree, "flying");
-    change(&mut ui.tree, flying, |e| {
+    let fly = find(&ui.tree, "fly");
+    change(&mut ui.tree, fly, |e| {
         e.disabled = locked;
         e.color = locked.then_some(Token::Muted);
     });
@@ -539,16 +545,44 @@ mod tests {
             let mut players = app.world_mut().query::<&Player>();
             players.single(app.world()).unwrap().mode()
         };
-        press::<PanelMenu>(&mut app, "flying");
+        press::<PanelMenu>(&mut app, "fly");
         assert_eq!(mode(&mut app), Mode::Flying);
-        press::<PanelMenu>(&mut app, "flying");
+        press::<PanelMenu>(&mut app, "fly");
         assert_eq!(mode(&mut app), Mode::Walking);
         let mut status = app.world_mut().resource_mut::<Status>();
         status.current.as_mut().unwrap().manifest.movement.lock = Lock::Locked;
         app.update();
         let mut menus = app.world_mut().query_filtered::<&UiRoot, With<PanelMenu>>();
         let tree = &menus.single(app.world()).unwrap().tree;
-        assert!(tree.element(find(tree, "flying")).disabled);
+        assert!(tree.element(find(tree, "fly")).disabled);
+    }
+
+    #[test]
+    fn the_menu_has_noclip_while_flying_and_its_flying_button_stays_put() {
+        let mut app = in_headset("");
+        let look = |app: &mut App| {
+            let mut menus = app
+                .world_mut()
+                .query_filtered::<(&UiRoot, &Drawn), With<PanelMenu>>();
+            let (ui, drawn) = menus.single(app.world()).unwrap();
+            let fly = drawn.entity(find(&ui.tree, "fly")).unwrap();
+            let at = (app.world().get::<UiGlobalTransform>(fly).unwrap()).translation;
+            let hidden = ui.tree.element(find(&ui.tree, "noclip")).hidden;
+            let mut players = app.world_mut().query::<&Player>();
+            let mode = players.single(app.world());
+            (at, hidden, mode.unwrap().mode())
+        };
+        let (at, hidden, _) = look(&mut app);
+        assert!(hidden);
+        press::<PanelMenu>(&mut app, "fly");
+        assert_eq!(look(&mut app), (at, false, Mode::Flying));
+        press::<PanelMenu>(&mut app, "noclip");
+        assert_eq!(look(&mut app), (at, false, Mode::Noclip));
+        press::<PanelMenu>(&mut app, "noclip");
+        assert_eq!(look(&mut app), (at, false, Mode::Flying));
+        press::<PanelMenu>(&mut app, "noclip");
+        press::<PanelMenu>(&mut app, "fly");
+        assert_eq!(look(&mut app), (at, true, Mode::Walking));
     }
 
     #[test]
