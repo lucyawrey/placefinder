@@ -4,6 +4,7 @@ use bevy_mod_xr::session::{XrState, session_running};
 use place::{Address, Text};
 use ui::{Color as Token, Drawn, Event, EventKind, IconName, Tree, UiRoot, Value};
 
+use crate::controllers::{Controller, INDEX, Names};
 use crate::frame::Fullscreen;
 use crate::history::History;
 use crate::keybinds::{Action, Input, Keybind, Keybinds, just_pressed, shortcuts};
@@ -77,6 +78,8 @@ pub struct SettingsScreen {
     editing: bool,
     /// What's wrong with the home address typed.
     bad_home: Option<String>,
+    /// The profile of the controller picked to list the buttons of, in place of the one in use.
+    controller: Option<String>,
 }
 
 /// The buttons that show and change keys: each action's first and second, and the id.
@@ -104,6 +107,15 @@ fn read() -> Tree {
         ("turning_name", Text::how_you_turn),
         ("turn_steps", Text::turn_in_steps),
         ("turn_smooth", Text::turn_smoothly),
+        ("vr_buttons_name", Text::vr_buttons),
+        ("vr_walk_name", Text::vr_walk),
+        ("vr_turn_name", Text::vr_turn),
+        ("vr_teleport_name", Text::vr_teleport),
+        ("vr_jump_name", Text::jump),
+        ("vr_back_name", Text::back),
+        ("vr_menu_name", Text::open_the_menu),
+        ("vr_press_name", Text::press_control),
+        ("vr_right_click_name", Text::right_click_menu),
         ("enter_goes", Text::go_there),
         ("enter_opens", Text::open_portal),
         ("keys_for_moving_label", Text::keys_for_moving),
@@ -297,6 +309,9 @@ fn act(
                 smooth.0 = value.text() == "smooth";
                 saving.flag("smooth_turning", smooth.0);
             }
+            EventKind::Change(value) if id == "controller" => {
+                screen.controller = Some(value.text().into());
+            }
             EventKind::Change(value) if id == "enter" => {
                 enter.turn(value.text() == "open", &mut saving);
             }
@@ -436,6 +451,7 @@ fn show(
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
     headset: Option<Res<XrState>>,
+    controllers: Query<&Controller>,
 ) {
     let (mut ui, mut screen, mut list) = screen.into_inner();
     let tree = &mut ui.tree;
@@ -556,6 +572,36 @@ fn show(
         let how = if smooth.0 { "smooth" } else { "steps" };
         e.value = Value::Text(how.into());
     });
+    let controller = (screen.controller.as_deref())
+        .or_else(|| controllers.iter().find_map(Controller::profile))
+        .unwrap_or(INDEX);
+    set("controller", &|e| e.value = Value::Text(controller.into()));
+    let names = Names::new(controller);
+    let teleports_with = match *moving {
+        VrMovement::Teleport => "Left",
+        _ => "Right",
+    };
+    set("vr_walk_row", &|e| {
+        e.hidden = *moving == VrMovement::Teleport
+    });
+    set("vr_teleport_row", &|e| {
+        e.hidden = *moving == VrMovement::Walk
+    });
+    for (id, button) in [
+        ("vr_walk_with", format!("Left {}", names.stick)),
+        ("vr_turn_with", format!("Right {} Sideways", names.stick)),
+        (
+            "vr_teleport_with",
+            format!("{teleports_with} {} Forward", names.stick),
+        ),
+        ("vr_jump_with", names.jump.into()),
+        ("vr_back_with", names.back.into()),
+        ("vr_menu_with", names.menu.into()),
+        ("vr_press_with", "Trigger".into()),
+        ("vr_right_click_with", "Grip".into()),
+    ] {
+        set(id, &|e| e.text.clone_from(&button));
+    }
     set("enter", &|e| {
         let does = if enter.0 { "open" } else { "go" };
         e.value = Value::Text(does.into());
@@ -622,6 +668,7 @@ mod tests {
     use bevy::window::PrimaryWindow;
 
     use super::*;
+    use crate::controllers::{TOUCH, VIVE};
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
     use crate::places::tests::{add_walking, app_with, example, tap, travel};
@@ -750,6 +797,35 @@ mod tests {
         send(&mut app, "reset_vr", EventKind::Activate);
         send(&mut app, "reset_vr", EventKind::Activate);
         assert!(!smooth(&app));
+    }
+
+    #[test]
+    fn the_vr_page_lists_the_buttons_of_the_controller_in_use_or_picked() {
+        let mut app = opened("");
+        send(&mut app, "to_vr", EventKind::Activate);
+        let shown = |app: &mut App, id: &str| {
+            let mut screens = app
+                .world_mut()
+                .query_filtered::<&UiRoot, With<SettingsScreen>>();
+            let tree = &screens.single(app.world()).unwrap().tree;
+            tree.element(find(tree, id)).clone()
+        };
+        assert_eq!(shown(&mut app, "vr_menu_with").text, "Right B");
+        app.world_mut().spawn(Controller::new(VIVE, 0));
+        app.update();
+        assert_eq!(shown(&mut app, "vr_menu_with").text, "Left Menu");
+        assert_eq!(shown(&mut app, "vr_walk_with").text, "Left Trackpad");
+        let kind = EventKind::Change(Value::Text(TOUCH.into()));
+        send(&mut app, "controller", kind);
+        assert_eq!(shown(&mut app, "vr_menu_with").text, "Menu");
+
+        let kind = EventKind::Change(Value::Text("Teleport".into()));
+        send(&mut app, "moving", kind);
+        assert!(shown(&mut app, "vr_walk_row").hidden);
+        assert_eq!(
+            shown(&mut app, "vr_teleport_with").text,
+            "Left Stick Forward"
+        );
     }
 
     #[test]

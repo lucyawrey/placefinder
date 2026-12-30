@@ -256,6 +256,7 @@
                   <Item id="move_both" value="Both" text=""/>
                 </Select>
               </Box>
+              <Box height=Px(1.0) background=Line/>
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
                 <Text id="turning_name"/>
                 <Select id="turning" row=true width=Px(380.0)>
@@ -275,6 +276,63 @@
               <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
                 <Text>Menu Panel Distance</Text>
                 <Box direction=Horizontal align=Center><Slider id="distance" width=Px(280.0) min=0.5 max=2.0 step=0.1/><Box width=Px(56.0) align=End><Text id="distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
+              </Box>
+              </Box><Box width=Px(16.0)/></Box>
+              <Box direction=Horizontal align=Center justify=Between height=Px(44.0)>
+                <Box direction=Horizontal><Box width=Px(16.0)/><Text id="vr_buttons_name" bold=true/></Box>
+                <Box direction=Horizontal>
+                  <Select id="controller" width=Px(230.0)>
+                    <Item value="/interaction_profiles/valve/index_controller" text="Valve Index"/>
+                    <Item value="/interaction_profiles/oculus/touch_controller" text="Meta Quest Touch"/>
+                    <Item value="/interaction_profiles/htc/vive_controller" text="HTC Vive"/>
+                    <Item value="/interaction_profiles/microsoft/motion_controller" text="Windows Mixed Reality"/>
+                  </Select>
+                  <Box width=Px(16.0)/>
+                </Box>
+              </Box>
+              <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
+              <Box id="vr_walk_row">
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="vr_walk_name"/>
+                <Text id="vr_walk_with" color=Muted/>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              </Box>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="vr_turn_name"/>
+                <Text id="vr_turn_with" color=Muted/>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box id="vr_teleport_row">
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="vr_teleport_name"/>
+                <Text id="vr_teleport_with" color=Muted/>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              </Box>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="vr_jump_name"/>
+                <Text id="vr_jump_with" color=Muted/>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="vr_back_name"/>
+                <Text id="vr_back_with" color=Muted/>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="vr_menu_name"/>
+                <Text id="vr_menu_with" color=Muted/>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="vr_press_name"/>
+                <Text id="vr_press_with" color=Muted/>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="vr_right_click_name"/>
+                <Text id="vr_right_click_with" color=Muted/>
               </Box>
               </Box><Box width=Px(16.0)/></Box>
               <Box id="reset_vr" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="reset_vr_text"/></Box>
