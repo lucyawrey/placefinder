@@ -41,8 +41,17 @@
         <Box width=Px(16.0)/>
         <Box grow=true gap=L>
         <Box id="folder_note" direction=Horizontal align=Center gap=S><Box/><Text id="folder_note_text" font_size=S/><Box width=Px(4.0)/><Box id="start_next" pressable=true focusable=true height=Px(32.0) direction=Horizontal align=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(16.0)/><Text id="start_next_text" bold=true font_size=S/><Box width=Px(16.0)/></Box></Box>
-        <Box grow=true>
+        <Box id="talk" grow=true>
           <Box id="messages" position=Absolute top=Px(-8.0) bottom=Px(0.0) left=Px(-8.0) right=Px(0.0) scroll=Vertical>
+          </Box>
+        </Box>
+        <Box id="sign_in" align=Center justify=Center>
+          <Box width=Px(320.0) gap=M>
+            <Text id="sign_in_note"/>
+            <Box height=Px(4.0)/>
+            <Box id="sign_in_plan" pressable=true focusable=true height=Px(32.0) align=Center justify=Center background=Accent radius=Px(16.0)><Text id="sign_in_plan_text" color=Background bold=true/></Box>
+            <Box id="sign_in_console" pressable=true focusable=true height=Px(32.0) align=Center justify=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Text id="sign_in_console_text" bold=true/></Box>
+            <Box id="sign_in_cancel" pressable=true focusable=true height=Px(32.0) align=Center justify=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Text id="sign_in_cancel_text" bold=true/></Box>
           </Box>
         </Box>
         <Box id="typing" padding=S gap=S background=Background border=Px(1.0) radius=Px(20.0)>

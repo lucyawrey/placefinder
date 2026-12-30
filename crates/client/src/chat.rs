@@ -1,5 +1,6 @@
 //! The built-in agent chat, in a panel in the middle of the window.
 
+mod claude;
 mod connection;
 mod message;
 pub mod saved;
@@ -8,6 +9,7 @@ mod tools;
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -42,6 +44,7 @@ use crate::theme::green_islands;
 use crate::toasts::{self, Toast, Toasts};
 use crate::top_bar::Pieces;
 use crate::window_mode::{self, Buttons, IsImmersive, show_on};
+use claude::SignIn;
 use connection::{Approval, Begin, Chat, Said};
 use message::{Block, Spans, Style};
 use saved::{Chats, Saved};
@@ -59,7 +62,8 @@ impl Plugin for ChatPlugin {
             .add_systems(
                 Update,
                 (
-                    act, turn_off, take_over, listen, let_act, show, show_list, show_box, follow,
+                    act, turn_off, take_over, listen, let_act, sign_in, show, show_list, show_box,
+                    follow,
                 )
                     .chain()
                     .after(window_mode::act)
@@ -77,17 +81,24 @@ struct Agent {
     start: fn(PathBuf, String, Begin, Option<Tools>) -> Option<Chat>,
     /// What it can do in Placefinder.
     tools: Option<Tools>,
+    /// Starts one of its commands for signing in.
+    auth: fn(&[&str]) -> Option<Child>,
 }
 
 impl Default for Agent {
     fn default() -> Self {
         Agent {
             start: |folder, mode, begin, tools| {
-                let path = std::env::var_os("PLACEFINDER_CLAUDE_AGENT")?;
-                let agent = connection::claude(path.into());
-                Some(Chat::start(agent, folder, mode.into(), begin, tools))
+                Some(Chat::start(
+                    claude::agent()?,
+                    folder,
+                    mode.into(),
+                    begin,
+                    tools,
+                ))
             },
             tools: None,
+            auth: claude::auth,
         }
     }
 }
@@ -143,6 +154,7 @@ struct Panel {
     /// Whether the button that deletes was pressed once.
     sure: bool,
     list: Vec<Row>,
+    sign_in: SignIn,
     ending: Ending,
     /// When a key was last pressed in the chat, in seconds.
     typed: f32,
@@ -312,6 +324,9 @@ fn spawn(mut commands: Commands) {
         ("delete_sure", Text::delete_chat_sure),
         ("hint", Text::chat_hint),
         ("start_next_text", Text::chat_folder_start),
+        ("sign_in_plan_text", Text::sign_in_plan),
+        ("sign_in_console_text", Text::sign_in_console),
+        ("sign_in_cancel_text", Text::sign_in_cancel),
     ] {
         let id = find(&tree, id);
         tree.update(id, |e| e.text = text.get().into());
@@ -346,6 +361,7 @@ fn spawn(mut commands: Commands) {
         archived: false,
         sure: false,
         list: Vec::new(),
+        sign_in: SignIn::default(),
         ending: Ending::default(),
         typed: 0.0,
         closed: 0,
@@ -715,6 +731,10 @@ impl Talk {
             }
             Said::SignedOut => self.done(tree, Some(Text::agent_signed_out.get().into())),
             Said::Failed(e) => {
+                // Claude Code says it as a message too.
+                if let Some(message) = self.message.take_if(|message| message.text.trim() == e) {
+                    tree.remove(message.holder);
+                }
                 self.done(tree, Some(Text::agent_failed.fill(&[("error", &e)])));
             }
             Said::Ended(e) => {
@@ -1647,6 +1667,13 @@ fn act(
                     }
                 }
                 (EventKind::Activate, "done") => continue,
+                (EventKind::Activate, "sign_in_plan") => {
+                    panel.sign_in.start(agent.auth, "--claudeai");
+                }
+                (EventKind::Activate, "sign_in_console") => {
+                    panel.sign_in.start(agent.auth, "--console");
+                }
+                (EventKind::Activate, "sign_in_cancel") => panel.sign_in.cancel(),
                 (EventKind::Activate, _)
                     if let Some(row) = panel.list.iter().find(|row| row.row == event.element) =>
                 {
@@ -1716,6 +1743,7 @@ fn turn_off(
             panel.ending.end(talk.chat);
         }
         panel.chosen = None;
+        panel.sign_in.cancel();
         if sheet.is(Sheet::Chat) {
             sheet.0 = None;
         }
@@ -1786,12 +1814,16 @@ fn let_act(
 
 fn listen(panel: Single<(&mut UiRoot, &mut Panel)>, mut chats: ResMut<Chats>, known: Known) {
     let (mut ui, mut panel) = panel.into_inner();
+    let mut refused = false;
     for talk in &mut panel.talks {
         let mut heard = false;
         while let Some(said) = talk.chat.as_mut().and_then(Chat::next) {
             match said {
                 Said::Acts(act) => talk.judge(&mut ui.tree, act, &known),
-                said => talk.hear(&mut ui.tree, said),
+                said => {
+                    refused |= matches!(said, Said::SignedOut);
+                    talk.hear(&mut ui.tree, said);
+                }
             }
             heard = true;
         }
@@ -1814,7 +1846,33 @@ fn listen(panel: Single<(&mut UiRoot, &mut Panel)>, mut chats: ResMut<Chats>, kn
             });
         }
     }
+    if refused {
+        panel.sign_in.refused();
+    }
     panel.rest();
+}
+
+/// Finds out whether the person is signed in when they open the chat, and when they sign in.
+fn sign_in(
+    mut panel: Single<&mut Panel>,
+    agent: Res<Agent>,
+    sheet: Res<OpenSheet>,
+    mut open: Local<bool>,
+) {
+    let was = std::mem::replace(&mut *open, sheet.is(Sheet::Chat));
+    if *open && !was {
+        panel.sign_in.check(agent.auth);
+    }
+    if panel.sign_in.poll() {
+        // The agents that run started without an account.
+        let panel = &mut **panel;
+        for talk in &mut panel.talks {
+            panel.ending.end(talk.chat.take());
+            if !talk.talked {
+                talk.id = None;
+            }
+        }
+    }
 }
 
 fn show(
@@ -1911,6 +1969,29 @@ fn show(
             false => Token::Muted,
         });
     });
+    let (out, waits, remote) = (
+        panel.sign_in.needed(),
+        panel.sign_in.waits(),
+        claude::is_remote(),
+    );
+    set("talk", &|e| e.hidden = out && !panel.talked);
+    set("typing", &|e| e.hidden = out);
+    set("sign_in", &|e| {
+        (e.hidden, e.grow) = (!out, !panel.talked);
+    });
+    set("sign_in_note", &|e| {
+        let (text, color) = match () {
+            _ if waits => (Text::sign_in_waits, Token::Foreground),
+            _ if remote => (Text::sign_in_remote, Token::Foreground),
+            _ if panel.sign_in.failed => (Text::sign_in_failed, Token::Danger),
+            _ => (Text::sign_in_note, Token::Muted),
+        };
+        (e.text, e.color) = (text.get().into(), Some(color));
+    });
+    for id in ["sign_in_plan", "sign_in_console"] {
+        set(id, &|e| e.hidden = waits || remote);
+    }
+    set("sign_in_cancel", &|e| e.hidden = !waits);
     set("hint", &|e| e.hidden = !empty);
     set("agent_mode", &|e| {
         e.hidden = !modes;
@@ -2172,6 +2253,7 @@ mod tests {
                     Some(Chat::start(agent, folder, mode.into(), begin, tools))
                 },
                 tools: None,
+                auth: |_| None,
             })
             .add_plugins((ChatPlugin, McpPlugin { port: None }));
         });
@@ -2417,6 +2499,35 @@ mod tests {
         let web = json!({ "address": "place://example.invalid/x" });
         let refused = uses(&mut app, "open_portal", web, false);
         assert_eq!(refused, (true, Text::mcp_refused.get().into()));
+    }
+
+    #[test]
+    fn someone_who_is_signed_out_signs_in_before_they_type_again() {
+        let mut app = chatting(false);
+        let shown = |app: &mut App| {
+            let (_, ui, _, _) = panel(app);
+            let shown = |id: &&str| !ui.tree.element(find(&ui.tree, id)).hidden;
+            let ids = ["typing", "sign_in", "sign_in_plan", "sign_in_cancel"];
+            ids.into_iter().filter(shown).collect::<Vec<_>>()
+        };
+        app.update();
+        assert!(shown(&mut app).contains(&"typing"));
+        say(&mut app, "sign in");
+        run_until(&mut app, |panel| panel.sign_in.needed() && !panel.working);
+        app.update();
+        assert_eq!(shown(&mut app), ["sign_in", "sign_in_plan"]);
+
+        #[cfg(unix)]
+        {
+            let auth: fn(&[&str]) -> Option<Child> =
+                |_| std::process::Command::new("true").spawn().ok();
+            app.world_mut().resource_mut::<Agent>().auth = auth;
+            press(&mut app, "sign_in_plan");
+            run_until(&mut app, |panel| !panel.sign_in.needed());
+            say(&mut app, "hello");
+            run_until(&mut app, |panel| !panel.working);
+            assert!(said(&mut app).contains(&"hello".to_string()));
+        }
     }
 
     #[test]

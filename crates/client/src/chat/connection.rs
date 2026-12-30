@@ -15,8 +15,8 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
-    AcpAgent, AcpAgentConfig, Agent, Client, ConnectTo, Error, ErrorCode, UntypedMessage,
-    on_receive_notification, on_receive_request,
+    Agent, Client, ConnectTo, Error, ErrorCode, UntypedMessage, on_receive_notification,
+    on_receive_request,
 };
 use rmcp::serde_json::json;
 use tokio::sync::{mpsc, oneshot};
@@ -29,13 +29,6 @@ pub const MODE: &str = "acceptEdits";
 
 /// What people call the agent that `claude` runs.
 pub const NAME: &str = "Claude";
-
-/// The adapter at `path`, with Claude Code.
-pub fn claude(path: PathBuf) -> AcpAgent {
-    // Claude Code would bill a key left in the environment before the plan the person signed in
-    // to. It takes an empty one as none.
-    AcpAgent::new(AcpAgentConfig::new(path).env("ANTHROPIC_API_KEY", ""))
-}
 
 /// What an agent is started for.
 pub enum Begin {
@@ -143,7 +136,7 @@ impl Chat {
                 say.clone(),
                 closed,
             )) {
-                _ = say.send(Said::Ended(e.to_string()));
+                _ = say.send(Said::Ended(why(&e)));
             }
         });
         Chat {
@@ -198,6 +191,19 @@ impl Drop for Chat {
         if let Some(thread) = self.thread.take() {
             _ = thread.join();
         }
+    }
+}
+
+/// What went wrong, in the agent's own words.
+fn why(e: &Error) -> String {
+    let message = e.message.trim_start_matches("Internal error");
+    match (message.trim_start_matches(": "), &e.data) {
+        ("", Some(data)) => match data.as_str().or(data["details"].as_str()) {
+            Some(details) => details.into(),
+            None => data.to_string(),
+        },
+        ("", None) => e.message.clone(),
+        (message, _) => message.into(),
     }
 }
 
@@ -347,7 +353,7 @@ async fn converse(
                     _ = say.send(match answer {
                         Ok(answer) => Said::Done(answer.stop_reason),
                         Err(e) if e.code == ErrorCode::AUTH_REQUIRED => Said::SignedOut,
-                        Err(e) => Said::Failed(e.to_string()),
+                        Err(e) => Said::Failed(why(&e)),
                     });
                     Ok(())
                 })?;
@@ -398,7 +404,6 @@ pub mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    use agent_client_protocol::Channel;
     use agent_client_protocol::v1::schema::{
         ContentChunk, DeleteSessionResponse, InitializeResponse, LoadSessionResponse,
         MessageMcpResponse, NewSessionResponse, PermissionOption, PermissionOptionKind,
@@ -406,10 +411,12 @@ pub mod tests {
         SessionConfigSelectOption, SetSessionConfigOptionResponse, SetSessionModeResponse,
         ToolCallUpdate, ToolCallUpdateFields,
     };
+    use agent_client_protocol::{AcpAgent, AcpAgentConfig, Channel};
 
     use rmcp::serde_json::{Value, from_str};
 
     use super::*;
+    use crate::chat::claude;
     use crate::chat::tools::WINDOW;
 
     /// The next thing the agent says.
@@ -584,7 +591,7 @@ pub mod tests {
                             continue;
                         }
                         "limit" => {
-                            to.respond_with_error(Error::internal_error().data("limit"))?;
+                            to.respond_with_error(Error::new(-32603, "Internal error: limit"))?;
                             continue;
                         }
                         "quit" => return Ok(()),
@@ -675,7 +682,7 @@ pub mod tests {
         chat.prompt("sign in");
         assert!(matches!(next(&mut chat), Said::SignedOut));
         chat.prompt("limit");
-        assert!(matches!(next(&mut chat), Said::Failed(e) if e.contains("limit")));
+        assert!(matches!(next(&mut chat), Said::Failed(e) if e == "limit"));
         chat.prompt("hello");
         answers(&mut chat, "hello", StopReason::EndTurn);
     }
@@ -694,7 +701,7 @@ pub mod tests {
     #[test]
     fn says_when_the_agent_is_missing() {
         let mut chat = Chat::start(
-            claude("no/such/agent".into()),
+            claude::agent_at("no/such/agent".into()),
             std::env::temp_dir(),
             MODE.into(),
             Begin::New,
@@ -742,16 +749,15 @@ pub mod tests {
     }
 
     /// Talks to the real Claude Code, as whoever is signed in to it on this computer, and uses a
-    /// little of their plan. `PLACEFINDER_CLAUDE_AGENT` is the path of `claude-agent-acp`:
+    /// little of their plan:
     /// `cargo test -p client --features agent-chat real_claude -- --ignored --nocapture`
     #[test]
     #[ignore = "needs Claude Code, signed in"]
     fn talks_to_the_real_claude() {
-        let path = std::env::var_os("PLACEFINDER_CLAUDE_AGENT").expect("PLACEFINDER_CLAUDE_AGENT");
         let folder = std::env::temp_dir().join("placefinder-real-claude");
         std::fs::create_dir_all(&folder).unwrap();
         let mut chat = Chat::start(
-            claude(path.into()),
+            claude::agent().expect("claude-agent-acp"),
             folder.clone(),
             MODE.into(),
             Begin::New,
