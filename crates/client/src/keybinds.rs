@@ -64,7 +64,7 @@ const MAC: bool = cfg!(target_os = "macos");
 
 /// The keys that can be bound, besides letters, digits and F1 to F12, by the names
 /// `settings.con` uses.
-const NAMED: [(KeyCode, &str); 26] = [
+const NAMED: [(KeyCode, &str); 41] = [
     (KeyCode::Comma, ","),
     (KeyCode::Period, "."),
     (KeyCode::Slash, "/"),
@@ -91,6 +91,21 @@ const NAMED: [(KeyCode, &str); 26] = [
     (KeyCode::ArrowLeft, "Left"),
     (KeyCode::ArrowRight, "Right"),
     (KeyCode::Escape, "Escape"),
+    (KeyCode::Numpad0, "Numpad0"),
+    (KeyCode::Numpad1, "Numpad1"),
+    (KeyCode::Numpad2, "Numpad2"),
+    (KeyCode::Numpad3, "Numpad3"),
+    (KeyCode::Numpad4, "Numpad4"),
+    (KeyCode::Numpad5, "Numpad5"),
+    (KeyCode::Numpad6, "Numpad6"),
+    (KeyCode::Numpad7, "Numpad7"),
+    (KeyCode::Numpad8, "Numpad8"),
+    (KeyCode::Numpad9, "Numpad9"),
+    (KeyCode::NumpadAdd, "NumpadPlus"),
+    (KeyCode::NumpadSubtract, "NumpadMinus"),
+    (KeyCode::NumpadMultiply, "NumpadMultiply"),
+    (KeyCode::NumpadDivide, "NumpadDivide"),
+    (KeyCode::NumpadDecimal, "NumpadDecimal"),
 ];
 
 /// The mouse buttons that can be bound: the left and right ones press things.
@@ -552,12 +567,25 @@ mod tests {
             "Ctrl+W",
             "Space",
             "MouseBack",
+            "=",
+            "Ctrl+NumpadPlus",
         ] {
             assert_eq!(Keybind::read(text).unwrap().to_string(), text);
         }
         assert_eq!(Keybind::read("ctrl + g"), Keybind::read("Ctrl+G"));
         for bad in ["", "FF", "MouseLeft", "Ctrl", "Ctrl+", "Hyper+G"] {
             assert_eq!(Keybind::read(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_number_pads_keys_are_their_own() {
+        for (pad, other) in [("NumpadPlus", "="), ("Numpad7", "7")] {
+            let [pad, other] = [pad, other].map(|text| Keybind::read(text).unwrap());
+            assert_ne!(pad, other);
+            let mut binds = Keybinds::default();
+            assert!(binds.set(Action::Fly, 0, other));
+            assert!(binds.set(Action::Noclip, 0, pad));
         }
     }
 
