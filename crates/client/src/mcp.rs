@@ -1,4 +1,5 @@
 mod hands;
+mod headless;
 mod moves;
 mod scene;
 mod screenshot;
@@ -10,6 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use base64::Engine;
+use bevy::ecs::system::SystemParam;
 use bevy::log::BoxedLayer;
 use bevy::log::tracing::field::{Field, Visit};
 use bevy::log::tracing::{Event, Subscriber};
@@ -28,9 +30,16 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{tool, tool_router};
 use tokio::sync::oneshot;
 
+use crate::added_portals::{OpenPortal, Opened};
+use crate::bookmarks::Bookmarks;
+use crate::history::{History, Named};
 use crate::loading::Loading;
-use crate::places::{Status, Travel, Traveling};
-use hands::{Hands, HandsPlugin};
+use crate::places::{DropPlaces, Status, Travel, Traveling};
+use crate::portals::Portal;
+use crate::settings::Home;
+pub use hands::Hands;
+use hands::HandsPlugin;
+pub use headless::{Headless, HeadlessPlugin};
 use moves::{MovesPlugin, Target};
 use scene::Scene;
 use screenshot::View;
@@ -69,6 +78,15 @@ impl Server {
     pub fn address(&self) -> Option<String> {
         let port = self.running.as_ref()?.port;
         Some(format!("http://127.0.0.1:{port}/mcp"))
+    }
+
+    /// The tools for the chat's own agent, which leave the app's own UI alone.
+    #[cfg(feature = "agent-chat")]
+    pub fn for_chat(&self) -> Tools {
+        Tools {
+            chat: true,
+            ..self.tools.clone()
+        }
     }
 
     fn start(&mut self, winit: &mut WinitSettings) -> Result<(), String> {
@@ -118,6 +136,7 @@ impl Plugin for McpPlugin {
             requests: channel(app),
             moves: channel(app),
             hands: channel(app),
+            chat: false,
             logs: app.world_mut().get_resource_or_init::<Logs>().clone(),
         };
         let mut server = Server {
@@ -185,26 +204,38 @@ type Reply<T> = oneshot::Sender<Result<T, String>>;
 
 enum Request {
     Load(String, Reply<String>),
+    Portal(String, Reply<String>),
+    Drop(Reply<Value>),
+    Places(Reply<Value>),
     Inspect(Reply<Value>),
-    Screenshot(Reply<Vec<u8>>),
+    Screenshot(Shot),
+}
+
+/// A screenshot someone waits for.
+pub struct Shot {
+    /// Whether to leave out the chat, while it's open.
+    chat: bool,
+    reply: Reply<Vec<u8>>,
 }
 
 #[derive(Resource)]
 struct Inbox<T: Send + 'static>(Mutex<mpsc::Receiver<T>>);
 
 #[derive(Clone)]
-struct Tools {
+pub struct Tools {
     requests: mpsc::Sender<Request>,
     moves: mpsc::Sender<(moves::Request, Reply<Value>)>,
-    hands: mpsc::Sender<(hands::Request, Reply<Value>)>,
+    hands: mpsc::Sender<hands::Asked>,
+    /// Whether they're for the chat's own agent.
+    chat: bool,
     logs: Logs,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(crate = "rmcp::serde")]
 #[schemars(crate = "rmcp::schemars")]
-struct LoadPlace {
-    /// A Place folder path, a `.con` or `.json` manifest path, or a `place://` address.
+struct AnAddress {
+    /// A Place's absolute folder path, a `.con` or `.json` manifest path, or a `place://` address.
     address: String,
 }
 
@@ -287,11 +318,11 @@ struct TypeText {
 #[tool_router(server_handler)]
 impl Tools {
     #[tool(
-        description = "Travel to a Place and wait until it has loaded and can be seen. Returns the Place's address, or why it failed to load; on failure the current Place stays."
+        description = "Travel to a Place and wait until it has loaded and can be seen. Returns the Place's address, or why it failed to load; on failure the current Place stays. The current Place's own address loads it again from its files, and so do the Places its Portals lead to."
     )]
     async fn load_place(
         &self,
-        Parameters(LoadPlace { address }): Parameters<LoadPlace>,
+        Parameters(AnAddress { address }): Parameters<AnAddress>,
     ) -> CallToolResult {
         match self
             .ask(&self.requests, |reply| Request::Load(address, reply))
@@ -300,6 +331,47 @@ impl Tools {
             Ok(address) => CallToolResult::success(vec![ContentBlock::text(address)]),
             Err(e) => failure(e),
         }
+    }
+
+    #[tool(
+        description = "Open a Portal to a Place in front of the player, who can look through it and walk in. It replaces the last one opened this way. Returns the Place's address, or why there's no Portal, such as no room for one. Doesn't wait for the Place to load: `inspect_scene` tells how that goes."
+    )]
+    async fn open_portal(
+        &self,
+        Parameters(AnAddress { address }): Parameters<AnAddress>,
+    ) -> CallToolResult {
+        match self
+            .ask(&self.requests, |reply| Request::Portal(address, reply))
+            .await
+        {
+            Ok(address) => CallToolResult::success(vec![ContentBlock::text(address)]),
+            Err(e) => failure(e),
+        }
+    }
+
+    #[tool(
+        description = "Drop every Place that's loaded beside the current one, so each loads again from its files when it's next near or visited."
+    )]
+    async fn drop_loaded_places(&self) -> CallToolResult {
+        structured(self.ask(&self.requests, Request::Drop).await)
+    }
+
+    #[tool(
+        description = "List the Places the person knows, each with its address and name: `home`, their `bookmarks` in their own order, and the `recent` ones, latest first. There's no wider directory of Places."
+    )]
+    async fn list_places(&self) -> CallToolResult {
+        structured(self.ask(&self.requests, Request::Places).await)
+    }
+
+    #[tool(
+        description = "Read the schemas of the files a Place is made of, for the version of Placefinder that's running: `place.con`, and the `.cml` file of a page. Read them before writing either."
+    )]
+    async fn read_formats(&self) -> CallToolResult {
+        let place = include_str!("../../place/src/place.check");
+        let page = include_str!("../../ui/src/ui.check");
+        let theme = include_str!("../../ui/src/theme.check");
+        let text = format!("# place.con\n{place}\n# A page's .cml\n{page}\n# Its theme\n{theme}");
+        CallToolResult::success(vec![ContentBlock::text(text)])
     }
 
     #[tool(
@@ -330,7 +402,11 @@ impl Tools {
         description = "Take a screenshot of the client's window (the player's view, with the address bar and any UI) as a PNG image."
     )]
     async fn screenshot(&self) -> CallToolResult {
-        match self.ask(&self.requests, Request::Screenshot).await {
+        let shot = |reply| {
+            let chat = self.chat;
+            Request::Screenshot(Shot { chat, reply })
+        };
+        match self.ask(&self.requests, shot).await {
             Ok(png) => CallToolResult::success(vec![ContentBlock::image(
                 base64::engine::general_purpose::STANDARD.encode(png),
                 "image/png",
@@ -427,7 +503,13 @@ impl Tools {
     }
 
     async fn hands(&self, request: hands::Request) -> CallToolResult {
-        structured(self.ask(&self.hands, |reply| (request, reply)).await)
+        let chat = self.chat;
+        let asked = |reply| hands::Asked {
+            request,
+            chat,
+            reply,
+        };
+        structured(self.ask(&self.hands, asked).await)
     }
 
     /// Sends a request to the Bevy app and waits for its answer.
@@ -471,10 +553,17 @@ fn answer(
     mut commands: Commands,
     inbox: Res<Inbox<Request>>,
     mut loads: Local<Vec<(String, Reply<String>)>>,
-    mut screenshots: Local<VecDeque<Reply<Vec<u8>>>>,
+    mut opens: Local<Vec<(String, Reply<String>)>>,
+    mut screenshots: Local<VecDeque<Shot>>,
     status: Res<Status>,
     loading: Res<Loading>,
-    mut travel: MessageWriter<Travel>,
+    (mut travel, mut open, mut drop): (
+        MessageWriter<Travel>,
+        MessageWriter<OpenPortal>,
+        MessageWriter<DropPlaces>,
+    ),
+    opened: Query<&Portal, Added<Opened>>,
+    known: Known,
     scene: Scene,
     hands: Res<Hands>,
     mut view: View,
@@ -483,6 +572,12 @@ fn answer(
         match outcome(&status, loading.0, &address) {
             Some(result) => _ = reply.send(result),
             None => loads.push((address, reply)),
+        }
+    }
+    for (target, reply) in std::mem::take(&mut *opens) {
+        match opening(&status, &opened, &target) {
+            Some(result) => _ = reply.send(result),
+            None => opens.push((target, reply)),
         }
     }
     for request in inbox.0.lock().unwrap().try_iter() {
@@ -494,11 +589,76 @@ fn answer(
                 }
                 Err(e) => _ = reply.send(Err(e.to_string())),
             },
+            Request::Portal(target, reply) => match &status.current {
+                Some(current) if current.manifest.spawn.is_some() => {
+                    open.write(OpenPortal(target.clone()));
+                    opens.push((target, reply));
+                }
+                _ => _ = reply.send(Err(Text::mcp_no_portals_here.get().into())),
+            },
+            Request::Drop(reply) => {
+                drop.write(DropPlaces);
+                _ = reply.send(Ok(json!({})));
+            }
+            Request::Places(reply) => _ = reply.send(Ok(known.list())),
             Request::Inspect(reply) => _ = reply.send(Ok(scene.inspect(&status))),
-            Request::Screenshot(reply) => screenshots.push_back(reply),
+            Request::Screenshot(shot) => screenshots.push_back(shot),
         }
     }
     view.screenshot(&mut commands, &mut screenshots, &scene, hands.busy());
+}
+
+/// The Places the person knows.
+#[derive(SystemParam)]
+pub struct Known<'w> {
+    home: Option<Res<'w, Home>>,
+    bookmarks: Option<Res<'w, Bookmarks>>,
+    history: Option<Res<'w, History>>,
+}
+
+impl Known<'_> {
+    fn list(&self) -> Value {
+        let named = |it: &Named| json!({ "address": it.address.to_string(), "name": it.name });
+        json!({
+            "home": self.home.as_ref().map(|home| &home.0),
+            "bookmarks": self.bookmarks().iter().map(named).collect::<Vec<_>>(),
+            "recent": self.recent().iter().map(named).collect::<Vec<_>>(),
+        })
+    }
+
+    fn bookmarks(&self) -> &[Named] {
+        self.bookmarks.as_ref().map_or(&[], |it| it.list())
+    }
+
+    fn recent(&self) -> &[Named] {
+        self.history.as_ref().map_or(&[], |it| it.recent())
+    }
+
+    #[cfg(feature = "agent-chat")]
+    pub fn has(&self, address: &Address) -> bool {
+        let same = |other: &Address| other.without_fragment() == address.without_fragment();
+        let home = self.home.as_ref().and_then(|h| Address::parse(&h.0).ok());
+        home.is_some_and(|home| same(&home))
+            || (self.bookmarks().iter().chain(self.recent())).any(|it| same(&it.address))
+    }
+}
+
+/// How opening a Portal ended, checked from the frame after it was asked for. `None` until then.
+fn opening(
+    status: &Status,
+    opened: &Query<&Portal, Added<Opened>>,
+    target: &str,
+) -> Option<Result<String, String>> {
+    if status.no_room.as_deref() == Some(target) {
+        return Some(Err(Text::mcp_no_room.get().into()));
+    }
+    let address = match Address::parse(target) {
+        Ok(address) => address.to_string(),
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    (opened.iter())
+        .any(|portal| portal.target == address)
+        .then_some(Ok(address))
 }
 
 /// How a load the MCP asked for ended, checked after the travel systems have seen its

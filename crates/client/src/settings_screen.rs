@@ -12,7 +12,7 @@ use crate::last_place::LastPlace;
 use crate::mcp::Server;
 use crate::menu::{Menu, MenuOpen};
 use crate::nav::{change, find};
-use crate::places::Status;
+use crate::places::{DropPlaces, Status};
 use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
@@ -77,6 +77,8 @@ pub struct SettingsScreen {
     refused: bool,
     /// Whether the page's reset button was pressed once, and resets it if pressed again.
     resetting: bool,
+    /// Whether the loaded Places were just dropped.
+    dropped: bool,
     /// Whether the sliders have to be set again.
     reset: bool,
     /// Whether the home address has focus.
@@ -296,6 +298,7 @@ fn act(
     mut distances: ResMut<PortalDistances>,
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
+    mut drop_places: MessageWriter<DropPlaces>,
 ) {
     let (root, ui, drawn, mut screen, list) = screen.into_inner();
     let typed_home = find(&ui.tree, "home");
@@ -386,6 +389,10 @@ fn act(
             EventKind::Activate if id.starts_with("reset_") => {
                 screen.reset = screen.resetting;
                 screen.resetting = !screen.resetting;
+            }
+            EventKind::Activate if id == "drop_places" => {
+                drop_places.write(DropPlaces);
+                screen.dropped = true;
             }
             EventKind::Activate => match id {
                 _ if key_buttons().any(|(.., button)| button == id) => {
@@ -559,6 +566,13 @@ fn show(
             };
         });
     }
+    set("drop_places_text", &|e| {
+        let text = match screen.dropped {
+            true => Text::places_dropped,
+            false => Text::drop_places,
+        };
+        e.text = text.get().into();
+    });
     set("page", &|e| e.text = GROUPS[screen.group].1.get().into());
     for (at, (group, name)) in GROUPS.iter().enumerate() {
         let chosen = at == screen.group;
@@ -976,6 +990,14 @@ mod tests {
         send(&mut app, "reset_controls", EventKind::Activate);
         assert_eq!(fly(&app), "F");
         assert!(app.world().resource::<VrPreview>().0);
+    }
+
+    #[test]
+    fn loaded_places_are_dropped_with_a_button() {
+        let mut app = opened("");
+        send(&mut app, "drop_places", EventKind::Activate);
+        let asked = app.world().resource::<Messages<DropPlaces>>();
+        assert_eq!(asked.len(), 1);
     }
 
     #[test]

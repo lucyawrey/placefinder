@@ -25,6 +25,7 @@ impl Plugin for PlacesPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Travel>()
             .add_message::<Stop>()
+            .add_message::<DropPlaces>()
             .add_message::<Arrived>()
             .add_message::<Spawned>()
             .init_resource::<Status>()
@@ -41,6 +42,7 @@ impl Plugin for PlacesPlugin {
                 Update,
                 (
                     follow_links,
+                    drop_places,
                     start_travel,
                     stop,
                     fetch_manifest,
@@ -108,7 +110,19 @@ impl Travel {
             ..Travel::to(address.to_string())
         }
     }
+
+    /// Whether it opens the address the player is at, which loads it again as a browser does.
+    fn reloads(&self, status: &Status) -> bool {
+        let here = status.current.as_ref().map(|c| &c.address);
+        !self.from_portal
+            && self.entry.is_none()
+            && here.is_some_and(|here| Address::parse(&self.target).as_ref() == Ok(here))
+    }
 }
+
+/// A request to drop every Place loaded beside the current one.
+#[derive(Message)]
+pub struct DropPlaces;
 
 /// A request to stop the travel underway and stay in the current Place.
 #[derive(Message)]
@@ -270,15 +284,15 @@ fn start_travel(
     places: Query<(Entity, &Place)>,
     bases: Res<Bases>,
 ) {
-    let Some(Travel {
+    let Some(request) = requests.read().last() else {
+        return;
+    };
+    let Travel {
         target,
         from_portal,
         crossing,
         entry,
-    }) = requests.read().last()
-    else {
-        return;
-    };
+    } = request;
     let address = match (&status.current, from_portal) {
         (Some(current), true) => current.address.resolve(target),
         _ => Address::parse(target),
@@ -317,13 +331,7 @@ fn start_travel(
             bases.remove(visit.number);
         }
     }
-    // Opening the address the player is at loads it again, as a browser does.
-    let reload = !from_portal
-        && entry.is_none()
-        && status
-            .current
-            .as_ref()
-            .is_some_and(|c| c.address == address);
+    let reload = request.reloads(&status);
     if !reload && let Some((root, place)) = places.iter().find(|(_, p)| p.address == key) {
         let visit = Visit {
             address,
@@ -344,6 +352,53 @@ fn start_travel(
     status.loading = Some(address.to_string());
     if !underway {
         commands.spawn(fetch(address, purpose));
+    }
+}
+
+/// Drops the Places loaded beside the current one, and what's known of those that aren't, so each loads
+/// again from its files. Loading the current Place again drops only those its Portals lead to.
+fn drop_places(
+    mut commands: Commands,
+    mut all: MessageReader<DropPlaces>,
+    mut travel: MessageReader<Travel>,
+    status: Res<Status>,
+    portals: Query<(&Portal, &ChildOf)>,
+    places: Query<(Entity, &Place)>,
+    fetching: Query<(Entity, &Fetching)>,
+    pending: Query<(Entity, &Pending)>,
+    mut failed: ResMut<Failed>,
+    mut unseen: ResMut<Unseen>,
+    bases: Res<Bases>,
+) {
+    let all = all.read().count() > 0;
+    let reload = (travel.read().last()).is_some_and(|travel| travel.reloads(&status));
+    let Some(current) = status.current.as_ref().filter(|_| all || reload) else {
+        return;
+    };
+    let led_to: Vec<Address> = (portals.iter())
+        .filter(|(_, parent)| parent.parent() == current.root)
+        .filter_map(|(portal, _)| current.address.resolve(&portal.target).ok())
+        .map(|address| address.without_fragment())
+        .collect();
+    let drops = |address: &Address| all || led_to.contains(&address.without_fragment());
+    failed.0.retain(|(address, _)| !drops(address));
+    unseen.0.retain(|address| !drops(address));
+    for (root, place) in &places {
+        if root != current.root && drops(&place.address) {
+            commands.entity(root).despawn();
+            bases.remove(place.number);
+        }
+    }
+    for (entity, fetch) in &fetching {
+        if matches!(fetch.purpose, Purpose::Prefetch) && drops(&fetch.address) {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (entity, Pending { visit, .. }) in &pending {
+        if matches!(visit.purpose, Purpose::Prefetch) && drops(&visit.address) {
+            commands.entity(entity).despawn();
+            bases.remove(visit.number);
+        }
     }
 }
 
@@ -1117,6 +1172,29 @@ pub(crate) mod tests {
         });
         run_until(&mut app, FAR_AWAY, |app| loaded(app, "meadow").is_none());
         assert!(loaded(&mut app, "").is_some());
+    }
+
+    #[test]
+    fn places_loaded_beside_the_current_one_load_again_after_a_reload_or_when_all_are_dropped() {
+        let mut app = walking_app();
+        travel(&mut app, &example(""));
+        load_within(&mut app, 5.0);
+        run_until(&mut app, NEAR_THE_MEADOW, |app| {
+            loaded(app, "meadow").is_some()
+        });
+        for reload in [true, false] {
+            let before = loaded(&mut app, "meadow").unwrap();
+            if reload {
+                app.world_mut().write_message(Travel::to(example("")));
+            } else {
+                app.world_mut().write_message(DropPlaces);
+            }
+            app.update();
+            assert_eq!(loaded(&mut app, "meadow"), None);
+            run_until(&mut app, NEAR_THE_MEADOW, |app| {
+                loaded(app, "meadow").is_some_and(|now| now != before)
+            });
+        }
     }
 
     #[test]

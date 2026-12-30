@@ -233,7 +233,7 @@ impl fmt::Display for Keybind {
     }
 }
 
-fn is_modifier(key: KeyCode) -> bool {
+pub fn is_modifier(key: KeyCode) -> bool {
     use KeyCode::*;
     matches!(
         key,

@@ -7,11 +7,11 @@ use std::thread::JoinHandle;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, DeleteSessionRequest, InitializeRequest, LoadSessionRequest,
-    NewSessionRequest, PermissionOptionId, PromptRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
-    SelectedPermissionOutcome, SessionConfigId, SessionConfigOption, SessionId, SessionMode,
-    SessionModeId, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
-    SetSessionModeRequest, StopReason,
+    McpServer, MessageMcpRequest, NewSessionRequest, PermissionOptionId, PromptRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigId, SessionConfigOption,
+    SessionId, SessionMode, SessionModeId, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
@@ -20,6 +20,9 @@ use agent_client_protocol::{
 };
 use rmcp::serde_json::json;
 use tokio::sync::{mpsc, oneshot};
+
+use super::tools::{self, Act, Served};
+use crate::mcp::Tools;
 
 /// The mode a conversation starts in: files in its folder change freely, and most commands ask first.
 pub const MODE: &str = "acceptEdits";
@@ -53,6 +56,8 @@ pub enum Said {
     Options(Vec<SessionConfigOption>),
     Update(SessionUpdate),
     Asks(Approval),
+    /// The agent wants to use a tool of Placefinder's that does something.
+    Acts(Act),
     /// The agent took a message that was added, or gives it back since it has no prompt to add it to.
     Added(Result<(), String>),
     /// The answer to a prompt is complete.
@@ -118,12 +123,14 @@ impl Chat {
         folder: PathBuf,
         mode: SessionModeId,
         begin: Begin,
+        tools: Option<Tools>,
     ) -> Chat {
         let (asks, asked) = mpsc::unbounded_channel();
         let (say, said) = mpsc::unbounded_channel();
         let (close, closed) = oneshot::channel();
         let thread = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
                 .build()
                 .unwrap();
             if let Err(e) = runtime.block_on(connect(
@@ -131,6 +138,7 @@ impl Chat {
                 folder,
                 mode,
                 begin,
+                tools,
                 asked,
                 say.clone(),
                 closed,
@@ -198,11 +206,15 @@ async fn connect(
     folder: PathBuf,
     mode: SessionModeId,
     begin: Begin,
+    tools: Option<Tools>,
     asked: mpsc::UnboundedReceiver<Ask>,
     say: mpsc::UnboundedSender<Said>,
     closed: oneshot::Receiver<()>,
 ) -> Result<(), Error> {
     let (updates, asks) = (say.clone(), say.clone());
+    let tools = tools.map(|tools| Served::new(tools, say.clone()));
+    let servers = tools.as_ref().map(|_| tools::servers());
+    let servers = servers.unwrap_or_default();
     Client
         .v1()
         .on_receive_notification(
@@ -222,9 +234,19 @@ async fn connect(
             },
             on_receive_request!(),
         )
+        .on_receive_request(
+            async move |request: MessageMcpRequest, responder, _| {
+                match &tools {
+                    Some(tools) => tools.answer(request, responder),
+                    None => responder.respond_with_error(Error::method_not_found())?,
+                }
+                Ok(())
+            },
+            on_receive_request!(),
+        )
         .connect_with(agent, async move |to| {
             tokio::select! {
-                ended = converse(&to, folder, mode, begin, asked, say) => ended,
+                ended = converse(&to, folder, mode, begin, servers, asked, say) => ended,
                 () = to.incoming_closed() => {
                     Err(Error::internal_error().data("the agent stopped by itself"))
                 }
@@ -235,15 +257,34 @@ async fn connect(
 }
 
 /// What the agent is told besides its own instructions.
-const GUIDE: &str = "You are the agent built into Placefinder, a browser for 3D Places. A Place \
-    is a folder with a `place.con` file. Unless you're told otherwise, make each new Place in a \
-    new folder of its own, directly in your working directory.";
+const GUIDE: &str = "\
+You are the agent built into Placefinder, a browser for 3D Places. The person talks to you in a \
+chat over the Place they're in.
+
+A Place is a folder with a `place.con` file, and a glTF scene, a `.cml` page, or both. Portals in \
+its scene lead to other Places. Call `read_formats` before you write a `place.con` or `.cml` file. \
+Unless you're told otherwise, make each new Place in a new folder of its own, directly in your \
+working directory.
+
+You have two sets of Placefinder's tools, with the same names:
+- `placefinder_test` is a separate Placefinder that nobody sees. Try Places there: load the folder \
+with `load_place`, look at it with `screenshot`, find problems with `inspect_scene` and \
+`read_logs`, walk around, and fix what's wrong before you show it. After changing files, load the \
+Place again.
+- `placefinder_window` is the person's own window. Look there when they ask about what they see. \
+Going somewhere, moving them, pressing and typing there ask the person first, once per chat, and \
+they can take over at any time. Don't use it to test.
+
+When you've made a Place and it works, open a Portal to it in the person's window with \
+`open_portal`, without asking. If they're already in the Place you changed, load it again there \
+instead. A new Place has no address on the web: it's opened by its folder's path.";
 
 async fn converse(
     to: &ConnectionTo<Agent>,
     folder: PathBuf,
     mode: SessionModeId,
     begin: Begin,
+    servers: Vec<McpServer>,
     mut asked: mpsc::UnboundedReceiver<Ask>,
     say: mpsc::UnboundedSender<Said>,
 ) -> Result<(), Error> {
@@ -253,23 +294,32 @@ async fn converse(
     // Without this, Claude Code runs the commands that settings in the folder name, and a Place's
     // folder may be someone else's.
     let options = json!({
-        "claudeCode": { "options": { "settingSources": ["user"] } },
+        "claudeCode": { "options": {
+            "settingSources": ["user"],
+            "allowedTools": tools::all(),
+        } },
         "systemPrompt": { "append": GUIDE },
     });
     let options = options.as_object().cloned();
     let (id, modes, options) = match begin {
         Begin::New => {
-            let request = NewSessionRequest::new(folder).meta(options);
+            let request = NewSessionRequest::new(folder)
+                .mcp_servers(servers)
+                .meta(options);
             let it = to.send_request(request).block_task().await?;
             (it.session_id, it.modes, it.config_options)
         }
         Begin::Load(id) => {
-            let request = LoadSessionRequest::new(id.clone(), folder).meta(options);
+            let request = LoadSessionRequest::new(id.clone(), folder)
+                .mcp_servers(servers)
+                .meta(options);
             let it = to.send_request(request).block_task().await?;
             (SessionId::new(id), it.modes, it.config_options)
         }
         Begin::Resume(id) => {
-            let request = ResumeSessionRequest::new(id.clone(), folder).meta(options);
+            let request = ResumeSessionRequest::new(id.clone(), folder)
+                .mcp_servers(servers)
+                .meta(options);
             let it = to.send_request(request).block_task().await?;
             (SessionId::new(id), it.modes, it.config_options)
         }
@@ -351,13 +401,16 @@ pub mod tests {
     use agent_client_protocol::Channel;
     use agent_client_protocol::v1::schema::{
         ContentChunk, DeleteSessionResponse, InitializeResponse, LoadSessionResponse,
-        NewSessionResponse, PermissionOption, PermissionOptionKind, PromptResponse,
-        ResumeSessionResponse, SessionConfigOptionCategory, SessionConfigSelectOption,
-        SetSessionConfigOptionResponse, SetSessionModeResponse, ToolCallUpdate,
-        ToolCallUpdateFields,
+        MessageMcpResponse, NewSessionResponse, PermissionOption, PermissionOptionKind,
+        PromptResponse, ResumeSessionResponse, SessionConfigOptionCategory,
+        SessionConfigSelectOption, SetSessionConfigOptionResponse, SetSessionModeResponse,
+        ToolCallUpdate, ToolCallUpdateFields,
     };
 
+    use rmcp::serde_json::{Value, from_str};
+
     use super::*;
+    use crate::chat::tools::WINDOW;
 
     /// The next thing the agent says.
     fn next(chat: &mut Chat) -> Said {
@@ -382,7 +435,7 @@ pub mod tests {
     /// A stand-in for Claude Code. It repeats a prompt, except for "run", which asks to run a
     /// command and says what was answered, "wait", which goes on until it's stopped, "sign in" and
     /// "limit", which fail, and "quit", which ends it. It takes every message that's added but
-    /// "late".
+    /// "late". "use" and a tool's name and arguments uses it, and says what came out.
     pub fn agent() -> impl ConnectTo<Client> + 'static {
         let (ours, theirs) = Channel::duplex();
         std::thread::spawn(move || {
@@ -491,6 +544,18 @@ pub mod tests {
                     };
                     let mut said = text.text.clone();
                     let mut reason = StopReason::EndTurn;
+                    if let Some(tool) = said.strip_prefix("use ") {
+                        let (tool, arguments) = tool.split_once(' ').unwrap();
+                        let arguments: Value = from_str(arguments).unwrap();
+                        let params = json!({ "name": tool, "arguments": arguments });
+                        let request = MessageMcpRequest::new(WINDOW, "1", "tools/call")
+                            .params(params.as_object().cloned());
+                        let answer = client.send_request(request).block_task().await?;
+                        let MessageMcpResponse::Result { result, .. } = answer else {
+                            panic!("{answer:?}");
+                        };
+                        said = result["content"][0]["text"].as_str().unwrap().into();
+                    }
                     match said.as_str() {
                         "run" => {
                             let options = [
@@ -536,7 +601,7 @@ pub mod tests {
 
     /// A chat with the stand-in, ready for a prompt.
     fn chat() -> Chat {
-        let mut chat = Chat::start(agent(), std::env::temp_dir(), MODE.into(), Begin::New);
+        let mut chat = Chat::start(agent(), std::env::temp_dir(), MODE.into(), Begin::New, None);
         assert!(matches!(next(&mut chat), Said::Ready(..)));
         assert!(matches!(next(&mut chat), Said::Options(_)));
         chat
@@ -633,6 +698,7 @@ pub mod tests {
             std::env::temp_dir(),
             MODE.into(),
             Begin::New,
+            None,
         );
         assert!(matches!(next(&mut chat), Said::Ended(_)));
     }
@@ -649,7 +715,7 @@ pub mod tests {
             started.display()
         );
         let agent = AcpAgent::new(AcpAgentConfig::new("sh").args(["-c", &script]));
-        let chat = Chat::start(agent, folder.clone(), MODE.into(), Begin::New);
+        let chat = Chat::start(agent, folder.clone(), MODE.into(), Begin::New, None);
         let start = Instant::now();
         let child = loop {
             let text = std::fs::read_to_string(&started).unwrap_or_default();
@@ -684,7 +750,13 @@ pub mod tests {
         let path = std::env::var_os("PLACEFINDER_CLAUDE_AGENT").expect("PLACEFINDER_CLAUDE_AGENT");
         let folder = std::env::temp_dir().join("placefinder-real-claude");
         std::fs::create_dir_all(&folder).unwrap();
-        let mut chat = Chat::start(claude(path.into()), folder.clone(), MODE.into(), Begin::New);
+        let mut chat = Chat::start(
+            claude(path.into()),
+            folder.clone(),
+            MODE.into(),
+            Begin::New,
+            None,
+        );
         let long = Duration::from_secs(120);
         // Its list of commands can come first.
         let said = loop {

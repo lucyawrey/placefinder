@@ -10,10 +10,10 @@ path = "src/main.rs"
 
 [features]
 # The built-in agent chat. Release builds leave it off until Anthropic allows its Claude sign-in.
-agent-chat = ["dep:agent-client-protocol"]
+agent-chat = ["dep:agent-client-protocol", "tokio/io-util", "tokio/process"]
 
 [dependencies]
-agent-client-protocol = { version = "5.10.0", features = ["process"], optional = true }
+agent-client-protocol = { version = "5.10.0", features = ["process", "unstable_mcp_over_acp"], optional = true }
 axum = "0.8.9"
 base64 = "0.23.1"
 bevy = { version = "0.20.1", features = [
@@ -36,7 +36,7 @@ place = { version = "0.1.0", path = "../place" }
 ui = { version = "0.1.0", path = "../ui" }
 rmcp = { version = "3.11.0", features = ["transport-streamable-http-server"] }
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1.54.1", features = ["macros", "rt", "net", "sync", "time"] }
+tokio = { version = "1.54.1", features = ["io-std", "macros", "rt", "net", "sync", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The versions winit uses, for moving the window buttons it makes.

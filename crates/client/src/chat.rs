@@ -3,6 +3,7 @@
 mod connection;
 mod message;
 pub mod saved;
+mod tools;
 
 use std::collections::HashMap;
 use std::ops::{Deref, DerefMut};
@@ -13,21 +14,23 @@ use std::time::Instant;
 
 use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, MessageId, PermissionOptionId, PermissionOptionKind,
-    SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
-    SessionConfigSelectOptions, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallId,
-    ToolCallStatus, ToolKind,
+    ContentBlock, ContentChunk, MessageId, PermissionOption, PermissionOptionId,
+    PermissionOptionKind, SessionConfigId, SessionConfigKind, SessionConfigOption,
+    SessionConfigOptionCategory, SessionConfigSelectOptions, SessionUpdate, StopReason, ToolCall,
+    ToolCallContent, ToolCallId, ToolCallStatus, ToolKind,
 };
 use bevy::clipboard::Clipboard;
 use bevy::input_focus::{FocusCause, InputFocus};
 use bevy::prelude::*;
 use bevy::text::EditableText;
-use place::{Base, Text};
+use place::{Address, Base, Text};
 use ui::{
     Align, Color as Token, Direction, Drawn, Element, Event, EventKind, Font, IconName, Id,
     Justify, Kind, Length, Position, Space, TextSize, Tree, UiRoot, Value,
 };
 
+use crate::keybinds::is_modifier;
+use crate::mcp::{Hands, Known, Server, Tools};
 use crate::menu;
 use crate::mouse_capture::grab_cursor;
 use crate::nav::{EscapeCloses, change, find, read, set_tooltips};
@@ -42,6 +45,7 @@ use crate::window_mode::{self, Buttons, IsImmersive, show_on};
 use connection::{Approval, Begin, Chat, Said};
 use message::{Block, Style};
 use saved::{Chats, Saved};
+use tools::Act;
 
 pub struct ChatPlugin;
 
@@ -51,10 +55,12 @@ impl Plugin for ChatPlugin {
             .init_resource::<ChatFolder>()
             .init_resource::<ChatOn>()
             .init_resource::<Chats>()
-            .add_systems(Startup, (spawn, spawn_box))
+            .add_systems(Startup, (spawn, spawn_box, give_tools))
             .add_systems(
                 Update,
-                (act, turn_off, listen, show, show_list, show_box, follow)
+                (
+                    act, turn_off, take_over, listen, let_act, show, show_list, show_box, follow,
+                )
                     .chain()
                     .after(window_mode::act)
                     .after(sheets::close)
@@ -65,18 +71,29 @@ impl Plugin for ChatPlugin {
     }
 }
 
-/// Starts an agent in a folder and a mode. `None` if there's no agent on this computer.
 #[derive(Resource)]
-struct Agent(fn(PathBuf, String, Begin) -> Option<Chat>);
+struct Agent {
+    /// Starts it in a folder and a mode. `None` if there's no agent on this computer.
+    start: fn(PathBuf, String, Begin, Option<Tools>) -> Option<Chat>,
+    /// What it can do in Placefinder.
+    tools: Option<Tools>,
+}
 
 impl Default for Agent {
     fn default() -> Self {
-        Agent(|folder, mode, begin| {
-            let path = std::env::var_os("PLACEFINDER_CLAUDE_AGENT")?;
-            let agent = connection::claude(path.into());
-            Some(Chat::start(agent, folder, mode.into(), begin))
-        })
+        Agent {
+            start: |folder, mode, begin, tools| {
+                let path = std::env::var_os("PLACEFINDER_CLAUDE_AGENT")?;
+                let agent = connection::claude(path.into());
+                Some(Chat::start(agent, folder, mode.into(), begin, tools))
+            },
+            tools: None,
+        }
     }
+}
+
+fn give_tools(server: Option<Res<Server>>, mut agent: ResMut<Agent>) {
+    agent.tools = server.map(|server| server.for_chat());
 }
 
 /// How many characters of a step or the folder fit on their line.
@@ -89,6 +106,10 @@ const LONGEST_TITLE: usize = 40;
 const LONGEST_NOW: usize = 48;
 /// How long each dot is lit while the agent works, in milliseconds.
 const DOT: u128 = 400;
+/// How long the person has to have typed nothing for the agent to close the chat, in seconds.
+const STILL: f32 = 2.0;
+/// Frames until the chat is no longer drawn or in the way of a press, once it's closed.
+const GONE: u32 = 3;
 /// How many characters of the agent's own name for an answer fit on its button.
 const LONGEST_NAME: usize = 40;
 /// The most lines shown of a file's changes or a command's output.
@@ -123,6 +144,10 @@ struct Panel {
     sure: bool,
     list: Vec<Row>,
     ending: Ending,
+    /// When a key was last pressed in the chat, in seconds.
+    typed: f32,
+    /// How many frames the chat has been closed for.
+    closed: u32,
 }
 
 /// What's open is what most of the panel is about.
@@ -196,6 +221,14 @@ struct Talk {
     steps: HashMap<ToolCallId, Step>,
     newest_step: Option<ToolCallId>,
     cards: Vec<Card>,
+    /// Whether the agent may act in the person's window, until they take over.
+    may_act: bool,
+    /// What it may do there once the chat is out of the way.
+    acts: Vec<Act>,
+    /// Whether it did something there in this turn.
+    acting: bool,
+    /// The sites the person let it go to.
+    sites: Vec<String>,
     /// What each copy button copies, and since when it shows that it did.
     copies: HashMap<Id, (String, Option<f32>)>,
 }
@@ -223,8 +256,16 @@ struct Step {
 struct Card {
     id: Id,
     // `Approval` can't be shared between threads, and a component has to be.
-    approval: Mutex<Approval>,
+    asks: Mutex<Asks>,
     options: Vec<(Id, PermissionOptionId)>,
+}
+
+enum Asks {
+    Agent(Box<Approval>),
+    /// To act in the person's window.
+    Act(Act),
+    /// To go to this site.
+    Site(Act, String),
 }
 
 /// Conversations that are ending, which takes the agent a second or so.
@@ -240,11 +281,11 @@ impl Ending {
 
     /// Ends a conversation, then has the agent delete it.
     fn delete(&mut self, talk: Talk, agent: &Agent) {
-        let start = agent.0;
+        let start = agent.start;
         self.0.push(std::thread::spawn(move || {
             drop(talk.chat);
             let deleting =
-                (talk.id).and_then(|id| start(talk.folder, talk.mode, Begin::Delete(id)));
+                (talk.id).and_then(|id| start(talk.folder, talk.mode, Begin::Delete(id), None));
             if let Some(chat) = deleting {
                 chat.wait();
             }
@@ -304,6 +345,8 @@ fn spawn(mut commands: Commands) {
         sure: false,
         list: Vec::new(),
         ending: Ending::default(),
+        typed: 0.0,
+        closed: 0,
     };
     commands.spawn((sheets::root("Chat", Sheet::Chat, tree), panel));
 }
@@ -378,9 +421,11 @@ fn show_box(
     }
     let any = |is: fn(&Talk) -> bool| panel.talks.iter().any(is);
     let asks = any(|talk| !talk.cards.is_empty());
-    let news = asks || any(|talk| talk.unseen);
+    let acts = any(|talk| talk.acting);
+    let news = asks || acts || any(|talk| talk.unseen);
     let text = match () {
         () if asks => Text::agent_asks,
+        () if acts => Text::agent_acts,
         () if any(|talk| talk.working) => Text::agent_works,
         () if news => Text::agent_done,
         () => Text::chat_hint,
@@ -403,11 +448,10 @@ impl Panel {
     /// Whether the box stands for the chat.
     fn boxed(&self, sheet: &OpenSheet, immersive: &IsImmersive) -> bool {
         let going = |talk: &Talk| talk.working || talk.unseen;
-        (self.talked || self.talks.iter().any(going))
-            && !self.box_hidden
-            && !sheet.is(Sheet::Chat)
-            && !immersive.on()
-            && !immersive.in_headset()
+        let acting = self.talks.iter().any(|talk| talk.acting);
+        let stands =
+            (self.talked || self.talks.iter().any(going)) && !self.box_hidden && !immersive.on();
+        (stands || acting) && !sheet.is(Sheet::Chat) && !immersive.in_headset()
     }
 
     /// Where the next conversation works.
@@ -514,6 +558,10 @@ impl Talk {
             steps: HashMap::new(),
             newest_step: None,
             cards: Vec::new(),
+            may_act: false,
+            acts: Vec::new(),
+            acting: false,
+            sites: Vec::new(),
             copies: HashMap::new(),
         }
     }
@@ -523,7 +571,8 @@ impl Talk {
             let error = Text::agent_failed.fill(&[("error", &e)]);
             return self.problem(tree, error);
         }
-        self.chat = (agent.0)(self.folder.clone(), self.mode.clone(), begin);
+        let (folder, mode) = (self.folder.clone(), self.mode.clone());
+        self.chat = (agent.start)(folder, mode, begin, agent.tools.clone());
         if self.chat.is_none() {
             self.problem(tree, Text::agent_missing.get().into());
         }
@@ -592,6 +641,7 @@ impl Talk {
 
     fn stop(&mut self, tree: &mut Tree) {
         self.drop_cards(tree);
+        self.acts.clear();
         if let Some(chat) = &self.chat {
             chat.stop();
         }
@@ -641,6 +691,7 @@ impl Talk {
                 _ => {}
             },
             Said::Asks(approval) => self.ask(tree, approval),
+            Said::Acts(_) => unreachable!("`listen` judges them"),
             Said::Added(taken) => {
                 self.adding -= 1;
                 // It came too late for the last prompt, so it's one of its own.
@@ -709,6 +760,8 @@ impl Talk {
     fn done(&mut self, tree: &mut Tree, problem: Option<String>) {
         self.close_message(tree);
         self.drop_cards(tree);
+        self.acts.clear();
+        self.acting = false;
         self.working = false;
         self.unseen = true;
         self.news = Some(Toast::AgentDone);
@@ -854,9 +907,6 @@ impl Talk {
     }
 
     fn ask(&mut self, tree: &mut Tree, approval: Approval) {
-        self.close_message(tree);
-        self.unseen = true;
-        self.news = Some(Toast::AgentAsks);
         let asked = &approval.request.tool_call;
         // The request can leave out what its step already says.
         let mut call = match self.steps.get(&asked.tool_call_id) {
@@ -864,6 +914,60 @@ impl Talk {
             None => ToolCall::new(asked.tool_call_id.clone(), ""),
         };
         call.update(asked.fields.clone());
+        let what = match call.kind {
+            ToolKind::Execute => Text::asks_command,
+            ToolKind::Edit | ToolKind::Delete | ToolKind::Move => Text::asks_file,
+            _ => Text::asks_tool,
+        };
+        let options = approval.request.options.clone();
+        let lines = details(&call, true);
+        self.add_card(tree, what, lines, &options, Asks::Agent(approval.into()));
+    }
+
+    /// Lets a tool of Placefinder's do something, or asks the person first.
+    fn judge(&mut self, tree: &mut Tree, act: Act, known: &Known) {
+        let address = act.address().and_then(|it| Address::parse(it).ok());
+        let site = address.as_ref().and_then(site);
+        let strange = site.clone().filter(|site| {
+            !self.sites.contains(site) && !address.is_some_and(|address| known.has(&address))
+        });
+        // A Portal in front of them changes nothing until they walk in.
+        let shows = act.tool == "open_portal" && site.is_none();
+        let (what, line, asks) = if let Some(site) = strange {
+            let line = act.address().unwrap_or_default().to_string();
+            (Text::asks_address, line, Asks::Site(act, site))
+        } else if act.in_window && !self.may_act && !shows {
+            let line = format!("{} {}", act.tool, act.arguments);
+            (Text::asks_window, line, Asks::Act(act))
+        } else {
+            return self.let_go(act);
+        };
+        let options = [
+            PermissionOptionKind::AllowOnce,
+            PermissionOptionKind::RejectOnce,
+        ]
+        .map(|kind| PermissionOption::new(format!("{kind:?}"), "", kind));
+        self.add_card(tree, what, vec![(None, line)], &options, asks);
+    }
+
+    fn let_go(&mut self, act: Act) {
+        match act.in_window {
+            true => self.acts.push(act),
+            false => act.allow(),
+        }
+    }
+
+    fn add_card(
+        &mut self,
+        tree: &mut Tree,
+        what: Text,
+        lines: Vec<(Option<Token>, String)>,
+        options: &[PermissionOption],
+        asks: Asks,
+    ) {
+        self.close_message(tree);
+        self.unseen = true;
+        self.news = Some(Toast::AgentAsks);
         let id = tree.append(
             self.rows,
             Element {
@@ -875,11 +979,6 @@ impl Talk {
                 ..Element::new(Kind::Box)
             },
         );
-        let what = match call.kind {
-            ToolKind::Execute => Text::asks_command,
-            ToolKind::Edit | ToolKind::Delete | ToolKind::Move => Text::asks_file,
-            _ => Text::asks_tool,
-        };
         tree.append(
             id,
             Element {
@@ -888,8 +987,7 @@ impl Talk {
             },
         );
         let holder = tree.append(id, code_box());
-        append_lines(tree, holder, details(&call, true));
-        let options = &approval.request.options;
+        append_lines(tree, holder, lines);
         let alone = |kind| options.iter().filter(|o| o.kind == kind).count() == 1;
         // The agent's own names tell several of a kind apart, and are too long for a row.
         let named = !options.iter().all(|option| alone(option.kind));
@@ -947,7 +1045,7 @@ impl Talk {
             .collect();
         self.cards.push(Card {
             id,
-            approval: Mutex::new(approval),
+            asks: Mutex::new(asks),
             options,
         });
     }
@@ -969,8 +1067,19 @@ impl Talk {
         }) {
             let card = self.cards.remove(at);
             tree.remove(card.id);
-            let approval = card.approval.into_inner();
-            approval.expect("nothing locks it").answer(option);
+            let yes = option.0.as_ref() == format!("{:?}", PermissionOptionKind::AllowOnce);
+            match card.asks.into_inner().expect("nothing locks it") {
+                Asks::Agent(approval) => approval.answer(option),
+                Asks::Act(act) if yes => {
+                    self.may_act = true;
+                    self.let_go(act);
+                }
+                Asks::Site(act, site) if yes => {
+                    self.sites.push(site);
+                    self.let_go(act);
+                }
+                Asks::Act(_) | Asks::Site(..) => {}
+            }
         }
     }
 
@@ -1036,7 +1145,7 @@ impl Step {
                 (name.to_string(), note)
             }
             None => (
-                call.title.lines().next().unwrap_or_default().to_string(),
+                tools::title(call.title.lines().next().unwrap_or_default()).to_string(),
                 String::new(),
             ),
         };
@@ -1493,12 +1602,77 @@ fn turn_off(
     }
 }
 
-fn listen(panel: Single<(&mut UiRoot, &mut Panel)>, mut chats: ResMut<Chats>) {
+/// The site an address is on, unless it's this computer.
+fn site(address: &Address) -> Option<String> {
+    let Base::Http(url) = address.base() else {
+        return None;
+    };
+    let host = url.split('/').nth(2)?.to_string();
+    let name = host
+        .rsplit_once(':')
+        .map_or(host.as_str(), |(name, _)| name);
+    (!["localhost", "127.0.0.1", "[::1]"].contains(&name)).then_some(host)
+}
+
+/// The person's own input ends what the agent does in their window, which it then has to ask for
+/// again.
+fn take_over(
+    mut panel: Single<&mut Panel>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    hands: Option<Res<Hands>>,
+    sheet: Res<OpenSheet>,
+    time: Res<Time<Real>>,
+) {
+    let agents = hands.is_some_and(|hands| hands.busy());
+    let typed = !agents && keys.get_just_pressed().any(|key| !is_modifier(*key));
+    if typed && sheet.is(Sheet::Chat) {
+        panel.typed = time.elapsed_secs();
+    }
+    if typed || mouse.get_just_pressed().next().is_some() {
+        for talk in panel.talks.iter_mut().filter(|talk| talk.acting) {
+            (talk.may_act, talk.acting) = (false, false);
+        }
+    }
+}
+
+/// Lets the agent act in the person's window. The chat is closed first, since it covers the Place,
+/// but not while they type in it.
+fn let_act(
+    mut panel: Single<&mut Panel>,
+    mut sheet: ResMut<OpenSheet>,
+    mut focus: ResMut<InputFocus>,
+    time: Res<Time<Real>>,
+) {
+    let open = sheet.is(Sheet::Chat);
+    panel.closed = if open { 0 } else { panel.closed + 1 };
+    if panel.talks.iter().all(|talk| talk.acts.is_empty()) {
+        return;
+    }
+    if open && time.elapsed_secs() - panel.typed > STILL {
+        sheet.0 = None;
+        focus.clear();
+    }
+    if panel.closed < GONE {
+        return;
+    }
+    for talk in &mut panel.talks {
+        for act in talk.acts.drain(..) {
+            talk.acting |= act.tool != "open_portal";
+            act.allow();
+        }
+    }
+}
+
+fn listen(panel: Single<(&mut UiRoot, &mut Panel)>, mut chats: ResMut<Chats>, known: Known) {
     let (mut ui, mut panel) = panel.into_inner();
     for talk in &mut panel.talks {
         let mut heard = false;
         while let Some(said) = talk.chat.as_mut().and_then(Chat::next) {
-            talk.hear(&mut ui.tree, said);
+            match said {
+                Said::Acts(act) => talk.judge(&mut ui.tree, act, &known),
+                said => talk.hear(&mut ui.tree, said),
+            }
             heard = true;
         }
         // Once for all the pieces that came in, since drawing takes longer the longer the message
@@ -1859,22 +2033,27 @@ mod tests {
     use bevy::input_focus::tab_navigation::NavAction;
     use bevy::ui_widgets::{MenuAction, MenuEvent};
     use bevy::window::{CursorGrabMode, CursorOptions};
+    use rmcp::serde_json::json;
 
     use super::*;
     use crate::keybinds::{Action, Keybind, Keybinds};
+    use crate::mcp::McpPlugin;
     use crate::menu::MenuOpen;
     use crate::menu::tests::{escape, exploring_with};
-    use crate::places::tests::{example, press_and_release, tap, travel};
+    use crate::places::tests::{example, press_and_release, run_until_solid, tap, travel};
     use crate::top_bar::{BOTTOM, Over, TopBar};
 
     /// An app in a Place that captures the mouse, with the chat just opened by its key.
     fn chatting(immersive: bool) -> App {
         let mut app = exploring_with(immersive, |app| {
-            app.insert_resource(Agent(|folder, mode, begin| {
-                let agent = connection::tests::agent();
-                Some(Chat::start(agent, folder, mode.into(), begin))
-            }))
-            .add_plugins(ChatPlugin);
+            app.insert_resource(Agent {
+                start: |folder, mode, begin, tools| {
+                    let agent = connection::tests::agent();
+                    Some(Chat::start(agent, folder, mode.into(), begin, tools))
+                },
+                tools: None,
+            })
+            .add_plugins((ChatPlugin, McpPlugin { port: None }));
         });
         let mut binds = app.world_mut().resource_mut::<Keybinds>();
         assert!(binds.set(Action::Chat, 1, Keybind::read("G").unwrap()));
@@ -2055,6 +2234,69 @@ mod tests {
         send(&mut app, deny, EventKind::Activate);
         run_until(&mut app, |panel| !panel.working);
         assert_eq!(said(&mut app), ["run", "no"]);
+    }
+
+    /// Has the agent use a tool of Placefinder's, and gives back whether it asked, and what came out.
+    fn uses(
+        app: &mut App,
+        tool: &str,
+        arguments: rmcp::serde_json::Value,
+        allowed: bool,
+    ) -> (bool, String) {
+        say(app, &format!("use {tool} {arguments}"));
+        run_until(app, |panel| !panel.cards.is_empty() || !panel.working);
+        let options = panel(app).3.cards.first().map(|card| card.options.clone());
+        if let Some(options) = &options {
+            let answer = options[if allowed { 0 } else { 1 }].0;
+            send(app, answer, EventKind::Activate);
+            run_until(app, |panel| !panel.working);
+        }
+        (options.is_some(), said(app).pop().unwrap())
+    }
+
+    #[test]
+    fn the_agent_looks_without_asking_and_acts_after_asking_once_until_the_person_takes_over() {
+        let mut app = chatting(false);
+        let (asked, places) = uses(&mut app, "list_places", json!({}), true);
+        assert!(!asked && places.contains("recent"), "{places}");
+        let go = json!({ "look_at": [0, 1, -5] });
+        let refused = uses(&mut app, "move_player", go.clone(), false);
+        assert_eq!(refused, (true, Text::mcp_refused.get().into()));
+
+        assert!(state(&mut app).1);
+        let (asked, moved) = uses(&mut app, "move_player", go.clone(), true);
+        assert!(asked && moved.contains("position"), "{moved}");
+        assert!(!state(&mut app).1, "the chat is out of the way");
+        assert!(!uses(&mut app, "move_player", go.clone(), true).0);
+
+        say(&mut app, &format!("use move_player {go}"));
+        run_until(&mut app, |panel| panel.acting);
+        assert_eq!(boxed(&mut app).as_deref(), Some(Text::agent_acts.get()));
+        tap(&mut app, KeyCode::KeyW);
+        run_until(&mut app, |panel| !panel.working);
+        assert!(uses(&mut app, "move_player", go, true).0);
+    }
+
+    #[test]
+    fn the_agent_cannot_press_the_apps_own_ui() {
+        let mut app = chatting(false);
+        let on_the_bar = json!({ "x": 1000, "y": 34 });
+        let (_, pressed) = uses(&mut app, "press", on_the_bar, true);
+        assert_eq!(pressed, Text::mcp_own_ui.get());
+        let (_, listed) = uses(&mut app, "list_ui", json!({}), true);
+        assert_eq!(listed, r#"{"elements":[]}"#);
+    }
+
+    #[test]
+    fn a_portal_to_a_place_on_this_computer_opens_without_asking_and_new_sites_ask() {
+        let mut app = chatting(false);
+        run_until_solid(&mut app);
+        let meadow = example("meadow");
+        let opened = uses(&mut app, "open_portal", json!({ "address": meadow }), true);
+        assert_eq!(opened, (false, meadow));
+        let web = json!({ "address": "place://example.invalid/x" });
+        let refused = uses(&mut app, "open_portal", web, false);
+        assert_eq!(refused, (true, Text::mcp_refused.get().into()));
     }
 
     #[test]
