@@ -185,7 +185,9 @@ impl Aimer<'_, '_> {
             velocity = way.transform_vector3(velocity);
             (world, settings) = (there, rules(&place.manifest.movement));
             portals = self.portals_of(root);
-            aimed.beyond = Some((root, way, vec![from]));
+            // The way from the eyes to the hand isn't part of the arc.
+            let start = if n == 0 { vec![] } else { vec![from] };
+            aimed.beyond = Some((root, way, start));
         }
         aimed
     }
@@ -446,6 +448,21 @@ mod tests {
             assert_eq!(current(&app), example("meadow"));
             assert!(feet.distance(landing) < 0.05, "{feet} {landing}");
         }
+    }
+
+    #[test]
+    fn an_arc_from_a_hand_through_a_portal_starts_at_the_hand() {
+        let mut app = at_a_portal("teleport-hand-through", "", "");
+        ticks(&mut app, 1);
+        put(&mut app, Vec3::new(0.0, 0.0, -2.8), Mode::Walking);
+        ticks(&mut app, 2);
+        let aim = |aimer: Aimer, player: Single<&Player>| {
+            let eye = player.feet() + Vec3::Y * 1.6;
+            let hand = Transform::from_translation(eye + Vec3::new(0.2, -0.3, -0.5));
+            let (_, way, points) = aimer.aim(&player, eye, &hand).beyond.unwrap();
+            points[0].distance(way.transform_point3(hand.translation))
+        };
+        assert!(app.world_mut().run_system_once(aim).unwrap() < 0.01);
     }
 
     #[test]
