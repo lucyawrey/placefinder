@@ -1,8 +1,10 @@
+use bevy::input_focus::InputFocus;
 use bevy::picking::pointer::{PointerButton, PointerInput};
 use bevy::prelude::*;
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::view::{ColorGrading, ExtractedView};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp};
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBinding};
 use bevy_mod_openxr::action_set_attaching::OxrAttachActionSet;
 use bevy_mod_openxr::action_set_syncing::{OxrActionSetSyncSet, OxrSyncActionSet};
@@ -19,21 +21,27 @@ use bevy_mod_xr::session::{
 };
 use bevy_mod_xr::spaces::XrSpaceSyncSet;
 use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, SessionState, Vector2f};
+use place::Lock;
 use std::f32::consts::PI;
 use std::sync::Arc;
 use ui::{Event, EventKind, UiRoot};
 
-use crate::controllers::{Controller, ControllersPlugin, INDEX, MOTION, TOUCH, VIVE};
+use crate::controllers::{Controller, ControllersPlugin, INDEX, MOTION, Names, TOUCH, VIVE};
 use crate::loading::{Loading, loading};
 use crate::panels::{self, Panel};
-use crate::places::{Arrived, Status};
-use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Showing, Walking};
+use crate::places::{Arrived, Status, Travel};
+use crate::player::{
+    Arriving, Collision, EYE, Eye, Mode, Movement, Placing, Player, Showing, Walking,
+};
 use crate::portals::{LastEye, Looks, Portal, Pose};
-use crate::settings::PanelSizes;
+use crate::settings::{PanelSizes, Seated, SmoothTurning, VrMovement};
 use crate::sky;
 use crate::steady::Steady;
+use crate::teleport::{self, Aimer, Goal, Painter, Verdict};
+use crate::toasts::Toast;
 use crate::views::{self, Exit, View, Viewer};
-use crate::vr_ui::{VrScreen, VrUiPlugin, has_page};
+use crate::vr_toasts::{self, ToastQuad};
+use crate::vr_ui::{GoBack, VrScreen, VrUiPlugin, has_page};
 use crate::window_mode;
 
 /// Plays in a headset through OpenXR: the headset's floor follows the player's feet and yaw.
@@ -47,7 +55,9 @@ impl Plugin for VrPlugin {
         app.add_plugins((VrUiPlugin, ControllersPlugin))
             .init_resource::<Recenter>()
             .init_resource::<SnapTurn>()
+            .init_resource::<Aiming>()
             .init_resource::<Room>()
+            .add_systems(Startup, teleport::make_looks)
             .add_systems(Startup, unavailable.run_if(not(session_available)))
             .init_resource::<Laser>()
             .init_resource::<Focused>()
@@ -88,8 +98,10 @@ impl Plugin for VrPlugin {
                         summon,
                         resize_panel.run_if(resource_changed::<PanelSizes>),
                         scroll,
-                        turn.run_if(not(loading)),
+                        note_arrival,
+                        (teleport, turn).chain().run_if(not(loading)),
                         walk,
+                        press,
                         show_room,
                         black_out,
                         mirror,
@@ -111,9 +123,13 @@ impl Plugin for VrPlugin {
             .add_systems(
                 Update,
                 (
-                    fade.after(views::update_views),
-                    hold_controllers,
+                    (
+                        show_arc.after(Showing).before(views::update_views),
+                        fade.after(views::update_views),
+                    ),
+                    (hold_controllers, remind).chain(),
                     show_controllers,
+                    vr_toasts::follow::<Head>,
                 )
                     .run_if(openxr_session_running),
             )
@@ -181,11 +197,14 @@ fn ask_recenter(
     mut recenter: ResMut<Recenter>,
 ) {
     let (root, ui) = *screen;
-    recenter.0 |= events.read().any(|e| {
+    let asked = events.read().any(|e| {
         e.root == root
             && e.kind == EventKind::Activate
             && ui.tree.element(e.element).id == "recenter"
     });
+    if asked {
+        recenter.0 = true;
+    }
 }
 
 /// The tracking root's offset from the feet, in the player's frame, at the last two ticks.
@@ -193,11 +212,17 @@ fn ask_recenter(
 struct Room {
     previous: Vec3,
     now: Vec3,
+    /// How far up, in meters, it's moved for someone seated.
+    lift: f32,
 }
 
 /// Whether the turn stick has come back to the middle since the last snap turn.
 #[derive(Resource)]
 struct SnapTurn(bool);
+
+/// The hand a teleport is being aimed with, while its stick is pushed.
+#[derive(Resource, Default)]
+struct Aiming(Option<usize>);
 
 impl Default for SnapTurn {
     fn default() -> Self {
@@ -218,6 +243,8 @@ const REACH: f32 = 0.25;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
+/// Radians per second at a full push, when turning smoothly. A placeholder.
+const SMOOTH: f32 = PI * 2.0 / 3.0;
 /// How far the laser reaches when nothing is in its way, in meters. A placeholder.
 const LASER_REACH: f32 = 50.0;
 const LASER_WIDTH: f32 = 0.003;
@@ -234,18 +261,22 @@ struct Actions {
     set: ActionSet,
     walk: Action<Vector2f>,
     turn: Action<Vector2f>,
-    /// The left hand's aim, which also steers walking.
+    /// The left hand's aim, which also steers walking. The right one's steers flying.
     aim: Action<Posef>,
     right_aim: Action<Posef>,
     /// Left, then right, as for each pair below.
     grips: [Action<Posef>; 2],
     /// Opens and closes the panel.
     menu: Action<bool>,
+    back: Action<bool>,
+    /// Not on Vive wands, where it's the middle of the right trackpad.
+    jump: Action<bool>,
     /// The triggers.
     select: [Action<bool>; 2],
     /// The grips' buttons, which are the laser's right button.
     squeeze: [Action<bool>; 2],
-    /// Vive trackpad clicks, which a Vive trackpad needs held to scroll.
+    /// Vive trackpad clicks, which a Vive trackpad needs held to scroll or turn smoothly. The right
+    /// one jumps.
     pad_click: [Action<bool>; 2],
     hands: [Path; 2],
     vive: Path,
@@ -291,9 +322,6 @@ struct UiRoom;
 #[derive(Component)]
 struct Head;
 
-#[derive(Component)]
-struct LeftAim;
-
 /// A hand's grip, 0 left and 1 right.
 #[derive(Component)]
 struct Grip(usize);
@@ -322,6 +350,12 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
         menu: set
             .create_action("menu", "Menu", &[])
             .expect("valid action"),
+        back: set
+            .create_action("back", "Back", &[])
+            .expect("valid action"),
+        jump: set
+            .create_action("jump", "Jump", &[])
+            .expect("valid action"),
         select: [
             ("left_select", "Left select"),
             ("right_select", "Right select"),
@@ -347,42 +381,57 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
 
 fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSuggestActionBinding>) {
     // Vive wands have trackpads where the others have thumbsticks. Index has no menu button, so
-    // B opens the panel there. Triggers bind to their value, which the runtime thresholds for a
-    // bool action, since Touch controllers have no trigger click. Holding an Index controller
-    // already gives its squeeze a value, so there it's bound to the force.
-    for (profile, stick, menu, squeeze) in [
+    // the right B opens the panel there. Triggers bind to their value, which the runtime
+    // thresholds for a bool action, since Touch controllers have no trigger click. Holding an
+    // Index controller already gives its squeeze a value, so there it's bound to the force.
+    for (profile, stick, menu, back, jump, squeeze) in [
         (
             TOUCH,
             "thumbstick",
-            "/user/hand/left/input/menu/click",
+            "left/input/menu",
+            "right/input/b",
+            Some("a"),
             "value",
         ),
         (
             INDEX,
             "thumbstick",
-            "/user/hand/right/input/b/click",
+            "right/input/b",
+            "left/input/b",
+            Some("a"),
             "force",
         ),
         (
             MOTION,
             "thumbstick",
-            "/user/hand/left/input/menu/click",
+            "left/input/menu",
+            "right/input/menu",
+            Some("thumbstick"),
             "click",
         ),
         (
             VIVE,
             "trackpad",
-            "/user/hand/left/input/menu/click",
+            "left/input/menu",
+            "right/input/menu",
+            None,
             "click",
         ),
     ] {
         let mut paths = vec![
-            (actions.menu.as_raw(), menu.to_string()),
+            (actions.menu.as_raw(), format!("/user/hand/{menu}/click")),
+            (actions.back.as_raw(), format!("/user/hand/{back}/click")),
             (
                 actions.right_aim.as_raw(),
                 "/user/hand/right/input/aim/pose".into(),
             ),
         ];
+        if let Some(jump) = jump {
+            paths.push((
+                actions.jump.as_raw(),
+                format!("/user/hand/right/input/{jump}/click"),
+            ));
+        }
         for (hand, side) in ["left", "right"].into_iter().enumerate() {
             paths.push((
                 actions.select[hand].as_raw(),
@@ -433,9 +482,11 @@ fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSugges
 fn follow_player(
     root: Single<Entity, With<XrTrackingRoot>>,
     player: Single<Entity, With<Player>>,
+    toasts: Single<Entity, With<ToastQuad>>,
     mut commands: Commands,
 ) {
     commands.entity(*player).add_child(*root);
+    commands.entity(*root).add_child(*toasts);
 }
 
 fn start(
@@ -470,9 +521,6 @@ fn start(
             XrTracker,
             Visibility::default(),
         ));
-        if hand == 0 {
-            aim.insert(LeftAim);
-        }
         aim.with_child((
             Beam,
             Mesh3d(beam.clone()),
@@ -653,12 +701,24 @@ fn room_world() -> motor::World {
 
 fn recenter(
     mut recenter: ResMut<Recenter>,
+    seated: Res<Seated>,
+    mut lifted: Local<bool>,
     mut room: ResMut<Room>,
     head: Single<(&Transform, &OxrSpaceLocationFlags), With<Head>>,
     mut player: Single<(&mut Transform, &mut Player), Without<Head>>,
 ) {
     let (head, flags) = *head;
-    if !recenter.0 || !flags.pos_valid() || !flags.rot_valid() {
+    let asked = recenter.0 || seated.0 != *lifted;
+    if !asked || !flags.pos_valid() || !flags.rot_valid() {
+        return;
+    }
+    *lifted = seated.0;
+    room.lift = if seated.0 {
+        EYE - head.translation.y
+    } else {
+        0.0
+    };
+    if !recenter.0 {
         return;
     }
     let (transform, player) = &mut *player;
@@ -706,7 +766,7 @@ fn follow_head(
         return;
     }
     let turn = Quat::from_rotation_y(player.yaw());
-    let moved = player.shift(world, &movement.0, turn * offset.normalize() * pull);
+    let moved = player.follow(world, &movement.0, turn * offset.normalize() * pull);
     room.now -= turn.inverse() * flat(moved);
 }
 
@@ -720,10 +780,11 @@ fn fade(
     views: Query<&View>,
     portals: Query<(&Portal, &GlobalTransform)>,
     root: Single<&Transform, With<XrTrackingRoot>>,
-    player: Single<&Transform, With<Player>>,
+    player: Single<(&Transform, &Player)>,
 ) {
+    let (player, mode) = (player.0, player.1.mode());
     let dark = match &*collision {
-        Collision::Built(world) if !loading.0 => {
+        Collision::Built(world) if !loading.0 && mode != Mode::Noclip => {
             let room = player.mul_transform(**root);
             let seen = room.transform_point(head.translation);
             let body = player.translation + Vec3::Y * head.translation.y;
@@ -766,7 +827,8 @@ fn show_room(
     room: Res<Room>,
     mut root: Single<&mut Transform, With<XrTrackingRoot>>,
 ) {
-    root.translation = room.previous.lerp(room.now, time.overstep_fraction());
+    let across = room.previous.lerp(room.now, time.overstep_fraction());
+    root.translation = across + Vec3::Y * room.lift;
 }
 
 /// The loading screen's rectangle, standing in the black space.
@@ -775,16 +837,15 @@ struct LoadingPortal;
 
 /// In meters.
 const RECTANGLE: Vec2 = Vec2::new(0.75, 1.0);
-/// From the eyes: how far away it stands, how far to the right in radians, and how far down.
+/// How far from the eyes it stands.
 const AWAY: f32 = 2.5;
-const RIGHT: f32 = 0.6;
-const DOWN: f32 = 0.6;
 
-/// Stands the rectangle low and to the right of where the player faces when the loading screen
-/// comes up, and again when an arrival moves them, and hides the UI-only Place's room.
+/// Stands the rectangle in front of the player when the loading screen comes up, and again when
+/// an arrival or a recenter moves them, and hides the UI-only Place's room.
 fn black_out(
     loading: Res<Loading>,
     looks: Res<Looks>,
+    recenter: Res<Recenter>,
     mut arrived: MessageReader<Arrived>,
     old: Query<Entity, With<LoadingPortal>>,
     mut rooms: Query<&mut Visibility, With<UiRoom>>,
@@ -794,7 +855,7 @@ fn black_out(
     mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    let moved = arrived.read().count() > 0;
+    let moved = arrived.read().count() > 0 || recenter.is_changed();
     for mut room in &mut rooms {
         room.set_if_neq(if loading.0 {
             Visibility::Hidden
@@ -813,13 +874,11 @@ fn black_out(
     }
     let head = player.mul_transform(**root).mul_transform(**head);
     let forward = flat(*head.forward()).normalize_or(Vec3::NEG_Z);
-    let toward = Quat::from_rotation_y(-RIGHT) * forward;
     commands.spawn((
         LoadingPortal,
         Mesh3d(meshes.add(Rectangle::from_size(RECTANGLE))),
         MeshMaterial3d(looks.loading.clone()),
-        Transform::from_translation(head.translation + toward * AWAY - Vec3::Y * DOWN)
-            .looking_to(toward, Vec3::Y),
+        Transform::from_translation(head.translation + forward * AWAY).looking_to(forward, Vec3::Y),
     ));
 }
 
@@ -827,31 +886,59 @@ fn turn(
     actions: Res<Actions>,
     session: Res<OxrSession>,
     laser: Res<Laser>,
+    aiming: Res<Aiming>,
+    time: Res<Time>,
+    smooth: Res<SmoothTurning>,
     mut armed: ResMut<SnapTurn>,
     mut room: ResMut<Room>,
     head: Single<&Transform, With<Head>>,
     mut player: Single<(&mut Transform, &mut Player), Without<Head>>,
 ) {
-    if laser.on_panel && laser.hand == 1 {
-        return;
-    }
     let Ok(stick) = actions.turn.state(&session, Path::NULL) else {
         return;
     };
-    let x = stick.current_state.x;
-    if x.abs() < RELEASE {
-        armed.0 = true;
-    }
-    if !armed.0 || x.abs() < PUSH {
+    let busy = laser.on_panel && laser.hand == 1
+        || aiming.0 == Some(1)
+        || smooth.0 && rests(&actions, &session, 1);
+    let seconds = smooth.0.then(|| time.delta_secs());
+    let angle = turn_by(&mut armed.0, stick.current_state.x, busy, seconds);
+    if angle == 0.0 {
         return;
     }
-    armed.0 = false;
     let (transform, player) = &mut *player;
-    let angle = SNAP * x.signum();
-    let yaw = player.yaw() - angle;
-    player.face(transform, yaw);
-    room.now = turned(room.now, flat(head.translation), angle);
-    room.previous = room.now;
+    let head = flat(head.translation);
+    let Room { previous, now, .. } = &mut *room;
+    *now = turned(*now, head, angle);
+    if smooth.0 {
+        player.turn(transform, -angle);
+        // Both, so what's drawn between ticks carries on.
+        *previous = turned(*previous, head, angle);
+    } else {
+        let yaw = player.yaw() - angle;
+        player.face(transform, yaw);
+        *previous = *now;
+    }
+}
+
+/// How far a stick pushed `x` to the side turns the player: smoothly over `seconds`, or else in
+/// steps, one each time it comes from the middle. While the stick is `busy` it turns nothing.
+fn turn_by(armed: &mut bool, x: f32, busy: bool, seconds: Option<f32>) -> f32 {
+    if x.abs() < RELEASE {
+        *armed = true;
+        return 0.0;
+    }
+    if busy {
+        return 0.0;
+    }
+    if let Some(seconds) = seconds {
+        let push = (x.abs() - RELEASE) / (1.0 - RELEASE);
+        return SMOOTH * push * x.signum() * seconds;
+    }
+    if !*armed || x.abs() < PUSH {
+        return 0.0;
+    }
+    *armed = false;
+    SNAP * x.signum()
 }
 
 /// The room's offset after the player turns by `angle`, which keeps the head where it was: the
@@ -865,12 +952,15 @@ fn walk(
     session: Res<OxrSession>,
     laser: Res<Laser>,
     loading: Res<Loading>,
-    aim: Single<&Transform, With<LeftAim>>,
+    scheme: Res<VrMovement>,
+    status: Res<Status>,
+    aims: Query<(&Transform, &Aim)>,
     root: Single<&Transform, With<XrTrackingRoot>>,
     mut player: Single<(&Transform, &mut Player)>,
 ) {
     let (transform, player) = &mut *player;
-    if loading.0 || (laser.on_panel && laser.hand == 0) {
+    let teleports = teleport_hand(*scheme, player.mode(), strict(&status)) == Some(0);
+    if loading.0 || teleports || (laser.on_panel && laser.hand == 0) {
         player.wish(Vec3::ZERO);
         return;
     }
@@ -878,11 +968,267 @@ fn walk(
         return;
     };
     let Vector2f { x, y } = stick.current_state;
+    let steers = if player.mode() == Mode::Walking { 0 } else { 1 };
+    let Some((aim, _)) = aims.iter().find(|(_, aim)| aim.0 == steers) else {
+        return;
+    };
     // Its `GlobalTransform` is last frame's, from before a Portal turned the player.
-    let aim = transform.mul_transform(**root).mul_transform(**aim);
-    let forward = flat(*aim.forward()).normalize_or_zero();
-    let right = Vec3::new(-forward.z, 0.0, forward.x);
+    let aim = transform.mul_transform(**root).mul_transform(*aim);
+    let forward = match player.mode() {
+        Mode::Walking => flat(*aim.forward()).normalize_or_zero(),
+        Mode::Flying | Mode::Noclip => *aim.forward(),
+    };
+    let ahead = flat(forward).normalize_or_zero();
+    let right = Vec3::new(-ahead.z, 0.0, ahead.x);
     player.wish((forward * y + right * x).clamp_length_max(1.0));
+}
+
+/// How far from a Vive trackpad's middle a click still jumps, from 0 to 1.
+const PAD_MIDDLE: f32 = 0.5;
+
+/// Whether the current Place lets nobody teleport.
+fn strict(status: &Status) -> bool {
+    (status.current.as_ref()).is_some_and(|c| c.manifest.movement.lock == Lock::Strict)
+}
+
+/// The hand whose stick teleports. A stick that has to walk or fly doesn't.
+fn teleport_hand(scheme: VrMovement, mode: Mode, strict: bool) -> Option<usize> {
+    match scheme {
+        VrMovement::Walk => None,
+        VrMovement::Teleport => (mode == Mode::Walking && !strict).then_some(0),
+        VrMovement::Both => Some(1),
+    }
+}
+
+/// Whether a stick is pushed forward, and not to the side as for turning.
+fn forward(stick: Vec2) -> bool {
+    stick.y > PUSH && stick.x.abs() < stick.y / 2.0
+}
+
+/// Whether a hand's stick starts aiming. The right one doesn't on its way back from a snap turn.
+fn starts(hand: usize, stick: Vec2, armed: bool) -> bool {
+    forward(stick) && (hand == 0 || armed)
+}
+
+/// Starts aiming once `hand`'s stick is pushed forward, and stops once it's let go, which it
+/// returns.
+fn lets_go(aiming: &mut Option<usize>, hand: usize, stick: Vec2, armed: bool) -> bool {
+    if aiming.is_none() {
+        *aiming = starts(hand, stick, armed).then_some(hand);
+        return false;
+    }
+    let let_go = stick.length() <= RELEASE;
+    if let_go {
+        *aiming = None;
+    }
+    let_go
+}
+
+/// Stops aiming on arrival, and says why someone who only teleports walks in a strict Place, once
+/// they can see it.
+fn note_arrival(
+    mut arrived: MessageReader<Arrived>,
+    loading: Res<Loading>,
+    status: Res<Status>,
+    scheme: Res<VrMovement>,
+    mut aiming: ResMut<Aiming>,
+    mut due: Local<bool>,
+    mut toasts: MessageWriter<Toast>,
+) {
+    if arrived.read().count() > 0 {
+        aiming.0 = None;
+        *due = true;
+    }
+    if !loading.0 && std::mem::take(&mut *due) && strict(&status) && *scheme == VrMovement::Teleport
+    {
+        toasts.write(Toast::TeleportingLocked);
+    }
+}
+
+/// Aims while the stick is pushed forward, and teleports once it's let go.
+fn teleport(
+    (actions, session): (Res<Actions>, Res<OxrSession>),
+    laser: Res<Laser>,
+    scheme: Res<VrMovement>,
+    status: Res<Status>,
+    armed: Res<SnapTurn>,
+    aimer: Aimer,
+    aims: Query<(&Aim, &Transform)>,
+    head: Single<&Transform, With<Head>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    mut aiming: ResMut<Aiming>,
+    mut refused: Local<bool>,
+    mut room: ResMut<Room>,
+    mut last: ResMut<LastEye>,
+    mut player: Single<
+        (&mut Transform, &mut Player),
+        (Without<Aim>, Without<Head>, Without<XrTrackingRoot>),
+    >,
+    (mut toasts, mut travel): (MessageWriter<Toast>, MessageWriter<Travel>),
+) {
+    let strict = strict(&status);
+    let (transform, player) = &mut *player;
+    let hand = teleport_hand(*scheme, player.mode(), strict)
+        .filter(|hand| !(laser.on_panel && laser.hand == *hand));
+    let stick = hand.and_then(|hand| {
+        let stick = [&actions.walk, &actions.turn][hand].state(&session, Path::NULL);
+        let stick = stick.ok().filter(|stick| stick.is_active)?.current_state;
+        Some(Vec2::new(stick.x, stick.y))
+    });
+    let (Some(hand), Some(mut stick)) = (hand, stick) else {
+        aiming.0 = None;
+        return;
+    };
+    if rests(&actions, &session, hand) {
+        stick = Vec2::ZERO;
+    }
+    if strict {
+        let pushed = starts(hand, stick, armed.0);
+        if pushed && !*refused {
+            toasts.write(Toast::TeleportingLocked);
+        }
+        *refused = pushed || (*refused && stick.length() > RELEASE);
+        return;
+    }
+    if !lets_go(&mut aiming.0, hand, stick, armed.0) {
+        return;
+    }
+    let Some((_, aim)) = aims.iter().find(|(aim, _)| aim.0 == hand) else {
+        return;
+    };
+    let room_now = transform.mul_transform(**root);
+    let eye = room_now.transform_point(head.translation);
+    let arc = aimer.aim(player, eye, &room_now.mul_transform(*aim));
+    let Some(goal) = arc.goal.filter(|_| aimer.allows(player, &arc)) else {
+        return;
+    };
+    match goal {
+        Goal::Here(feet) => {
+            player.put(transform, feet);
+            room.now = -flat(head.translation);
+            room.previous = room.now;
+            // A jump past a Portal isn't walking through it.
+            last.0 = None;
+        }
+        Goal::Through(portal, landing) => {
+            if let Some(into) = aimer.enter(player, portal, eye, arc.end(), landing) {
+                travel.write(into);
+            }
+        }
+    }
+}
+
+/// How often what's reached by walking is worked out again while aiming, in seconds.
+const RETHINK: f32 = 0.1;
+
+/// Whether the teleport being aimed is allowed, which is worked out beside the frames.
+#[derive(Default)]
+struct Thinking {
+    asked: f32,
+    task: Option<Task<bool>>,
+    allowed: Option<bool>,
+}
+
+fn show_arc(
+    aiming: Res<Aiming>,
+    time: Res<Time<Real>>,
+    aimer: Aimer,
+    aims: Query<(&Aim, &Transform)>,
+    head: Single<&Transform, With<Head>>,
+    root: Single<&Transform, With<XrTrackingRoot>>,
+    player: Single<(&Transform, &Player)>,
+    mut painter: Painter,
+    mut thinking: Local<Thinking>,
+) {
+    painter.clear();
+    let aim = aims.iter().find(|(aim, _)| Some(aim.0) == aiming.0);
+    let Some((_, aim)) = aim else {
+        *thinking = default();
+        return;
+    };
+    let (transform, player) = *player;
+    let room = transform.mul_transform(**root);
+    let eye = room.transform_point(head.translation);
+    let arc = aimer.aim(player, eye, &room.mul_transform(*aim));
+    let now = time.elapsed_secs();
+    let Thinking {
+        asked,
+        task,
+        allowed,
+    } = &mut *thinking;
+    if let Some(answer) = task.as_mut().and_then(|task| block_on(poll_once(task))) {
+        (*task, *allowed) = (None, Some(answer));
+    }
+    if task.is_none() && (allowed.is_none() || now - *asked >= RETHINK) {
+        *asked = now;
+        match aimer.judge(player, &arc) {
+            Verdict::Known(answer) => *allowed = Some(answer),
+            Verdict::Walk(walk) => {
+                *task = Some(AsyncComputeTaskPool::get().spawn(async move { walk() }));
+            }
+        }
+    }
+    if let Some(allowed) = *allowed {
+        painter.draw(&arc, allowed);
+    }
+}
+
+fn press(
+    actions: Res<Actions>,
+    session: Res<OxrSession>,
+    laser: Res<Laser>,
+    loading: Res<Loading>,
+    mut player: Single<&mut Player>,
+    mut back: MessageWriter<GoBack>,
+) {
+    if pressed(&actions.back, &session) {
+        back.write(GoBack);
+    }
+    let scrolls = laser.on_panel && laser.hand == 1;
+    let in_middle = || {
+        let pad = actions.turn.state(&session, Path::NULL);
+        pad.is_ok_and(|pad| {
+            let Vector2f { x, y } = pad.current_state;
+            Vec2::new(x, y).length() < PAD_MIDDLE
+        })
+    };
+    let on_pad = !scrolls && pressed(&actions.pad_click[1], &session) && in_middle();
+    if !loading.0 && (on_pad || pressed(&actions.jump, &session)) {
+        player.jump();
+    }
+}
+
+/// Says which button opens the menu, once the player is in a Place and uses a stick or a trigger, as
+/// the headset may not be on their head before that.
+fn remind(
+    actions: Res<Actions>,
+    session: Res<OxrSession>,
+    focused: Res<Focused>,
+    loading: Res<Loading>,
+    status: Res<Status>,
+    panel: Res<Panel>,
+    controllers: Query<&Controller>,
+    mut said: Local<bool>,
+    mut toasts: MessageWriter<Toast>,
+) {
+    if *said || !focused.0 || loading.0 || status.current.is_none() {
+        return;
+    }
+    if panel.shows_menu() {
+        *said = true;
+        return;
+    }
+    let pushed = [&actions.walk, &actions.turn].iter().any(|stick| {
+        let stick = stick.state(&session, Path::NULL);
+        stick.is_ok_and(|s| Vec2::new(s.current_state.x, s.current_state.y).length() > PUSH)
+    });
+    if !pushed && !actions.select.iter().any(|s| pressed(s, &session)) {
+        return;
+    }
+    if let Some(profile) = controllers.iter().find_map(Controller::profile) {
+        *said = true;
+        toasts.write(Toast::OpenPanel(Names::new(profile).menu));
+    }
 }
 
 /// Whether a bool action went down since the last sync.
@@ -956,6 +1302,8 @@ fn point(
     mut laser: ResMut<Laser>,
     mut panel: ResMut<Panel>,
     mut pointer: MessageWriter<PointerInput>,
+    showing: panels::Showing,
+    mut focus: ResMut<InputFocus>,
     collision: Res<Collision>,
     player: Single<&Transform, With<Player>>,
     root: Single<&Transform, With<XrTrackingRoot>>,
@@ -987,7 +1335,9 @@ fn point(
             hit = quads
                 .get(panel.quad)
                 .ok()
-                .and_then(|quad| panels::hit(quad, aim.translation, *aim.forward()));
+                .and_then(|quad| panels::hit(quad, aim.translation, *aim.forward()))
+                // A drag goes on past the edge of what it began on.
+                .filter(|(pixel, _)| panel.pressed().is_some() || showing.at(&panel, *pixel));
             if let Some((_, distance)) = hit {
                 reach = distance;
             } else if let Collision::Built(world) = &*collision {
@@ -1019,15 +1369,33 @@ fn point(
     let (select, squeeze) = (&actions.select[laser.hand], &actions.squeeze[laser.hand]);
     if pressed(select, &session) {
         panel.press(PointerButton::Primary, &mut pointer);
+        if panel.open && !laser.on_panel {
+            // As a click beside it does in the window, this closes a right-click menu.
+            focus.clear();
+        }
     } else if pressed(squeeze, &session) {
         panel.press(PointerButton::Secondary, &mut pointer);
-    } else if !held(select, &session) && !held(squeeze, &session) {
+    } else if !held(
+        if panel.pressed() == Some(PointerButton::Primary) {
+            select
+        } else {
+            squeeze
+        },
+        &session,
+    ) {
         panel.release(&mut pointer);
     }
 }
 
-/// The laser hand's stick scrolls what the laser is on. A Vive trackpad scrolls only while
-/// clicked, so a resting thumb doesn't.
+/// Whether the hand has a Vive trackpad that isn't clicked, where a thumb may only be resting.
+fn rests(actions: &Actions, session: &OxrSession, hand: usize) -> bool {
+    let vive = session
+        .current_interaction_profile(actions.hands[hand])
+        .is_ok_and(|profile| profile == actions.vive);
+    vive && !held(&actions.pad_click[hand], session)
+}
+
+/// The laser hand's stick scrolls what the laser is on.
 fn scroll(
     time: Res<Time>,
     actions: Res<Actions>,
@@ -1040,10 +1408,7 @@ fn scroll(
         return;
     }
     let hand = laser.hand;
-    let vive = session
-        .current_interaction_profile(actions.hands[hand])
-        .is_ok_and(|profile| profile == actions.vive);
-    if vive && !held(&actions.pad_click[hand], &session) {
+    if rests(&actions, &session, hand) {
         return;
     }
     let stick = if hand == 0 {
@@ -1083,6 +1448,65 @@ mod tests {
     /// Where the head is from the feet, in the world, for a player's yaw and room offset.
     fn head_from_feet(yaw: f32, room: Vec3, head: Vec3) -> Vec3 {
         Quat::from_rotation_y(yaw) * (room + head)
+    }
+
+    #[test]
+    fn a_stick_back_in_the_middle_teleports_again_after_a_snap_turn() {
+        let ahead = Vec2::new(0.0, 0.9);
+        let (mut armed, mut aiming) = (true, None);
+        assert_eq!(turn_by(&mut armed, 0.9, false, None), SNAP);
+        assert_eq!(turn_by(&mut armed, 0.9, false, None), 0.0);
+        lets_go(&mut aiming, 1, ahead, armed);
+        assert_eq!(aiming, None, "rolled forward from the turn");
+        // On the menu's panel, where smooth turning is then picked.
+        assert_eq!(turn_by(&mut armed, 0.0, true, None), 0.0);
+        assert_eq!(turn_by(&mut armed, 0.9, true, Some(0.1)), 0.0);
+        assert!(turn_by(&mut armed, -0.9, false, Some(0.1)) < 0.0);
+        assert!(!lets_go(&mut aiming, 1, ahead, armed));
+        assert_eq!(aiming, Some(1));
+        assert!(!lets_go(&mut aiming, 1, ahead / 2.0, armed));
+        assert!(lets_go(&mut aiming, 1, Vec2::ZERO, armed));
+        assert_eq!(aiming, None);
+    }
+
+    #[test]
+    fn a_strict_place_says_why_teleporting_is_off_once_its_loading_screen_is_gone() {
+        use crate::places::tests::{app_with, to_the_meadow, travel};
+        let mut app = app_with(|app| {
+            app.add_message::<Toast>()
+                .init_resource::<Aiming>()
+                .insert_resource(VrMovement::Teleport)
+                .insert_resource(Loading(true))
+                .add_systems(Update, note_arrival);
+        });
+        let strict = to_the_meadow("strict-toast", "movement = (lock = Strict)", "");
+        travel(&mut app, &strict);
+        (0..5).for_each(|_| app.update());
+        let told = |app: &App| !app.world().resource::<Messages<Toast>>().is_empty();
+        assert!(!told(&app));
+        app.insert_resource(Loading(false));
+        app.update();
+        assert!(told(&app));
+    }
+
+    #[test]
+    fn a_slight_forward_push_while_turning_doesnt_teleport() {
+        for (stick, teleports) in [
+            ((0.0, 0.9), true),
+            ((0.3, 0.9), true),
+            ((0.9, 0.3), false),
+            ((0.7, 0.71), false),
+            ((0.0, 0.5), false),
+            ((0.0, -1.0), false),
+        ] {
+            assert_eq!(forward(Vec2::from(stick)), teleports, "{stick:?}");
+        }
+    }
+
+    #[test]
+    fn someone_who_only_teleports_walks_in_a_strict_place_and_teleports_again_after() {
+        let hand = |strict| teleport_hand(VrMovement::Teleport, Mode::Walking, strict);
+        assert_eq!([true, false].map(hand), [None, Some(0)]);
     }
 
     #[test]

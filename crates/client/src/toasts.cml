@@ -1,0 +1,6 @@
+<Box id="toast" hidden=true direction=Horizontal align=Center gap=S height=Px(44.0) padding=Px(5.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true>
+  <Box id="key" direction=Horizontal align=Center height=Px(32.0) background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+  <Box id="no_key" width=Px(3.0)/>
+  <Text id="toast_text"/>
+  <Box width=Px(3.0)/>
+</Box>

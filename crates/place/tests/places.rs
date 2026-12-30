@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use place::fetch::FetchError;
 use place::manifest::ManifestError;
-use place::{Address, Back, LoadDistance, LoadError, Movement, Sides, load};
+use place::{Address, Back, LoadDistance, LoadError, Lock, Movement, Sides, load};
 
 fn example(name: &str) -> Address {
     Address::folder(
@@ -326,15 +326,15 @@ fn a_place_can_set_and_lock_how_players_move() {
         speed: Some(1.5),
         gravity: None,
         jump_height: Some(0.0),
-        locked: true,
+        lock: Lock::Locked,
     };
     assert_eq!(con("").unwrap(), Movement::default());
     assert_eq!(
-        con("movement = (speed = 1.5, jump_height = 0.0, locked = true)").unwrap(),
+        con("movement = (speed = 1.5, jump_height = 0.0, lock = Locked)").unwrap(),
         museum
     );
     let json = r#"{"version": "0.5.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
-        "movement": {"speed": 1.5, "jump_height": 0, "locked": true}}"#;
+        "movement": {"speed": 1.5, "jump_height": 0, "lock": "Locked"}}"#;
     let (_, manifest) = load(&temp_place("movement-json", &[("place.json", json)])).unwrap();
     assert_eq!(manifest.movement, museum);
     for (field, value) in [

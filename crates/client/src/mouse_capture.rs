@@ -1,5 +1,6 @@
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
+use bevy::text::EditableText;
 use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 use bevy_mod_xr::session::{XrState, session_running};
 
@@ -33,6 +34,7 @@ fn grab_cursor(
     over: Over,
     sheet: Res<OpenSheet>,
     menu: Res<MenuOpen>,
+    inputs: Query<(), With<EditableText>>,
     headset: Option<Res<XrState>>,
     mut asked: MessageReader<Capture>,
 ) {
@@ -43,8 +45,9 @@ fn grab_cursor(
     let allowed = status.captures_mouse() && !session_running(headset);
     let captured = cursor.grab_mode != CursorGrabMode::None;
     let asked = asked.read().count() > 0;
+    let typing = focus.get().is_some_and(|f| inputs.contains(f));
     let away = !window.focused || sheet.any() || menu.0;
-    if captured && (keys.just_pressed(KeyCode::Escape) || !allowed || away) {
+    if captured && (keys.just_pressed(KeyCode::Escape) || !allowed || away || typing) {
         cursor.grab_mode = CursorGrabMode::None;
         cursor.visible = true;
     } else if allowed && !captured && ((clicked && on_scene) || (asked && !away)) {

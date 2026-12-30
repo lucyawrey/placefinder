@@ -157,7 +157,7 @@ struct MovePlayer {
     /// Whether the player flies: true starts it, false drops them, and null changes nothing. Flying,
     /// they stay where they are, even inside something, until they move.
     fly: Option<bool>,
-    /// Whether to do it even if the Place's `movement` is `locked`, which otherwise refuses
+    /// Whether to do it even if the Place's `movement` has a `lock`, which otherwise refuses
     /// `position` and starting to fly. Visitors can't.
     #[serde(default)]
     ignore_lock: bool,

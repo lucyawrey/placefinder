@@ -24,6 +24,7 @@ bevy_mod_xr = { git = "https://github.com/lucyawrey/bevy_oxr", branch = "main" }
 check-core = { git = "https://github.com/lucyawrey/check", branch = "main" }
 check-serde = { git = "https://github.com/lucyawrey/check", branch = "main" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+libloading = "0.8.9"
 motor = { version = "0.1.0", path = "../motor" }
 openxr = "0.22.0"
 place = { version = "0.1.0", path = "../place" }

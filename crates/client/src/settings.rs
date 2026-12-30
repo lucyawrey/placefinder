@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use bevy::log::error;
+use bevy::log::{error, warn};
 use bevy::prelude::Resource;
 use check_core::modules::MemFiles;
 use place::Address;
 use serde::Deserialize;
 
-use crate::keybinds::{Action, Keybind, Keybinds};
+use crate::keybinds::{Action, Keybinds, read_binds};
 
 pub const OFFICIAL_HOME: &str = "place://lucyawrey.github.io/placefinder";
 
@@ -22,17 +22,33 @@ struct File {
     vr: bool,
     immersive: bool,
     vr_preview: bool,
+    vr_movement: VrMovement,
+    smooth_turning: bool,
+    seated: bool,
     portal_load_distance: Option<f32>,
     opened_portal_distance: Option<f32>,
     menu_panel_width: Option<f32>,
     menu_panel_distance: Option<f32>,
     ui_place_panel_width: Option<f32>,
     ui_place_panel_distance: Option<f32>,
-    settings_key: Option<String>,
-    home_key: Option<String>,
-    immersive_key: Option<String>,
+    look_speed: Option<f32>,
+    walk_forward_key: Option<String>,
+    walk_back_key: Option<String>,
+    walk_left_key: Option<String>,
+    walk_right_key: Option<String>,
+    jump_key: Option<String>,
+    fly_up_key: Option<String>,
+    fly_down_key: Option<String>,
     fly_key: Option<String>,
     noclip_key: Option<String>,
+    back_key: Option<String>,
+    forward_key: Option<String>,
+    reload_key: Option<String>,
+    address_key: Option<String>,
+    home_key: Option<String>,
+    settings_key: Option<String>,
+    immersive_key: Option<String>,
+    fullscreen_key: Option<String>,
 }
 
 /// The address the Home button goes to.
@@ -72,6 +88,43 @@ impl Immersive {
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct VrPreview(pub bool);
 
+/// What the sticks do in VR, besides turning.
+#[derive(Resource, Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+pub enum VrMovement {
+    Walk,
+    /// With the left stick, in place of walking.
+    Teleport,
+    /// The left stick walks, and the right one teleports.
+    #[default]
+    Both,
+}
+
+impl VrMovement {
+    pub const ALL: [(&str, VrMovement); 3] = [
+        ("Walk", VrMovement::Walk),
+        ("Teleport", VrMovement::Teleport),
+        ("Both", VrMovement::Both),
+    ];
+}
+
+/// Whether the stick turns the player smoothly in VR, not in steps.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct SmoothTurning(pub bool);
+
+/// Whether the view in VR is raised to standing height.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seated(pub bool);
+
+/// How far the view turns with the mouse, as a multiple of the usual.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct LookSpeed(pub f32);
+
+impl Default for LookSpeed {
+    fn default() -> Self {
+        LookSpeed(1.0)
+    }
+}
+
 /// In metres.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct PortalDistances {
@@ -99,9 +152,13 @@ pub struct Settings {
     pub vr: bool,
     pub immersive: Immersive,
     pub vr_preview: VrPreview,
+    pub vr_movement: VrMovement,
+    pub smooth_turning: SmoothTurning,
+    pub seated: Seated,
     pub portals: PortalDistances,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
+    pub look_speed: LookSpeed,
     pub saving: Saving,
 }
 
@@ -124,25 +181,39 @@ impl Saving {
         self.save(field, &value.to_string());
     }
 
+    /// One of an enum's values.
+    pub fn choice(&mut self, field: &str, value: &str) {
+        self.save(field, value);
+    }
+
     /// Keeps one decimal.
     pub fn number(&mut self, field: &str, value: f32) {
         self.save(field, &format!("{value:.1}"));
     }
 
     fn save(&mut self, field: &str, value: &str) {
+        self.change(|old| with_field(old, field, value));
+    }
+
+    /// Goes back to the fields' defaults.
+    pub fn forget(&mut self, fields: &[&str]) {
+        self.change(|old| without_fields(old, fields));
+    }
+
+    fn change(&mut self, change: impl Fn(&str) -> String) {
         if let Some(path) = &self.path {
-            self.problem = write(path, field, value).err();
+            self.problem = write(path, change).err();
         }
     }
 }
 
-/// Changes one field, and leaves the file alone if it's broken or would be.
-fn write(path: &Path, field: &str, value: &str) -> Result<(), String> {
+/// Changes the file, and leaves it alone if it's broken or would be.
+fn write(path: &Path, change: impl Fn(&str) -> String) -> Result<(), String> {
     // Renaming onto a link would replace the link instead of the file it leads to.
     let path = &path.canonicalize().unwrap_or_else(|_| path.into());
     let old = read_text(path)?;
     parse(path, &old)?;
-    let new = with_field(&old, field, value);
+    let new = change(&old);
     parse(path, &new)?;
     replace(path, &new).map_err(|e| e.to_string())
 }
@@ -155,14 +226,23 @@ pub fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&written, path)
 }
 
+/// What comes after `field =`, if that's what the line has.
+fn value_on<'a>(line: &'a str, field: &str) -> Option<&'a str> {
+    let rest = line.trim_start().strip_prefix(field)?;
+    rest.trim_start().strip_prefix('=').map(str::trim_start)
+}
+
+fn without_fields(text: &str, fields: &[&str]) -> String {
+    (text.split_inclusive('\n'))
+        .filter(|line| fields.iter().all(|field| value_on(line, field).is_none()))
+        .collect()
+}
+
 /// `text` with the field's value replaced on its line, or with a line for it added.
 fn with_field(text: &str, field: &str, value: &str) -> String {
     let mut start = 0;
     for line in text.split_inclusive('\n') {
-        let old = (line.trim_start().strip_prefix(field))
-            .and_then(|rest| rest.trim_start().strip_prefix('='))
-            .map(str::trim_start);
-        if let Some(old) = old {
+        if let Some(old) = value_on(line, field) {
             let at = start + line.len() - old.len();
             return format!("{}{value}{}", &text[..at], &old[value_end(old)..])
                 + &text[start + line.len()..];
@@ -247,8 +327,17 @@ fn defaults() -> File {
 }
 
 fn read_from(path: &Path) -> Settings {
-    let (file, problem) = match read_text(path).and_then(|text| parse(path, &text)) {
-        Ok(file) => (file, None),
+    let read = read_text(path).and_then(|text| Ok((parse(path, &text)?, text)));
+    let (file, problem) = match read {
+        Ok((file, text)) => {
+            for field in text.lines().filter_map(unknown) {
+                warn!(
+                    "{} has a setting this version doesn't: {field}",
+                    path.display()
+                );
+            }
+            (file, None)
+        }
         Err(e) => {
             error!("couldn't read {}: {e}", path.display());
             (defaults(), Some(e))
@@ -270,7 +359,27 @@ fn read_text(path: &Path) -> Result<String, String> {
     }
 }
 
+/// The setting a line sets, if this version doesn't have it. Another version may have saved it.
+fn unknown(line: &str) -> Option<&str> {
+    let (field, _) = line.split_once('=')?;
+    let field = field.trim();
+    let named = !field.is_empty() && field.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let known = || {
+        CLASS
+            .lines()
+            .any(|l| l.trim().split(':').next() == Some(field))
+    };
+    (named && !known()).then_some(field)
+}
+
+/// Reads the file without the settings `unknown` finds, whose lines stay as empty ones so errors
+/// name the right line.
 fn parse(path: &Path, text: &str) -> Result<File, String> {
+    let lines = text.lines().map(|line| match unknown(line) {
+        Some(_) => "",
+        None => line,
+    });
+    let text = lines.collect::<Vec<_>>().join("\n");
     let files = MemFiles(HashMap::from([(
         "settings/settings.check".into(),
         CLASS.into(),
@@ -280,7 +389,7 @@ fn parse(path: &Path, text: &str) -> Result<File, String> {
         "settings/",
         "settings",
         &path.display().to_string(),
-        text,
+        &text,
         "settings.Settings",
     )
     .map(|(file, _)| file)
@@ -317,14 +426,30 @@ fn from_file(file: File, path: &Path) -> Settings {
         vr: file.vr,
         immersive: Immersive(file.immersive),
         vr_preview: VrPreview(file.vr_preview),
+        vr_movement: file.vr_movement,
+        smooth_turning: SmoothTurning(file.smooth_turning),
+        seated: Seated(file.seated),
         saving: Saving::default(),
+        look_speed: LookSpeed(length("look_speed", file.look_speed, 1.0)),
         keybinds: keybinds(
             [
-                file.settings_key,
-                file.home_key,
-                file.immersive_key,
+                file.walk_forward_key,
+                file.walk_back_key,
+                file.walk_left_key,
+                file.walk_right_key,
+                file.jump_key,
+                file.fly_up_key,
+                file.fly_down_key,
                 file.fly_key,
                 file.noclip_key,
+                file.back_key,
+                file.forward_key,
+                file.reload_key,
+                file.address_key,
+                file.home_key,
+                file.settings_key,
+                file.immersive_key,
+                file.fullscreen_key,
             ],
             path,
         ),
@@ -358,12 +483,12 @@ fn from_file(file: File, path: &Path) -> Settings {
 }
 
 /// The defaults, with what the file sets in place of them.
-fn keybinds(set: [Option<String>; 5], path: &Path) -> Keybinds {
-    let read = set.each_ref().map(|text| Keybind::read(text.as_ref()?));
-    let binds = Keybinds::with(read);
-    for (action, text) in Action::ALL.into_iter().zip(set) {
+fn keybinds(set: [Option<String>; Action::ALL.len()], path: &Path) -> Keybinds {
+    let read = |action: Action| read_binds(action, set[action as usize].as_ref()?);
+    let binds = Keybinds::with(Action::ALL.map(read));
+    for (action, text) in Action::ALL.into_iter().zip(&set) {
         let Some(text) = text else { continue };
-        if Keybind::read(&text) != Some(binds.get(action)) {
+        if read_binds(action, text) != Some(binds.get(action)) {
             error!(
                 "{} in {} can't be used, or another control has it: {text:?}",
                 action.field(),
@@ -418,7 +543,7 @@ mod tests {
     fn keys_are_the_ones_set_or_the_usual_ones_when_they_cant_be_used() {
         let keys = |text: &str| {
             let binds = settings_from("keys", Some(text)).keybinds;
-            [Action::Fly, Action::Noclip].map(|action| binds.get(action).to_string())
+            [Action::Fly, Action::Noclip].map(|action| binds.text(action))
         };
         assert_eq!(keys(""), ["F", "V"]);
         assert_eq!(
@@ -430,6 +555,10 @@ mod tests {
             assert_eq!(keys(&text), ["F", "N"], "{bad}");
         }
         assert_eq!(keys("fly_key = \"V\""), ["F", "V"]);
+        assert_eq!(
+            keys("fly_key = \"Ctrl+,, MouseMiddle\"\nsettings_key = \"P\""),
+            ["Ctrl+,, MouseMiddle", "V"]
+        );
         // Each has the other's default, or one does.
         for [fly, noclip] in [["V", "F"], ["V", "N"]] {
             let text = format!("fly_key = {fly:?}\nnoclip_key = {noclip:?}");
@@ -478,6 +607,40 @@ mod tests {
             ),
             "// Mine\nfly_key = \"G\"\n  home = \"C:\\\\a\" // work\nmenu_panel_width = 0.9"
         );
+    }
+
+    #[test]
+    fn how_to_move_in_vr_is_saved_and_read_back() {
+        let mut saving = settings_from("vr-movement", None).saving;
+        assert_eq!(settings_from("vr-both", None).vr_movement, VrMovement::Both);
+        for (name, movement) in VrMovement::ALL {
+            saving.choice("vr_movement", name);
+            assert_eq!(saving.problem, None);
+            let read = read_from(saving.path.as_ref().unwrap());
+            assert_eq!(read.vr_movement, movement);
+        }
+    }
+
+    #[test]
+    fn forgetting_fields_keeps_the_rest_of_the_file() {
+        let text = "// Mine\nhome_key = \"G\"\nhome = \"place://a.com\"\nvr = true";
+        let mut saving = settings_from("forget", Some(text)).saving;
+        saving.forget(&["home", "vr", "immersive"]);
+        assert_eq!(saving.problem, None);
+        let text = std::fs::read_to_string(saving.path.unwrap()).unwrap();
+        assert_eq!(text, "// Mine\nhome_key = \"G\"\n");
+    }
+
+    #[test]
+    fn a_setting_from_another_version_is_skipped_and_kept() {
+        let text = "newer = \"a = b\"\nvr = true\n";
+        let mut settings = settings_from("newer", Some(text));
+        assert_eq!(settings.saving.problem, None);
+        assert!(settings.vr);
+        settings.saving.flag("seated", true);
+        assert_eq!(settings.saving.problem, None);
+        let saved = std::fs::read_to_string(settings.saving.path.unwrap()).unwrap();
+        assert_eq!(saved, format!("{text}seated = true\n"));
     }
 
     #[test]

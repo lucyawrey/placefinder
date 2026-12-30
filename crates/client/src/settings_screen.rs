@@ -4,15 +4,19 @@ use bevy_mod_xr::session::{XrState, session_running};
 use place::{Address, Text};
 use ui::{Color as Token, Drawn, Event, EventKind, IconName, Tree, UiRoot, Value};
 
+use crate::controllers::{Controller, INDEX, Names};
+use crate::frame::Fullscreen;
 use crate::history::History;
-use crate::keybinds::{Action, Keybind, Keybinds, is_modifier, shortcuts};
+use crate::keybinds::{Action, Input, Keybind, Keybinds, just_pressed, shortcuts};
 use crate::last_place::LastPlace;
+use crate::menu::{Menu, MenuOpen};
 use crate::nav::{change, find};
 use crate::places::Status;
 use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
-    EnterOpens, Home, Immersive, PanelSizes, PortalDistances, Saving, VrPreview,
+    EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances, Saving, Seated,
+    SmoothTurning, VrMovement, VrPreview,
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
@@ -31,15 +35,39 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<PortalDistances>()
             .init_resource::<Keybinds>()
             .init_resource::<VrPreview>()
+            .init_resource::<VrMovement>()
+            .init_resource::<SmoothTurning>()
+            .init_resource::<Seated>()
+            .init_resource::<LookSpeed>()
+            .init_resource::<MenuOpen>()
+            .add_message::<Fullscreen>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
-                (hear_key, shortcuts, act, show)
+                (hear_key, shortcuts, act, show, start_at_top)
                     .chain()
                     .after(pick)
                     .before(sheets::close),
             )
             .add_systems(Update, restart.run_if(resource_exists::<Restart>));
+    }
+}
+
+/// The pages share one scrolling box.
+fn start_at_top(
+    screen: Single<(&UiRoot, &Drawn, &SettingsScreen)>,
+    open: Res<OpenSheet>,
+    mut last: Local<Option<usize>>,
+    mut scrolls: Query<&mut ScrollPosition>,
+) {
+    let (ui, drawn, screen) = *screen;
+    let page = open.is(Sheet::Settings).then_some(screen.group);
+    let pages = drawn.scrolled(find(&ui.tree, "pages"));
+    if page != *last
+        && let Some(mut scroll) = pages.and_then(|pages| scrolls.get_mut(pages).ok())
+    {
+        scroll.0 = Vec2::ZERO;
+        *last = page;
     }
 }
 
@@ -57,14 +85,28 @@ const GROUPS: [(&str, Text); 4] = [
 pub struct SettingsScreen {
     /// The index in `GROUPS` of the one shown.
     group: usize,
-    /// The action that the next key pressed is for.
-    hearing: Option<Action>,
+    /// The action that the next key pressed is for, and whether it's its first or second.
+    hearing: Option<(Action, usize)>,
     /// Whether the last key pressed for it can't be used.
     refused: bool,
+    /// Whether the page's reset button was pressed once, and resets it if pressed again.
+    resetting: bool,
+    /// Whether the sliders have to be set again.
+    reset: bool,
     /// Whether the home address has focus.
     editing: bool,
     /// What's wrong with the home address typed.
     bad_home: Option<String>,
+    /// The profile of the controller picked to list the buttons of, in place of the one in use.
+    controller: Option<String>,
+}
+
+/// The buttons that show and change keys: each action's first and second, and the id.
+fn key_buttons() -> impl Iterator<Item = (Action, usize, String)> {
+    Action::ALL.into_iter().flat_map(|action| {
+        let field = action.field();
+        [(action, 0, field.into()), (action, 1, format!("{field}_2"))]
+    })
 }
 
 fn read() -> Tree {
@@ -72,18 +114,49 @@ fn read() -> Tree {
         .expect("the settings' file reads");
     let title = find(&tree, "title");
     tree.update(title, |e| e.text = Text::settings.get().into());
-    for (id, text) in [("done", Text::close_settings)]
-        .into_iter()
-        .chain(Action::ALL.map(|action| (action.field(), Text::change_key)))
-    {
-        let id = find(&tree, id);
-        tree.update(id, |e| e.tooltip = text.get().into());
-    }
+    let done = find(&tree, "done");
+    tree.update(done, |e| e.tooltip = Text::close_settings.get().into());
     for (id, text) in [
         ("mode_name", Text::window_modes),
         ("enter_name", Text::what_enter_does),
+        ("moving_name", Text::how_you_move),
+        ("move_walk", Text::move_walk),
+        ("move_teleport", Text::move_teleport),
+        ("move_both", Text::move_both),
+        ("turning_name", Text::how_you_turn),
+        ("turn_steps", Text::turn_in_steps),
+        ("turn_smooth", Text::turn_smoothly),
+        ("vr_buttons_name", Text::vr_buttons),
+        ("vr_walk_name", Text::vr_walk),
+        ("vr_turn_name", Text::vr_turn),
+        ("vr_teleport_name", Text::vr_teleport),
+        ("vr_jump_name", Text::jump),
+        ("vr_back_name", Text::back),
+        ("vr_menu_name", Text::open_the_menu),
+        ("vr_press_name", Text::press_control),
+        ("vr_right_click_name", Text::right_click_menu),
         ("enter_goes", Text::go_there),
         ("enter_opens", Text::open_portal),
+        ("keys_for_moving_label", Text::keys_for_moving),
+        ("walk_forward_label", Text::walk_forward),
+        ("walk_back_label", Text::walk_back),
+        ("walk_left_label", Text::walk_left),
+        ("walk_right_label", Text::walk_right),
+        ("jump_label", Text::jump),
+        ("fly_up_label", Text::fly_up),
+        ("fly_down_label", Text::fly_down),
+        ("look_speed_label", Text::look_speed),
+        ("keys_for_browsing_label", Text::keys_for_browsing),
+        ("go_to_address_label", Text::go_to_address),
+        ("fixed_keys_label", Text::fixed_keys),
+        ("open_the_menu_label", Text::open_the_menu),
+        ("next_control_label", Text::next_control),
+        ("press_control_label", Text::press_control),
+        ("right_click_menu_label", Text::right_click_menu),
+        ("back_label", Text::back),
+        ("forward_label", Text::forward),
+        ("reload_label", Text::reload),
+        ("fullscreen_label", Text::fullscreen),
     ] {
         let id = find(&tree, id);
         tree.update(id, |e| e.text = text.get().into());
@@ -101,32 +174,46 @@ fn spawn(mut commands: Commands) {
     ));
 }
 
+/// Whether Backspace takes the key away instead of being bound.
+fn removable(binds: &Keybinds, action: Action, which: usize) -> bool {
+    which == 1 && binds.get(action)[1].is_some()
+}
+
 /// Takes the next key pressed, with the modifiers held, for the action that's waiting for one.
 fn hear_key(
     screen: Single<(&UiRoot, &Drawn, &mut SettingsScreen)>,
     focus: Res<InputFocus>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut mouse: ResMut<ButtonInput<MouseButton>>,
     mut binds: ResMut<Keybinds>,
     mut saving: ResMut<Saving>,
 ) {
     let (ui, drawn, mut screen) = screen.into_inner();
-    let Some(action) = screen.hearing else {
+    let Some((action, which)) = screen.hearing else {
         return;
     };
-    if focus.get() != drawn.entity(find(&ui.tree, action.field())) {
+    let button = key_buttons().find(|(a, w, _)| (*a, *w) == (action, which));
+    if focus.get() != button.and_then(|(_, _, id)| drawn.entity(find(&ui.tree, &id))) {
         (screen.hearing, screen.refused) = (None, false);
         return;
     }
-    let Some(key) = (keys.get_just_pressed().copied()).find(|key| !is_modifier(*key)) else {
+    let Some(input) = just_pressed(&keys, &mouse) else {
         return;
     };
-    let bind = Keybind::held(key, &keys);
+    let bind = Keybind::held(input, &keys);
     // Neither Escape nor what's bound does anything else this time.
-    keys.clear_just_pressed(key);
-    if key == KeyCode::Escape {
+    match input {
+        Input::Key(key) => _ = keys.clear_just_pressed(key),
+        Input::Mouse(button) => _ = mouse.clear_just_pressed(button),
+    }
+    let removes = input == Input::Key(KeyCode::Backspace) && removable(&binds, action, which);
+    if removes {
+        binds.remove_second(action);
+    }
+    if input == Input::Key(KeyCode::Escape) {
         (screen.hearing, screen.refused) = (None, false);
-    } else if binds.set(action, bind) {
-        saving.text(action.field(), &bind.to_string());
+    } else if removes || binds.set(action, which, bind) {
+        saving.text(action.field(), &binds.text(action));
         (screen.hearing, screen.refused) = (None, false);
     } else {
         screen.refused = true;
@@ -157,7 +244,7 @@ fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
 /// Starts the app again in VR or on the desktop when asked, where the player is.
 fn restart(
     mut events: MessageReader<Event>,
-    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<TopBar>)>>,
+    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<TopBar>, With<Menu>)>>,
     status: Res<Status>,
     last: Res<LastPlace>,
     restart: Res<Restart>,
@@ -168,7 +255,7 @@ fn restart(
     let asked = events.read().any(|e| {
         e.kind == EventKind::Activate
             && roots.get(e.root).is_ok_and(|ui| {
-                ["restart", "leave_vr"].contains(&ui.tree.element(e.element).id.as_str())
+                ["restart", "switch_vr"].contains(&ui.tree.element(e.element).id.as_str())
             })
     });
     if asked {
@@ -194,7 +281,15 @@ fn act(
     mut home: ResMut<Home>,
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
-    (mut immersive, mut preview): (ResMut<Immersive>, ResMut<VrPreview>),
+    (mut immersive, mut preview, mut moving, mut smooth, mut seated, mut look, mut binds): (
+        ResMut<Immersive>,
+        ResMut<VrPreview>,
+        ResMut<VrMovement>,
+        ResMut<SmoothTurning>,
+        ResMut<Seated>,
+        ResMut<LookSpeed>,
+        ResMut<Keybinds>,
+    ),
     mut distances: ResMut<PortalDistances>,
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
@@ -202,6 +297,9 @@ fn act(
     let (root, ui, drawn, mut screen, list) = screen.into_inner();
     let typed_home = find(&ui.tree, "home");
     let mut new_home = None;
+    let group = GROUPS[screen.group].0;
+    screen.resetting =
+        screen.resetting && drawn.entity(find(&ui.tree, &format!("reset_{group}"))) == focus.get();
     for event in events.read().filter(|e| e.root == root) {
         let id = ui.tree.element(event.element).id.as_str();
         match &event.kind {
@@ -211,12 +309,32 @@ fn act(
                 preview.0 = *on;
                 saving.flag(id, *on);
             }
+            EventKind::Change(Value::Bool(on)) if id == "seated" => {
+                seated.0 = *on;
+                saving.flag(id, *on);
+            }
             EventKind::Change(value) if id == "immersive" => {
                 immersive.turn(value.text() == "immersive", &mut saving);
             }
             EventKind::Change(Value::Bool(on)) => {
                 last.turn(*on);
                 saving.flag(id, *on);
+            }
+            EventKind::Change(value) if id == "moving" => {
+                let chosen = VrMovement::ALL
+                    .iter()
+                    .find(|(name, _)| *name == value.text());
+                if let Some((name, chosen)) = chosen {
+                    *moving = *chosen;
+                    saving.choice("vr_movement", name);
+                }
+            }
+            EventKind::Change(value) if id == "turning" => {
+                smooth.0 = value.text() == "smooth";
+                saving.flag("smooth_turning", smooth.0);
+            }
+            EventKind::Change(value) if id == "controller" => {
+                screen.controller = Some(value.text().into());
             }
             EventKind::Change(value) if id == "enter" => {
                 enter.turn(value.text() == "open", &mut saving);
@@ -236,6 +354,10 @@ fn act(
                 distances.opened = *value;
                 saving.number(id, *value);
             }
+            EventKind::Settle(value) if id == "look_speed" => {
+                look.0 = *value;
+                saving.number(id, *value);
+            }
             EventKind::Settle(value) if id == "width" => {
                 panels.menu.width = *value;
                 saving.number("menu_panel_width", *value);
@@ -244,9 +366,14 @@ fn act(
                 panels.menu.distance = *value;
                 saving.number("menu_panel_distance", *value);
             }
+            EventKind::Activate if id.starts_with("reset_") => {
+                screen.reset = screen.resetting;
+                screen.resetting = !screen.resetting;
+            }
             EventKind::Activate => match id {
-                _ if Action::ALL.iter().any(|a| a.field() == id) => {
-                    screen.hearing = Action::ALL.into_iter().find(|a| a.field() == id);
+                _ if key_buttons().any(|(.., button)| button == id) => {
+                    screen.hearing = (key_buttons().find(|(.., button)| button == id))
+                        .map(|(action, which, _)| (action, which));
                 }
                 _ if list.pressed(event.element).is_some() => {
                     new_home = list.pressed(event.element).map(|s| &*s.address);
@@ -261,6 +388,49 @@ fn act(
             },
             _ => {}
         }
+    }
+    if screen.reset {
+        let mut fields = Vec::new();
+        match group {
+            "general" => {
+                immersive.0 = false;
+                last.turn(false);
+                enter.0 = false;
+                *home = Home::default();
+                *distances = PortalDistances::default();
+                screen.bad_home = None;
+                fields.extend([
+                    "immersive",
+                    "start_at_last_place",
+                    "enter_opens_portals",
+                    "home",
+                    "portal_load_distance",
+                    "opened_portal_distance",
+                ]);
+            }
+            "controls" => {
+                *binds = Keybinds::default();
+                *look = LookSpeed::default();
+                fields.extend(Action::ALL.map(Action::field));
+                fields.push("look_speed");
+            }
+            _ => {
+                preview.0 = false;
+                panels.menu = PanelSizes::default().menu;
+                *moving = VrMovement::default();
+                smooth.0 = false;
+                seated.0 = false;
+                fields.extend([
+                    "vr_preview",
+                    "vr_movement",
+                    "smooth_turning",
+                    "seated",
+                    "menu_panel_width",
+                    "menu_panel_distance",
+                ]);
+            }
+        }
+        saving.forget(&fields);
     }
     let editing = open.is(Sheet::Settings) && list.focused(drawn, &focus);
     if screen.editing && !editing {
@@ -297,12 +467,20 @@ fn show(
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
-    preview: Res<VrPreview>,
+    (preview, moving, smooth, seated, look): (
+        Res<VrPreview>,
+        Res<VrMovement>,
+        Res<SmoothTurning>,
+        Res<Seated>,
+        Res<LookSpeed>,
+    ),
     distances: Res<PortalDistances>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
     headset: Option<Res<XrState>>,
+    controllers: Query<&Controller>,
 ) {
+    let in_vr = in_vr(headset.as_ref().map(Res::clone));
     let (mut ui, mut screen, mut list) = screen.into_inner();
     let tree = &mut ui.tree;
     let mut set = |id: &str, to: &dyn Fn(&mut ui::Element)| {
@@ -310,7 +488,14 @@ fn show(
         change(tree, id, to);
     };
     if open.is_changed() {
-        *screen = SettingsScreen::default();
+        let first = if in_vr { "vr" } else { "general" };
+        *screen = SettingsScreen {
+            group: GROUPS.iter().position(|(g, _)| *g == first).unwrap(),
+            ..default()
+        };
+    }
+    if open.is_changed() || screen.reset {
+        screen.reset = false;
         // Dragging changes them on the sheet before they apply.
         set("portal_load_distance", &|e| {
             e.value = Value::Number(distances.load)
@@ -318,6 +503,7 @@ fn show(
         set("opened_portal_distance", &|e| {
             e.value = Value::Number(distances.opened)
         });
+        set("look_speed", &|e| e.value = Value::Number(look.0));
         set("width", &|e| e.value = Value::Number(panels.menu.width));
         set("distance", &|e| {
             e.value = Value::Number(panels.menu.distance)
@@ -325,6 +511,14 @@ fn show(
     }
     if !open.is(Sheet::Settings) {
         return;
+    }
+    for (group, _) in GROUPS.iter().filter(|(group, _)| *group != "movement") {
+        set(&format!("reset_{group}_text"), &|e| {
+            (e.text, e.color) = match screen.resetting {
+                true => (Text::reset_page_sure.get().into(), Some(Token::Danger)),
+                false => (Text::reset_page.get().into(), None),
+            };
+        });
     }
     set("page", &|e| e.text = GROUPS[screen.group].1.get().into());
     for (at, (group, name)) in GROUPS.iter().enumerate() {
@@ -347,11 +541,9 @@ fn show(
         });
     }
 
-    let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked);
+    let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked());
     let mode = player.mode();
-    let in_vr = in_vr(headset.as_ref().map(Res::clone));
     let in_headset = session_running(headset);
-    let disabled = locked || in_headset;
     set("restart_icon", &|e| e.hidden = in_vr);
     set("restart_text", &|e| {
         let text = if in_vr {
@@ -363,22 +555,33 @@ fn show(
     });
     set("fly", &|e| {
         e.checked = mode != Mode::Walking;
-        e.disabled = disabled;
+        e.disabled = locked;
     });
     set("noclip", &|e| {
         e.checked = mode == Mode::Noclip;
-        e.disabled = disabled;
+        e.disabled = locked;
     });
-    for action in Action::ALL {
-        let hearing = screen.hearing == Some(action);
-        let field = action.field();
-        set(field, &|e| {
+    for (action, which, id) in key_buttons() {
+        let hearing = screen.hearing == Some((action, which));
+        let bind = binds.get(action)[which];
+        set(&id, &|e| {
+            e.hidden = which == 1 && binds.get(action)[0].is_none();
+            // Without a key, it's a button that adds one, not a key called +.
+            e.background = Some(match bind {
+                Some(_) => Token::Background,
+                None => Token::Clear,
+            });
+            e.tooltip = match bind {
+                Some(_) => Text::change_key.get().into(),
+                None => Text::add_key.get().into(),
+            };
             e.border_color = Some(if hearing { Token::Accent } else { Token::Line });
         });
-        set(&format!("{field}_shown"), &|e| {
+        set(&format!("{id}_shown"), &|e| {
+            e.color = bind.is_none().then_some(Token::Muted);
             e.text = match hearing {
                 true => "…".into(),
-                false => binds.get(action).to_string(),
+                false => bind.map_or_else(|| "+".into(), |bind| bind.to_string()),
             };
         });
     }
@@ -392,6 +595,45 @@ fn show(
     }
     set("start_at_last_place", &|e| e.checked = last.on);
     set("vr_preview", &|e| e.checked = preview.0);
+    set("seated", &|e| e.checked = seated.0);
+    set("moving", &|e| {
+        let name = (VrMovement::ALL.iter()).find(|(_, m)| m == &*moving);
+        e.value = Value::Text(name.unwrap().0.into());
+    });
+    set("turning", &|e| {
+        let how = if smooth.0 { "smooth" } else { "steps" };
+        e.value = Value::Text(how.into());
+    });
+    let controller = (screen.controller.as_deref())
+        .or_else(|| controllers.iter().find_map(Controller::profile))
+        .unwrap_or(INDEX);
+    set("controller", &|e| e.value = Value::Text(controller.into()));
+    let names = Names::new(controller);
+    let teleports_with = match *moving {
+        VrMovement::Teleport => "Left",
+        _ => "Right",
+    };
+    set("vr_walk_row", &|e| {
+        e.hidden = *moving == VrMovement::Teleport
+    });
+    set("vr_teleport_row", &|e| {
+        e.hidden = *moving == VrMovement::Walk
+    });
+    for (id, button) in [
+        ("vr_walk_with", format!("Left {}", names.stick)),
+        ("vr_turn_with", format!("Right {} Sideways", names.stick)),
+        (
+            "vr_teleport_with",
+            format!("{teleports_with} {} Forward", names.stick),
+        ),
+        ("vr_jump_with", names.jump.into()),
+        ("vr_back_with", names.back.into()),
+        ("vr_menu_with", names.menu.into()),
+        ("vr_press_with", "Trigger".into()),
+        ("vr_right_click_with", "Grip".into()),
+    ] {
+        set(id, &|e| e.text.clone_from(&button));
+    }
     set("enter", &|e| {
         let does = if enter.0 { "open" } else { "go" };
         e.value = Value::Text(does.into());
@@ -418,6 +660,9 @@ fn show(
         ),
         "movement" if locked => (Text::flying_locked.get(), Token::Muted),
         "controls" if screen.refused => (Text::key_taken.get(), Token::Danger),
+        "controls" if (screen.hearing).is_some_and(|(a, which)| removable(&binds, a, which)) => {
+            (Text::press_key_or_remove.get(), Token::Muted)
+        }
         "controls" if screen.hearing.is_some() => (Text::press_key.get(), Token::Muted),
         _ => ("", Token::Muted),
     };
@@ -435,6 +680,9 @@ fn show(
         let id = find(tree, &format!("{slider}_shown"));
         change(tree, id, |e| e.text = format!("{value:.1} m"));
     }
+    let speed = tree.element(find(tree, "look_speed")).value.number();
+    let id = find(tree, "look_speed_shown");
+    change(tree, id, |e| e.text = format!("{speed:.1}"));
     let id = find(tree, "problem");
     change(tree, id, |e| {
         e.text = (saving.problem.as_ref())
@@ -445,9 +693,14 @@ fn show(
 
 #[cfg(test)]
 mod tests {
+    use crate::headset::Connected;
+    use bevy::input::ButtonState;
+    use bevy::input::mouse::MouseButtonInput;
     use bevy::input_focus::FocusCause;
+    use bevy::window::PrimaryWindow;
 
     use super::*;
+    use crate::controllers::{TOUCH, VIVE};
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
     use crate::places::tests::{add_walking, app_with, example, tap, travel};
@@ -495,6 +748,26 @@ mod tests {
     }
 
     #[test]
+    fn each_page_opens_at_its_top() {
+        let mut app = opened("");
+        let mut screens = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn), With<SettingsScreen>>();
+        let (ui, drawn) = screens.single(app.world()).unwrap();
+        let pages = drawn.scrolled(find(&ui.tree, "pages")).unwrap();
+        app.world_mut()
+            .get_mut::<ScrollPosition>(pages)
+            .unwrap()
+            .0
+            .y = 50.0;
+        app.update();
+        let scrolled = |app: &App| app.world().get::<ScrollPosition>(pages).unwrap().0.y;
+        assert_eq!(scrolled(&app), 50.0);
+        send(&mut app, "to_controls", EventKind::Activate);
+        assert_eq!(scrolled(&app), 0.0);
+    }
+
+    #[test]
     fn restarting_turns_vr_on_or_off_at_the_same_place() {
         for headset in [None, Some(XrState::Unavailable), Some(XrState::Running)] {
             let mut app = opened("meadow");
@@ -519,26 +792,35 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_has_a_way_out_of_vr_only_in_vr() {
-        for headset in [XrState::Unavailable, XrState::Idle, XrState::Running] {
+    fn the_bar_and_menu_have_a_way_into_vr_with_a_headset_connected_and_out_of_it_in_vr() {
+        for (headset, connected, vr) in [
+            (XrState::Unavailable, false, None),
+            (XrState::Unavailable, true, Some(true)),
+            (XrState::Idle, false, Some(false)),
+            (XrState::Running, false, Some(false)),
+        ] {
             let mut app = opened("meadow");
             let (send, restart) = std::sync::mpsc::channel();
             let mcp_port = None;
             app.insert_resource(Restart { send, mcp_port });
             app.insert_resource(headset);
+            app.insert_resource(Connected(connected));
             app.update();
-            let mut bars = app.world_mut().query_filtered::<&UiRoot, With<TopBar>>();
-            let tree = &bars.single(app.world()).unwrap().tree;
-            let hidden = tree.element(find(tree, "leave_vr")).hidden;
-            assert_eq!(hidden, headset == XrState::Unavailable, "{headset:?}");
-            if !hidden {
-                send_on::<TopBar>(&mut app, "leave_vr", EventKind::Activate);
+            let mut roots =
+                (app.world_mut()).query_filtered::<&UiRoot, Or<(With<TopBar>, With<Menu>)>>();
+            for ui in roots.iter(app.world()) {
+                let hidden = ui.tree.element(find(&ui.tree, "switch_vr")).hidden;
+                assert_eq!(hidden, vr.is_none(), "{headset:?}");
+            }
+            let Some(vr) = vr else { continue };
+            for send_on in [send_on::<TopBar>, send_on::<Menu>] {
+                send_on(&mut app, "switch_vr", EventKind::Activate);
                 assert_eq!(
                     crate::parse(restart.try_recv().unwrap()),
                     Ok(crate::Launch::Client {
                         address: Some(example("meadow")),
                         mcp_port,
-                        vr: false,
+                        vr,
                     })
                 );
             }
@@ -556,24 +838,109 @@ mod tests {
     }
 
     #[test]
+    fn playing_seated_is_a_setting_that_the_vr_pages_reset_turns_off() {
+        let mut app = opened("");
+        let seated = |app: &App| app.world().resource::<Seated>().0;
+        send(&mut app, "seated", EventKind::Change(Value::Bool(true)));
+        assert!(seated(&app));
+        assert!(!app.world().resource::<LastPlace>().on);
+        reset_vr(&mut app);
+        assert!(!seated(&app));
+    }
+
+    fn reset_vr(app: &mut App) {
+        send(app, "to_vr", EventKind::Activate);
+        focus(app, "reset_vr");
+        send(app, "reset_vr", EventKind::Activate);
+        send(app, "reset_vr", EventKind::Activate);
+    }
+
+    #[test]
+    fn turning_smoothly_is_a_setting_that_the_vr_pages_reset_turns_off() {
+        let mut app = opened("");
+        let smooth = |app: &App| app.world().resource::<SmoothTurning>().0;
+        let kind = EventKind::Change(Value::Text("smooth".into()));
+        send(&mut app, "turning", kind);
+        assert!(smooth(&app));
+        reset_vr(&mut app);
+        assert!(!smooth(&app));
+    }
+
+    #[test]
+    fn the_vr_page_lists_the_buttons_of_the_controller_in_use_or_picked() {
+        let mut app = opened("");
+        send(&mut app, "to_vr", EventKind::Activate);
+        let shown = |app: &mut App, id: &str| {
+            let mut screens = app
+                .world_mut()
+                .query_filtered::<&UiRoot, With<SettingsScreen>>();
+            let tree = &screens.single(app.world()).unwrap().tree;
+            tree.element(find(tree, id)).clone()
+        };
+        assert_eq!(shown(&mut app, "vr_menu_with").text, "Right B");
+        app.world_mut().spawn(Controller::new(VIVE, 0));
+        app.update();
+        assert_eq!(shown(&mut app, "vr_menu_with").text, "Left Menu");
+        assert_eq!(shown(&mut app, "vr_walk_with").text, "Left Trackpad");
+        let kind = EventKind::Change(Value::Text(TOUCH.into()));
+        send(&mut app, "controller", kind);
+        assert_eq!(shown(&mut app, "vr_menu_with").text, "Menu");
+
+        let kind = EventKind::Change(Value::Text("Teleport".into()));
+        send(&mut app, "moving", kind);
+        assert!(shown(&mut app, "vr_walk_row").hidden);
+        assert_eq!(
+            shown(&mut app, "vr_teleport_with").text,
+            "Left Stick Forward"
+        );
+    }
+
+    #[test]
     fn a_new_key_is_taken_unless_its_in_use_and_escape_cancels_only_that() {
         let mut app = opened("");
-        let fly = |app: &App| app.world().resource::<Keybinds>().get(Action::Fly).key;
+        let fly = |app: &App| app.world().resource::<Keybinds>().text(Action::Fly);
         focus(&mut app, "fly_key");
         send(&mut app, "fly_key", EventKind::Activate);
         for used in [KeyCode::KeyV, KeyCode::KeyW, KeyCode::Space] {
             tap(&mut app, used);
-            assert_eq!(fly(&app), KeyCode::KeyF);
+            assert_eq!(fly(&app), "F");
         }
         tap(&mut app, KeyCode::KeyG);
-        assert_eq!(fly(&app), KeyCode::KeyG);
+        assert_eq!(fly(&app), "G");
+        for (key, now) in [(KeyCode::KeyH, "G, H"), (KeyCode::Backspace, "G")] {
+            focus(&mut app, "fly_key_2");
+            send(&mut app, "fly_key_2", EventKind::Activate);
+            tap(&mut app, key);
+            assert_eq!(fly(&app), now);
+        }
+        focus(&mut app, "fly_key");
         send(&mut app, "fly_key", EventKind::Activate);
         tap(&mut app, KeyCode::Escape);
         assert!(app.world().resource::<OpenSheet>().any());
         tap(&mut app, KeyCode::KeyH);
-        assert_eq!(fly(&app), KeyCode::KeyG);
+        assert_eq!(fly(&app), "G");
         tap(&mut app, KeyCode::Escape);
         assert!(!app.world().resource::<OpenSheet>().any());
+    }
+
+    #[test]
+    fn pressing_a_pages_reset_twice_resets_only_that_page() {
+        let mut app = opened("");
+        let g = Keybind::read("G").unwrap();
+        (app.world_mut().resource_mut::<Keybinds>()).set(Action::Fly, 0, g);
+        app.world_mut().resource_mut::<VrPreview>().0 = true;
+        send(&mut app, "to_controls", EventKind::Activate);
+        let fly = |app: &App| app.world().resource::<Keybinds>().text(Action::Fly);
+        focus(&mut app, "reset_controls");
+        send(&mut app, "reset_controls", EventKind::Activate);
+        focus(&mut app, "fly_key");
+        app.update();
+        focus(&mut app, "reset_controls");
+        send(&mut app, "reset_controls", EventKind::Activate);
+        assert_eq!(fly(&app), "G", "leaving the button cancels");
+        send(&mut app, "reset_controls", EventKind::Activate);
+        assert_eq!(fly(&app), "F");
+        assert!(app.world().resource::<VrPreview>().0);
     }
 
     #[test]
@@ -588,7 +955,7 @@ mod tests {
         }
         assert!(app.world().resource::<OpenSheet>().any());
         let mut binds = app.world_mut().resource_mut::<Keybinds>();
-        assert!(binds.set(Action::Immersive, Keybind::read("G").unwrap()));
+        assert!(binds.set(Action::Immersive, 0, Keybind::read("G").unwrap()));
         for wanted in [true, false] {
             tap(&mut app, KeyCode::KeyG);
             assert_eq!(on(&app), wanted);
@@ -634,6 +1001,38 @@ mod tests {
         }
         tap(&mut app, KeyCode::KeyP);
         assert!(open(&app), "it needs its modifier");
+    }
+
+    #[test]
+    fn keys_go_back_and_forward_and_to_the_address() {
+        let mut app = opened("");
+        travel(&mut app, &example("meadow"));
+        let here = |app: &mut App| {
+            for _ in 0..200 {
+                app.update();
+            }
+            let status = app.world().resource::<Status>();
+            status.current.as_ref().unwrap().address.to_string()
+        };
+        for (button, place) in [(MouseButton::Back, ""), (MouseButton::Forward, "meadow")] {
+            let mut windows = (app.world_mut()).query_filtered::<Entity, With<PrimaryWindow>>();
+            let window = windows.single(app.world()).unwrap();
+            for state in [ButtonState::Pressed, ButtonState::Released] {
+                app.world_mut().write_message(MouseButtonInput {
+                    button,
+                    state,
+                    window,
+                });
+            }
+            assert_eq!(here(&mut app), example(place));
+        }
+        let mut binds = app.world_mut().resource_mut::<Keybinds>();
+        assert!(binds.set(Action::Address, 1, Keybind::read("G").unwrap()));
+        tap(&mut app, KeyCode::KeyG);
+        let mut bars = (app.world_mut()).query_filtered::<(&UiRoot, &Drawn), With<TopBar>>();
+        let (ui, drawn) = bars.single(app.world()).unwrap();
+        let address = drawn.entity(find(&ui.tree, "address"));
+        assert_eq!(app.world().resource::<InputFocus>().get(), address);
     }
 
     #[test]

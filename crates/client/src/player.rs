@@ -6,18 +6,20 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::window::{CursorGrabMode, CursorOptions};
 use bevy::world_serialization::WorldInstanceReady;
-use bevy_mod_xr::session::session_running;
+use bevy_mod_xr::session::{XrState, session_running};
 use motor::{Input, Settings, State};
 use place::manifest;
 
 use crate::history::History;
-use crate::keybinds::{Action, Keybinds};
+use crate::keybinds::{Action, Keybinds, Pressed};
 use crate::labels::TextQuad;
 use crate::last_place::LastPlace;
 use crate::loading::{Loading, loading};
 use crate::places::{Arrived, Place, Status, Traveling};
 use crate::portals::{self, PortalBack, PortalPanel, Pose};
+use crate::settings::LookSpeed;
 use crate::sky;
+use crate::toasts::Toast;
 use crate::views::Viewer;
 
 /// A first-person player that walks on and bumps into the current Place's meshes.
@@ -25,9 +27,11 @@ pub struct PlayerPlugin;
 
 impl Plugin for PlayerPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Movement>()
+        app.add_message::<Toast>()
+            .init_resource::<Movement>()
             .init_resource::<Collision>()
             .init_resource::<Keybinds>()
+            .init_resource::<LookSpeed>()
             .add_systems(Startup, spawn)
             .add_systems(Update, show.in_set(Placing).before(Traveling))
             .add_systems(
@@ -42,7 +46,6 @@ impl Plugin for PlayerPlugin {
                     .chain()
                     .after(Traveling),
             )
-            .add_systems(Update, stop_flying.run_if(session_running))
             .add_systems(FixedUpdate, walk.in_set(Walking))
             .add_observer(scene_ready);
     }
@@ -134,6 +137,12 @@ impl Player {
         transform.rotation = Quat::from_rotation_y(yaw);
     }
 
+    /// Turns the player to the left by `angle`.
+    pub fn turn(&mut self, transform: &mut Transform, angle: f32) {
+        self.yaw += angle;
+        transform.rotation = Quat::from_rotation_y(self.yaw);
+    }
+
     /// Turns the player and their eyes toward `at`.
     pub fn look_at(&mut self, transform: &mut Transform, eye: &mut Transform, at: Vec3) {
         let to = at - self.state.feet - Vec3::Y * EYE;
@@ -186,6 +195,11 @@ impl Player {
         self.previous = pose.feet;
     }
 
+    /// Jumps in the next tick, if walking.
+    pub fn jump(&mut self) {
+        self.input.jump |= self.mode == Mode::Walking;
+    }
+
     /// The direction for the next tick, at most 1 long.
     pub fn wish(&mut self, wish: Vec3) {
         self.input.wish = wish;
@@ -197,6 +211,15 @@ impl Player {
         let hovering = self.mode == Mode::Flying && self.input.wish == Vec3::ZERO;
         if hovering || self.mode == Mode::Noclip {
             return Vec3::ZERO;
+        }
+        self.follow(world, settings, by)
+    }
+
+    /// Moves the feet as `shift` does, also while hovering, and through everything in noclip.
+    pub fn follow(&mut self, world: &motor::World, settings: &Settings, by: Vec3) -> Vec3 {
+        if self.mode == Mode::Noclip {
+            self.state.feet += by;
+            return by;
         }
         let from = self.state.feet;
         self.state = motor::shift(world, settings, self.state, by);
@@ -238,7 +261,7 @@ struct SceneSpawned;
 
 /// On a Place's root: its collision world, kept while it's loaded.
 #[derive(Component)]
-pub struct Solids(Arc<motor::World>);
+pub struct Solids(pub Arc<motor::World>);
 
 #[derive(Component)]
 pub struct Eye;
@@ -292,6 +315,7 @@ fn place_on_arrival(
     mut movement: ResMut<Movement>,
     history: Option<Res<History>>,
     last: Option<ResMut<LastPlace>>,
+    headset: Option<Res<XrState>>,
 ) {
     let Some(arrived) = arrived.read().last() else {
         return;
@@ -299,9 +323,10 @@ fn place_on_arrival(
     *collision = Collision::None;
     movement.0 = rules(&arrived.manifest.movement);
     let (transform, player) = &mut *player;
-    // Without the mouse captured, the keys can't stop it.
-    let locked = arrived.manifest.movement.locked;
-    let flies_on = arrived.crossing.is_some() && arrived.manifest.capture_mouse && !locked;
+    // Without the mouse captured or a headset, no control could stop it.
+    let locked = arrived.manifest.movement.locked();
+    let steers = arrived.manifest.capture_mouse || session_running(headset);
+    let flies_on = arrived.crossing.is_some() && steers && !locked;
     let lands = player.mode != Mode::Walking && !flies_on;
     if lands {
         player.fly(false);
@@ -339,12 +364,16 @@ fn place_on_arrival(
         pose.feet.y = pose.feet.y.clamp(foot, foot + movement.0.jump_height);
         pose.velocity.y = pose.velocity.y.min(0.0);
     }
+    let landing = arrived.crossing.and_then(|c| c.landing);
+    if let Some(landing) = landing {
+        pose.feet = landing;
+    }
     // Drawn partway through a tick, which a crossing carries on with.
     let turn = Quat::from_rotation_y(pose.yaw - player.yaw);
     let tick = [player.previous, player.state.feet].map(|at| turn * (at - transform.translation));
     player.arrive(transform, &pose, arrival(None, None).feet);
     if let Ok(Solids(world)) = solids.get(arrived.root) {
-        if arrived.crossing.is_some() && !lands {
+        if arrived.crossing.is_some() && !lands && landing.is_none() {
             player.previous += tick[0];
             player.state.feet += tick[1];
         }
@@ -354,7 +383,7 @@ fn place_on_arrival(
 }
 
 /// The usual settings, with a Place's own values in place of them.
-fn rules(own: &manifest::Movement) -> Settings {
+pub fn rules(own: &manifest::Movement) -> Settings {
     let usual = Settings::default();
     let or = |own: Option<f64>, usual| own.map_or(usual, |v| v as f32);
     Settings {
@@ -504,6 +533,7 @@ fn triangles(mesh: &Mesh, global: &GlobalTransform) -> Option<(Vec<Vec3>, Vec<[u
 
 fn look(
     motion: Res<AccumulatedMouseMotion>,
+    speed: Res<LookSpeed>,
     cursor: Single<&CursorOptions>,
     mut player: Single<(&mut Transform, &mut Player, &Children)>,
     mut cameras: Query<&mut Transform, (With<Camera3d>, Without<Player>)>,
@@ -512,9 +542,9 @@ fn look(
         return;
     }
     let (transform, state, children) = &mut *player;
-    state.yaw -= motion.delta.x * SENSITIVITY;
-    state.pitch = (state.pitch - motion.delta.y * SENSITIVITY).clamp(-STEEPEST, STEEPEST);
-    transform.rotation = Quat::from_rotation_y(state.yaw);
+    let turn = motion.delta * SENSITIVITY * speed.0;
+    state.turn(transform, -turn.x);
+    state.pitch = (state.pitch - turn.y).clamp(-STEEPEST, STEEPEST);
     for child in children.iter() {
         if let Ok(mut camera) = cameras.get_mut(child) {
             camera.rotation = Quat::from_rotation_x(state.pitch);
@@ -526,48 +556,53 @@ fn look(
 /// press kept until a tick uses it, and whether the player flies.
 fn read_input(
     loading: Res<Loading>,
-    keys: Res<ButtonInput<KeyCode>>,
+    pressed: Pressed,
     cursor: Single<&CursorOptions>,
-    binds: Res<Keybinds>,
     status: Res<Status>,
     mut player: Single<&mut Player>,
+    mut toasts: MessageWriter<Toast>,
 ) {
     let mut wish = Vec3::ZERO;
+    let mut rise = 0.0;
     if cursor.grab_mode != CursorGrabMode::None && !loading.0 {
-        for (key, dir) in [
-            (KeyCode::KeyW, -Vec3::Z),
-            (KeyCode::KeyS, Vec3::Z),
-            (KeyCode::KeyA, -Vec3::X),
-            (KeyCode::KeyD, Vec3::X),
+        for (action, dir) in [
+            (Action::WalkForward, -Vec3::Z),
+            (Action::WalkBack, Vec3::Z),
+            (Action::WalkLeft, -Vec3::X),
+            (Action::WalkRight, Vec3::X),
         ] {
-            if keys.pressed(key) {
+            if pressed.held(action) {
                 wish += dir;
             }
         }
         let locked = status
             .current
             .as_ref()
-            .is_some_and(|c| c.manifest.movement.locked);
-        if binds.get(Action::Fly).just_pressed(&keys) {
+            .is_some_and(|c| c.manifest.movement.locked());
+        if locked && (pressed.just(Action::Fly) || pressed.just(Action::Noclip)) {
+            toasts.write(Toast::MovementLocked);
+        }
+        if pressed.just(Action::Fly) {
             let on = player.mode == Mode::Walking && !locked;
             player.fly(on);
         }
-        if binds.get(Action::Noclip).just_pressed(&keys) {
+        if pressed.just(Action::Noclip) {
             let on = player.mode != Mode::Noclip && !locked;
             player.noclip(on);
         }
-        player.input.jump |= player.mode == Mode::Walking && keys.just_pressed(KeyCode::Space);
+        if pressed.just(Action::Jump) {
+            player.jump();
+        }
+        if player.mode != Mode::Walking {
+            rise =
+                f32::from(pressed.held(Action::FlyUp)) - f32::from(pressed.held(Action::FlyDown));
+        }
     }
     let facing = match player.mode {
         Mode::Walking => Quat::from_rotation_y(player.yaw),
         Mode::Flying | Mode::Noclip => player.gaze(),
     };
-    player.input.wish = facing * wish.normalize_or_zero();
-}
-
-/// Keeps a player in a headset on foot, where no control would stop them flying.
-fn stop_flying(mut player: Single<&mut Player>) {
-    player.fly(false);
+    player.input.wish = (facing * wish.normalize_or_zero() + Vec3::Y * rise).normalize_or_zero();
 }
 
 fn walk(

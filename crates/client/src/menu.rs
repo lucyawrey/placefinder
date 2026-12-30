@@ -10,6 +10,7 @@ use crate::mouse_capture::Capture;
 use crate::nav::{Nav, change, find, read};
 use crate::places::{Arrived, Status};
 use crate::recents::Shelves;
+use crate::restart::SwitchVr;
 use crate::sheets::{OpenSheet, dim};
 use crate::theme::green_islands;
 use crate::top_bar::{ADDRESS_WIDTH, BOTTOM, Over, Pieces};
@@ -42,13 +43,20 @@ pub struct MenuOpen(pub bool);
 pub struct CloseMenu;
 
 #[derive(Component)]
-struct Menu;
+pub struct Menu;
 
 /// The least that's beside the address, in logical pixels.
 const BESIDE_ADDRESS: f32 = 170.0;
 /// The buttons in the row at the bottom, how wide each is, and the least that's around and between
 /// them, in logical pixels.
-const BUTTONS: [&str; 5] = ["back_to_place", "settings", "mode", "fullscreen", "quit"];
+const BUTTONS: [&str; 6] = [
+    "back_to_place",
+    "settings",
+    "mode",
+    "switch_vr",
+    "fullscreen",
+    "quit",
+];
 const BUTTON: f32 = 132.0;
 const AROUND_BUTTONS: f32 = 60.0;
 /// A Place's card, in logical pixels.
@@ -182,6 +190,7 @@ fn show(
     screen: Single<(&mut UiRoot, &mut Node, &mut BackgroundColor, &mut Shelves), With<Menu>>,
     menu: Res<MenuOpen>,
     sheet: Res<OpenSheet>,
+    switch_vr: SwitchVr,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let (mut ui, mut node, mut background, mut shelves) = screen.into_inner();
@@ -210,10 +219,20 @@ fn show(
     shelves.room = width - AROUND_SHELVES;
     shelves.low = height < ROOM_FOR_SHELVES;
     set("middle", &|e| e.width = Some(ui::Length::Px(address)));
-    let button = ((window.width() - AROUND_BUTTONS) / BUTTONS.len() as f32).clamp(0.0, BUTTON);
+    let buttons = BUTTONS.len() - usize::from(!switch_vr.shows());
+    let button = ((window.width() - AROUND_BUTTONS) / buttons as f32).clamp(0.0, BUTTON);
     for id in BUTTONS {
         set(id, &|e| e.width = Some(ui::Length::Px(button)));
     }
+    set("switch_vr", &|e| e.hidden = !switch_vr.shows());
+    set("switch_vr_icon", &|e| e.icon = Some(switch_vr.icon()));
+    set("switch_vr_text", &|e| {
+        let text = match switch_vr.leaves() {
+            true => Text::menu_leave_vr,
+            false => Text::menu_enter_vr,
+        };
+        e.text = text.get().into();
+    });
     set("fullscreen_icon", &|e| {
         e.icon = Some(fullscreen_icon(fullscreen));
     });
@@ -253,6 +272,7 @@ pub(crate) mod tests {
     use crate::added_portals::AddedPortalsPlugin;
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
+    use crate::keybinds::{Action, Keybind, Keybinds};
     use crate::mouse_capture::MouseCapturePlugin;
     use crate::places::Travel;
     use crate::places::tests::{
@@ -449,6 +469,23 @@ pub(crate) mod tests {
         escape(&mut app);
         let address = click_on(&mut app, "address");
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(address));
+    }
+
+    #[test]
+    fn the_address_key_opens_the_menu_at_the_address_in_immersive_mode() {
+        let mut app = exploring(true);
+        let mut binds = app.world_mut().resource_mut::<Keybinds>();
+        assert!(binds.set(Action::Address, 1, Keybind::read("G").unwrap()));
+        crate::places::tests::tap(&mut app, KeyCode::KeyG);
+        app.update();
+        assert!(app.world().resource::<MenuOpen>().0);
+        let mut menus = (app.world_mut()).query_filtered::<(&UiRoot, &Drawn), With<Menu>>();
+        let (ui, drawn) = menus.single(app.world()).unwrap();
+        let address = drawn.entity(find(&ui.tree, "address"));
+        assert_eq!(app.world().resource::<InputFocus>().get(), address);
+        let mut cursors = app.world_mut().query::<&CursorOptions>();
+        let cursor = cursors.single(app.world()).unwrap();
+        assert_eq!(cursor.grab_mode, CursorGrabMode::None);
     }
 
     #[test]

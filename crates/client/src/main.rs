@@ -11,6 +11,7 @@ mod controllers;
 mod cuts;
 mod folders;
 mod frame;
+mod headset;
 mod history;
 mod keybinds;
 mod labels;
@@ -37,10 +38,13 @@ mod sky;
 mod source;
 mod steady;
 mod suggestions;
+mod teleport;
 mod theme;
+mod toasts;
 mod top_bar;
 mod views;
 mod vr;
+mod vr_toasts;
 mod vr_ui;
 mod window_mode;
 
@@ -132,6 +136,7 @@ fn main() {
     if vr {
         app.add_plugins(vr::VrPlugin);
     }
+    app.add_plugins(headset::HeadsetPlugin);
     if let Some(port) = mcp_port {
         app.add_plugins(mcp::McpPlugin { port });
     }
@@ -148,10 +153,14 @@ fn main() {
     app.insert_resource(settings.panels);
     app.insert_resource(settings.portals);
     app.insert_resource(settings.keybinds);
+    app.insert_resource(settings.look_speed);
     app.insert_resource(settings.saving);
     app.insert_resource(settings.enter);
     app.insert_resource(settings.immersive);
     app.insert_resource(settings.vr_preview);
+    app.insert_resource(settings.vr_movement);
+    app.insert_resource(settings.smooth_turning);
+    app.insert_resource(settings.seated);
     let mut last = last_place::LastPlace::read(settings.start_at_last_place);
     let target = match address {
         Some(address) => {

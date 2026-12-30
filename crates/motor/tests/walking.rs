@@ -1,4 +1,6 @@
-use motor::{Input, Settings, State, Vec3, World, fly, path, shift, spawn, step};
+use motor::{
+    Input, Settings, State, Vec3, Way, World, fly, path, shift, spawn, stand, step, walk_to,
+};
 use parry3d::glamx::Quat;
 
 const DT: f32 = 1.0 / 64.0;
@@ -488,4 +490,74 @@ fn flying_slides_along_walls_floors_and_ceilings() {
         through.distance(Vec3::new(3.0, 3.5, 0.0)) < 0.01,
         "{through}"
     );
+}
+
+#[test]
+fn stands_beside_a_wall_and_on_a_step_but_not_up_a_wall_or_through_a_thin_one() {
+    let world = Shapes::default()
+        .floor(0.0, 5)
+        .block(Vec3::new(1.0, 0.0, -5.0), Vec3::new(1.05, 3.0, 5.0))
+        .block(Vec3::new(-3.0, 0.0, -1.0), Vec3::new(-2.0, 1.0, 1.0))
+        .world();
+    let stands = |x: f32, y: f32| stand(&world, &Settings::default(), Vec3::new(x, y, 0.0));
+    let near = |x: f32, y: f32| move |at: Vec3| at.distance(Vec3::new(x, y, 0.0)) < 0.05;
+    assert!(stands(0.0, 0.0).is_some_and(near(0.0, 0.0)));
+    assert!(stands(0.95, 0.0).is_some_and(near(0.69, 0.0)));
+    assert!(stands(-2.5, 1.0).is_some_and(near(-2.5, 1.0)));
+    assert_eq!(stands(1.0, 1.5), None);
+}
+
+#[test]
+fn a_walk_jumps_what_it_can_and_stops_at_the_rest() {
+    let gets_to = |world: World, to: Vec3, jump_height: f32| {
+        let settings = Settings {
+            jump_height,
+            ..Settings::default()
+        };
+        let from = settle(&world, State::at(Vec3::ZERO));
+        walk_to(&world, &settings, from, to, |_, _| Way::Clear).is_some()
+    };
+    let (low, high) = (Vec3::new(-2.0, -1.0, -2.0), Vec3::new(1.0, 0.0, 2.0));
+    let gap = |width: f32| {
+        let beyond = Vec3::new(1.0 + width, -1.0, -2.0);
+        let world = Shapes::default().block(low, high);
+        let world = world.block(beyond, beyond + Vec3::new(3.0, 1.0, 4.0));
+        (world.world(), Vec3::new(2.0 + width, 0.0, 0.0))
+    };
+    let ledge = |height: f32| {
+        let world = Shapes::default().floor(0.0, 5);
+        let world = world.block(Vec3::new(1.0, 0.0, -2.0), Vec3::new(4.0, height, 2.0));
+        (world.world(), Vec3::new(2.0, height, 0.0))
+    };
+    for ((world, to), jump_height, gets_there) in [
+        (gap(1.5), 1.0, true),
+        (gap(1.5), 0.0, false),
+        (gap(5.0), 1.0, false),
+        (ledge(0.3), 0.0, true),
+        (ledge(0.8), 1.0, true),
+        (ledge(0.8), 0.0, false),
+        (ledge(1.5), 1.0, false),
+    ] {
+        assert_eq!(
+            gets_to(world, to, jump_height),
+            gets_there,
+            "{to} {jump_height}"
+        );
+    }
+}
+
+#[test]
+fn a_walk_drops_off_a_ledge_and_doesnt_get_back_up() {
+    let world = Shapes::default()
+        .floor(0.0, 5)
+        .block(Vec3::new(-2.0, 0.0, -2.0), Vec3::new(1.0, 2.0, 2.0))
+        .world();
+    let settings = Settings::default();
+    let (top, floor) = (Vec3::new(0.0, 2.0, 0.0), Vec3::new(3.0, 0.0, 0.0));
+    let gets = |from, to| {
+        let from = settle(&world, State::at(from));
+        walk_to(&world, &settings, from, to, |_, _| Way::Clear).is_some()
+    };
+    assert!(gets(top, floor));
+    assert!(!gets(floor, top));
 }

@@ -27,6 +27,37 @@ pub const MOTION: &str = "/interaction_profiles/microsoft/motion_controller";
 pub const TOUCH: &str = "/interaction_profiles/oculus/touch_controller";
 pub const VIVE: &str = "/interaction_profiles/htc/vive_controller";
 
+/// What the buttons and sticks that `vr.rs` binds are called.
+pub struct Names {
+    /// A stick, or a trackpad.
+    pub stick: &'static str,
+    pub menu: &'static str,
+    pub back: &'static str,
+    pub jump: &'static str,
+}
+
+impl Names {
+    pub fn new(profile: &str) -> Names {
+        let (stick, menu, back, jump) = match profile {
+            INDEX => ("Stick", "Right B", "Left B", "Right A"),
+            MOTION => ("Stick", "Left Menu", "Right Menu", "Right Stick Press"),
+            VIVE => (
+                "Trackpad",
+                "Left Menu",
+                "Right Menu",
+                "Right Trackpad Middle",
+            ),
+            _ => ("Stick", "Menu", "Right B", "Right A"),
+        };
+        Names {
+            stick,
+            menu,
+            back,
+            jump,
+        }
+    }
+}
+
 /// The model at a hand's grip.
 #[derive(Component, Default, PartialEq)]
 pub struct Controller(Option<&'static str>);
@@ -51,6 +82,16 @@ impl Controller {
             _ => return Controller(None),
         };
         Controller(Some(if hand == 0 { left } else { right }))
+    }
+
+    /// The profile of the one in the hand, once it's on.
+    pub fn profile(&self) -> Option<&'static str> {
+        self.0?;
+        [INDEX, MOTION, TOUCH, VIVE].into_iter().find(|profile| {
+            [0, 1]
+                .iter()
+                .any(|&hand| Controller::new(profile, hand) == *self)
+        })
     }
 }
 
@@ -161,6 +202,7 @@ mod tests {
                 app.world_mut()
                     .entity_mut(hand)
                     .insert(Controller::new(profile, side));
+                assert_eq!(Controller::new(profile, side).profile(), Some(profile));
                 app.update();
                 seen.push(parts(&mut app));
                 assert_eq!(app.world().get::<Children>(hand).unwrap().len(), 1);

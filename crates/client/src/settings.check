@@ -1,5 +1,11 @@
 namespace settings
 
+enum VrMovement {
+  Walk
+  Teleport
+  Both
+}
+
 class Settings(
   home: String? = None
   start_at_last_place: Bool = false
@@ -7,15 +13,31 @@ class Settings(
   vr: Bool = false
   immersive: Bool = false
   vr_preview: Bool = false
+  vr_movement: VrMovement = VrMovement.Both
+  smooth_turning: Bool = false
+  seated: Bool = false
   portal_load_distance: Float? = None
   opened_portal_distance: Float? = None
   menu_panel_width: Float? = None
   menu_panel_distance: Float? = None
   ui_place_panel_width: Float? = None
   ui_place_panel_distance: Float? = None
-  settings_key: String? = None
-  home_key: String? = None
-  immersive_key: String? = None
+  look_speed: Float? = None
+  walk_forward_key: String? = None
+  walk_back_key: String? = None
+  walk_left_key: String? = None
+  walk_right_key: String? = None
+  jump_key: String? = None
+  fly_up_key: String? = None
+  fly_down_key: String? = None
   fly_key: String? = None
   noclip_key: String? = None
+  back_key: String? = None
+  forward_key: String? = None
+  reload_key: String? = None
+  address_key: String? = None
+  home_key: String? = None
+  settings_key: String? = None
+  immersive_key: String? = None
+  fullscreen_key: String? = None
 )
