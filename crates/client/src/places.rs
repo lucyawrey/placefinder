@@ -1514,20 +1514,14 @@ pub(crate) mod tests {
 
     #[test]
     fn flying_goes_up_and_down_by_key() {
-        let mut app = app_with(add_walking);
+        let mut app = walking_app();
         travel(&mut app, &example(""));
-        let height = |app: &mut App| {
-            let mut players = app.world_mut().query_filtered::<&Transform, With<Player>>();
-            players.single(app.world()).unwrap().translation.y
-        };
+        ticks(&mut app, 1);
         tap(&mut app, KeyCode::KeyF);
         for (key, way) in [(KeyCode::Space, 1.0), (KeyCode::KeyC, -1.0)] {
             hold_key(&mut app, key);
-            let from = height(&mut app);
-            for _ in 0..20 {
-                app.update();
-            }
-            assert!((height(&mut app) - from) * way > 0.1, "{key:?}");
+            let feet = ticks(&mut app, 20);
+            assert!((feet[19].y - feet[0].y) * way > 0.1, "{key:?}");
             app.world_mut()
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .release(key);
