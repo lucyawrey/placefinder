@@ -943,8 +943,11 @@ fn press(
     }
 }
 
-/// Says which button opens the menu, once the player is in a Place with a controller on.
+/// Says which button opens the menu, once the player is in a Place and uses a stick or a trigger, as
+/// the headset may not be on their head before that.
 fn remind(
+    actions: Res<Actions>,
+    session: Res<OxrSession>,
     focused: Res<Focused>,
     loading: Res<Loading>,
     status: Res<Status>,
@@ -956,11 +959,19 @@ fn remind(
     if *said || !focused.0 || loading.0 || status.current.is_none() {
         return;
     }
-    let Some(button) = controllers.iter().find_map(Controller::menu_button) else {
+    if panel.shows_menu() {
+        *said = true;
         return;
-    };
-    *said = true;
-    if !panel.shows_menu() {
+    }
+    let pushed = [&actions.walk, &actions.turn].iter().any(|stick| {
+        let stick = stick.state(&session, Path::NULL);
+        stick.is_ok_and(|s| Vec2::new(s.current_state.x, s.current_state.y).length() > PUSH)
+    });
+    if !pushed && !actions.select.iter().any(|s| pressed(s, &session)) {
+        return;
+    }
+    if let Some(button) = controllers.iter().find_map(Controller::menu_button) {
+        *said = true;
         toasts.write(Toast::OpenPanel(button));
     }
 }
