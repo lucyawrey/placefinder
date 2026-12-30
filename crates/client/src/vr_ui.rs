@@ -407,6 +407,14 @@ mod tests {
         assert!(shown::<PanelMenu>(&mut app));
         press::<PanelMenu>(&mut app, "settings");
         assert!(app.world().resource::<OpenSheet>().any() && on_panel::<SettingsScreen>(&mut app));
+        let mut screens = app
+            .world_mut()
+            .query_filtered::<&UiRoot, With<SettingsScreen>>();
+        let tree = &screens.single(app.world()).unwrap().tree;
+        assert!(
+            !tree.element(find(tree, "vr")).hidden,
+            "the VR page is first"
+        );
         assert!(!shown::<PanelMenu>(&mut app));
         press::<SettingsScreen>(&mut app, "done");
         assert!(shown::<PanelMenu>(&mut app));
@@ -585,7 +593,10 @@ mod tests {
     #[test]
     fn the_laser_is_only_on_the_panel_where_something_shows() {
         let mut app = in_headset("");
-        // Enough to fill its shelf, which makes the menu as tall as it gets.
+        // With both its shelves, the menu is as tall as it gets.
+        travel(&mut app, &example("meadow"));
+        travel(&mut app, &example(""));
+        app.world_mut().resource_mut::<Panel>().open = true;
         for n in 0..12 {
             let address = place::Address::parse(&format!("place://a.com/{n}")).unwrap();
             let mut bookmarks = app.world_mut().resource_mut::<Bookmarks>();
@@ -613,7 +624,17 @@ mod tests {
             (noclip.x - fly.x).abs() <= 1.0 && noclip.y > fly.y,
             "{noclip} {fly}"
         );
-        assert!(noclip.y < panels::PIXELS.y as f32 - 55.0, "{noclip}");
+        let mut menus = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn), With<PanelMenu>>();
+        let (ui, drawn) = menus.single(app.world()).unwrap();
+        let room = drawn.entity(find(&ui.tree, "noclip_room")).unwrap();
+        let height = app.world().get::<ComputedNode>(room).unwrap().size().y;
+        let bottom = noclip.y + height / 2.0;
+        assert!(
+            height > 40.0 && bottom < panels::PIXELS.y as f32,
+            "{bottom}"
+        );
         assert!(on(&mut app, noclip));
         press::<PanelMenu>(&mut app, "fly");
         assert!(!on(&mut app, noclip));

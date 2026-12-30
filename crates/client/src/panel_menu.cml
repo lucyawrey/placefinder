@@ -14,9 +14,9 @@
       <Box id="quit" pressable=true focusable=true quiet=true width=Px(116.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon icon=Power font_size=Px(20.0)/><Text id="quit_text" font_size=S/></Box>
     </Box>
   </Box>
-  <Box width=Px(134.0) height=Px(0.0)>
-    <Box id="noclip_room" position=Absolute top=Px(12.0) left=Px(0.0) right=Px(0.0) align=Center padding=S background=Surface border=Px(1.0) border_color=Line radius=Px(28.0)>
-      <Box id="noclip" pressable=true focusable=true quiet=true width=Px(116.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon id="noclip_icon" icon=Ghost font_size=Px(20.0)/><Text text="Noclip" font_size=S/></Box>
+  <Box width=Px(116.0) height=Px(0.0)>
+    <Box id="noclip_room" position=Absolute top=Px(8.0) left=Px(0.0) right=Px(0.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0)>
+      <Box id="noclip" pressable=true focusable=true quiet=true direction=Horizontal height=Px(42.0) radius=Px(21.0) align=Center justify=Center gap=S><Icon id="noclip_icon" icon=Ghost font_size=Px(18.0)/><Text text="Noclip" font_size=S/></Box>
     </Box>
   </Box>
 {choices}</Box>
