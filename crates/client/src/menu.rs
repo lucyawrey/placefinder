@@ -67,7 +67,7 @@ const CARD: f32 = 104.0;
 const BESIDE_IN_PIECE: f32 = 132.0;
 const AROUND_SHELVES: f32 = 34.0;
 /// The least height of a window with room for both shelves, and for one, in logical pixels.
-const ROOM_FOR_SHELVES: f32 = 610.0;
+const ROOM_FOR_SHELVES: f32 = 600.0;
 const ROOM_FOR_SHELF: f32 = 430.0;
 /// The room the buttons at the top right take from the window's right edge, in logical pixels,
 /// without those for the chat and VR.
@@ -277,6 +277,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::added_portals::AddedPortalsPlugin;
     use crate::frame::FramePlugin;
+    use crate::headset::Connected;
     use crate::history::HistoryPlugin;
     use crate::keybinds::{Action, Keybind, Keybinds};
     use crate::mouse_capture::MouseCapturePlugin;
@@ -465,18 +466,32 @@ pub(crate) mod tests {
         assert!(app.world().resource::<MenuOpen>().0);
     }
 
-    #[test]
-    fn a_click_on_the_address_reaches_it_level_with_the_window_buttons() {
-        let mut app = exploring(true);
+    fn resize(app: &mut App, width: f32, height: f32) {
         let mut windows = app.world_mut().query::<(Entity, &mut Window)>();
         let (window, mut resized) = windows.single_mut(app.world_mut()).unwrap();
-        let (width, height) = (1280.0, ROOM_FOR_SHELF);
         resized.resolution.set(width, height);
         app.world_mut().write_message(WindowResized {
             window,
             width,
             height,
         });
+    }
+
+    #[test]
+    fn both_shelves_show_at_the_windows_first_size_with_every_button_at_the_top_right() {
+        let mut app = exploring(true);
+        app.insert_resource(Connected(true));
+        app.insert_resource(ChatOn(true));
+        resize(&mut app, 1280.0, 720.0);
+        escape(&mut app);
+        let mut menus = app.world_mut().query_filtered::<&Shelves, With<Menu>>();
+        assert!(!menus.single(app.world()).unwrap().low);
+    }
+
+    #[test]
+    fn a_click_on_the_address_reaches_it_level_with_the_window_buttons() {
+        let mut app = exploring(true);
+        resize(&mut app, 1280.0, ROOM_FOR_SHELF);
         escape(&mut app);
         let address = click_on(&mut app, "address");
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(address));
