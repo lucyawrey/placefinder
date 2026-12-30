@@ -1,16 +1,24 @@
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 
-use check_core::modules::MemFiles;
-use serde::de::{
-    self, DeserializeSeed, EnumAccess, IntoDeserializer, MapAccess, VariantAccess, Visitor,
-};
-use serde::{Deserialize, Deserializer};
+use check_core::Files;
+use check_core::ast::{Arg, DataFile, Expr, ExprKind};
+use check_core::diag::Severity;
+use check_serde::Data;
+use serde::Deserialize;
+use serde::de::IntoDeserializer;
+use serde::de::value::Error as NotAKind;
 
 use crate::element::{Element, Kind};
+use crate::params::{Fill, Params, named_in};
 use crate::tree::{Id, Tree};
 
 const CLASS: &str = include_str!("ui.check");
+/// Puts components in the namespace `ui.check` is in, so they can't take a name it has.
+const PACKAGE: &str = "namespace ui";
+/// The most elements a page can have once its components are filled in. Each place a component
+/// puts a list of elements in counts as one too, so nested components can't repeat empty lists
+/// without end.
+const MOST_ELEMENTS: usize = 10_000;
 
 #[derive(Debug, PartialEq)]
 pub enum ReadError {
@@ -23,27 +31,133 @@ pub enum ReadError {
     DuplicateId(String),
     /// An image whose `src` climbs out of the Place's folder.
     OutsidePlace(String),
+    /// A tag that's neither an element nor a component.
+    UnknownTag(String),
+    /// A component whose file has no `<Script>`.
+    NoScript(String),
+    /// A component that holds itself, directly or through others.
+    HoldsItself(String),
+    TooManyElements,
 }
 
 /// Reads a `.cml` file, checked against `ui.check`, into a tree.
 pub fn read(path: &str, text: &str) -> Result<Tree, ReadError> {
-    let files = MemFiles(HashMap::from([("ui/ui.check".into(), CLASS.into())]));
-    let (root, _): (Read, _) =
-        check_serde::from_str_with_class(&files, "ui/", "ui", path, text, "ui.Element")
+    read_with(path, text, |name| Err(ReadError::UnknownTag(name.into())))
+}
+
+/// Reads a `.cml` file that can use components. `component` gives the text of a component's file,
+/// and is called once for each component used, by the page or by another component.
+pub fn read_with(
+    path: &str,
+    text: &str,
+    mut component: impl FnMut(&str) -> Result<String, ReadError>,
+) -> Result<Tree, ReadError> {
+    let folder = path.rfind('/').map_or("./", |end| &path[..=end]);
+    let mut files = UiFiles(HashMap::from([
+        ("ui.check".into(), CLASS.into()),
+        ("package.con".into(), PACKAGE.into()),
+    ]));
+    let (page, _) = parse(path, text);
+    let mut names = component_tags(text, &page.value);
+    while let Some(name) = names.pop() {
+        let file = format!("{name}.cmlx");
+        if files.0.contains_key(&file) {
+            continue;
+        }
+        let text = component(&name)?;
+        let (parsed, is_broken) = parse(&file, &text);
+        // Without one it's any Check expression, which would run. Check reports a broken file.
+        if parsed.component.is_none() && !is_broken {
+            return Err(ReadError::NoScript(name));
+        }
+        names.extend(component_tags(&text, &parsed.value));
+        files.0.insert(file, text);
+    }
+    let (page, components) =
+        check_serde::data_and_components(&files, folder, "ui", path, text, "ui.Element")
             .map_err(|e| ReadError::Invalid(e.to_string()))?;
-    check(&root, None, &mut HashSet::new())?;
-    let mut tree = Tree::new(root.element);
-    let id = tree.root();
-    append(&mut tree, id, root.children);
+    let mut builder = Builder {
+        components: &components,
+        uses: vec![Use::default()],
+        tree: None,
+        params: Params {
+            uses: vec![HashMap::new()],
+            ..Params::default()
+        },
+        elements_left: MOST_ELEMENTS,
+    };
+    builder.add(None, &page, 0)?;
+    let mut tree = builder.tree.expect("Check reads a page as one element");
+    tree.params = builder.params;
+    check(&tree, tree.root(), None, &mut HashSet::new())?;
     Ok(tree)
 }
 
+/// `ui.check` and the component files by name, found whatever folder they're looked for in, so
+/// errors name them as if they were all beside the page.
+struct UiFiles(HashMap<String, String>);
+
+impl Files for UiFiles {
+    fn read(&self, path: &str) -> Option<String> {
+        self.0.get(path.rsplit('/').next()?).cloned()
+    }
+
+    fn list(&self, _dir: &str) -> Option<Vec<String>> {
+        let mut names: Vec<String> = self.0.keys().cloned().collect();
+        // A component that takes a name `ui.check` has is the one in the wrong.
+        names.sort_by_key(|name| (name != "ui.check", name.clone()));
+        Some(names)
+    }
+}
+
+/// The file, and whether it has errors.
+fn parse(path: &str, text: &str) -> (DataFile, bool) {
+    let mut found = Vec::new();
+    let file = check_core::parser::parse_data_file(path, text, 0, &mut 0, &mut found);
+    let is_broken = found.iter().any(|d| d.severity == Severity::Error);
+    (file, is_broken)
+}
+
+/// The names of the tags that aren't built in.
+fn component_tags(text: &str, value: &Expr) -> Vec<String> {
+    let in_args = |args: &[Arg]| -> Vec<String> {
+        args.iter()
+            .flat_map(|arg| component_tags(text, &arg.value))
+            .collect()
+    };
+    match &value.kind {
+        ExprKind::Call(called, args) => {
+            let mut names = in_args(args);
+            // Attributes hold calls too, such as `Px(4.0)`.
+            if let ExprKind::Name(name) = &called.kind
+                && text[value.span.start..].starts_with('<')
+                && kind(name).is_none()
+            {
+                names.push(name.clone());
+            }
+            names
+        }
+        ExprKind::Method(_, _, args) | ExprKind::Record(args) => in_args(args),
+        ExprKind::List(items) | ExprKind::FieldTag(items) => items
+            .iter()
+            .flat_map(|item| component_tags(text, item))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn kind(name: &str) -> Option<Kind> {
+    Kind::deserialize(IntoDeserializer::<NotAKind>::into_deserializer(name)).ok()
+}
+
 fn check<'a>(
-    read: &'a Read,
+    tree: &'a Tree,
+    at: Id,
     parent: Option<Kind>,
     ids: &mut HashSet<&'a str>,
 ) -> Result<(), ReadError> {
-    let kind = read.element.kind;
+    let element = tree.element(at);
+    let kind = element.kind;
     let inline = matches!(kind, Kind::Span | Kind::Break | Kind::Link);
     let text_only = matches!(kind, Kind::Span | Kind::Break);
     let text_misplaced =
@@ -52,100 +166,164 @@ fn check<'a>(
     if text_misplaced || item_misplaced {
         return Err(ReadError::Misplaced(kind));
     }
-    if kind == Kind::Image && !place::address::inside_place(&read.element.src) {
-        return Err(ReadError::OutsidePlace(read.element.src.clone()));
+    if kind == Kind::Image && !place::address::inside_place(&element.src) {
+        return Err(ReadError::OutsidePlace(element.src.clone()));
     }
-    let id = read.element.id.as_str();
+    let id = element.id.as_str();
     if !id.is_empty() && !ids.insert(id) {
         return Err(ReadError::DuplicateId(id.into()));
     }
-    read.children
+    tree.children(at)
         .iter()
-        .try_for_each(|c| check(c, Some(kind), ids))
+        .try_for_each(|&child| check(tree, child, Some(kind), ids))
 }
 
-fn append(tree: &mut Tree, parent: Id, children: Vec<Read>) {
-    for child in children {
-        let id = tree.append(parent, child.element);
-        append(tree, id, child.children);
-    }
+/// Builds a tree from a page's value, putting each component's elements where it's used.
+struct Builder<'a> {
+    components: &'a HashMap<String, Data>,
+    /// The page, then each component use.
+    uses: Vec<Use<'a>>,
+    tree: Option<Tree>,
+    params: Params,
+    elements_left: usize,
 }
 
-/// An element as read, before it joins a tree.
-struct Read {
-    element: Element,
-    children: Vec<Read>,
+#[derive(Default)]
+struct Use<'a> {
+    component: &'a str,
+    /// Each parameter's value, and the use whose file it's written in.
+    params: HashMap<&'a str, (&'a Data, usize)>,
+    /// The use whose file this one is written in.
+    user: usize,
 }
 
-/// Each element class reads into the one `Element` struct, keeping its class as the kind.
-impl<'de> Deserialize<'de> for Read {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Read, D::Error> {
-        deserializer.deserialize_enum("Element", &[], ElementVisitor)
-    }
-}
-
-struct ElementVisitor;
-
-impl<'de> Visitor<'de> for ElementVisitor {
-    type Value = Read;
-
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("an element")
-    }
-
-    fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Read, A::Error> {
-        let (kind, fields) = data.variant::<Kind>()?;
-        let mut read = fields.struct_variant(&[], FieldsVisitor)?;
-        read.element.kind = kind;
-        Ok(read)
-    }
-}
-
-struct FieldsVisitor;
-
-impl<'de> Visitor<'de> for FieldsVisitor {
-    type Value = Read;
-
-    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        f.write_str("an element's fields")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Read, A::Error> {
-        let mut fields = WithoutChildren {
-            map,
-            children: Vec::new(),
-        };
-        let element = Element::deserialize(de::value::MapAccessDeserializer::new(&mut fields))?;
-        Ok(Read {
-            element,
-            children: fields.children,
-        })
-    }
-}
-
-/// Passes an element's fields through to `Element`, keeping its children aside.
-struct WithoutChildren<A> {
-    map: A,
-    children: Vec<Read>,
-}
-
-impl<'de, A: MapAccess<'de>> MapAccess<'de> for WithoutChildren<A> {
-    type Error = A::Error;
-
-    fn next_key_seed<K: DeserializeSeed<'de>>(
-        &mut self,
-        seed: K,
-    ) -> Result<Option<K::Value>, A::Error> {
-        while let Some(key) = self.map.next_key::<String>()? {
-            if key != "children" {
-                return seed.deserialize(key.into_deserializer()).map(Some);
-            }
-            self.children = self.map.next_value()?;
+impl<'a> Builder<'a> {
+    /// Adds the elements in `value`, which is written in the file of `user`.
+    fn add(&mut self, parent: Option<Id>, value: &'a Data, user: usize) -> Result<(), ReadError> {
+        if let Data::List(items) = value {
+            return items
+                .iter()
+                .try_for_each(|item| self.add(parent, item, user));
         }
-        Ok(None)
+        self.elements_left =
+            (self.elements_left.checked_sub(1)).ok_or(ReadError::TooManyElements)?;
+        match value {
+            Data::Param(name) => {
+                let (value, user) = self.uses[user].params[name.as_str()];
+                self.add(parent, value, user)
+            }
+            _ => self.add_element(parent, value, user),
+        }
     }
 
-    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, A::Error> {
-        self.map.next_value_seed(seed)
+    fn add_element(
+        &mut self,
+        parent: Option<Id>,
+        value: &'a Data,
+        user: usize,
+    ) -> Result<(), ReadError> {
+        let (mut name, mut fields) = class(value);
+        let mut user = user;
+        let mut outermost = None;
+        while let Some(body) = self.components.get(name) {
+            user = self.add_use(name, fields, user)?;
+            outermost.get_or_insert(user);
+            (name, fields) = class(body);
+        }
+        let mut children = None;
+        let (mut field_names, mut values, mut filled) = (Vec::new(), Vec::new(), Vec::new());
+        for (field, value) in fields {
+            if field == "children" {
+                children = Some(value);
+                continue;
+            }
+            if !named_in(value).is_empty() {
+                filled.push((field, value));
+            }
+            field_names.push(field.clone());
+            values.push(self.params.resolve(value, user));
+        }
+        let mut element: Element = check_serde::from_data(Data::Named {
+            name: None,
+            is_variant: false,
+            field_names: Some(field_names),
+            fields: values,
+        })
+        .map_err(|e| ReadError::Invalid(format!("{name}: {e}")))?;
+        element.kind = kind(name).expect("every element in `ui.check` is a `Kind`");
+        let id = match (&mut self.tree, parent) {
+            (Some(tree), Some(parent)) => tree.append(parent, element),
+            _ => self.tree.insert(Tree::new(element)).root(),
+        };
+        self.params
+            .fills
+            .extend(filled.into_iter().map(|(field, value)| Fill {
+                element: id,
+                field: field.clone(),
+                value: value.clone(),
+                user,
+            }));
+        if let Some(outermost) = outermost {
+            self.params.outermost.insert(id, outermost);
+        }
+        match children {
+            Some(children) => self.add(Some(id), children, user),
+            None => Ok(()),
+        }
+    }
+
+    /// Notes a use of a component written in the file of `user`, and gives its number.
+    fn add_use(
+        &mut self,
+        component: &'a str,
+        fields: impl Iterator<Item = (&'a String, &'a Data)>,
+        user: usize,
+    ) -> Result<usize, ReadError> {
+        let mut around = user;
+        while around != 0 {
+            if self.uses[around].component == component {
+                return Err(ReadError::HoldsItself(component.into()));
+            }
+            around = self.uses[around].user;
+        }
+        let params: HashMap<&str, _> = fields
+            .map(|(name, value)| (name.as_str(), (value, user)))
+            .collect();
+        let holds_elements = |value: &Data| {
+            matches!(
+                value,
+                Data::List(_)
+                    | Data::Named {
+                        is_variant: false,
+                        ..
+                    }
+            )
+        };
+        self.params.uses.push(
+            params
+                .iter()
+                .filter(|(_, (value, _))| !holds_elements(value))
+                .map(|(name, (value, user))| (name.to_string(), ((*value).clone(), *user)))
+                .collect(),
+        );
+        self.uses.push(Use {
+            component,
+            params,
+            user,
+        });
+        Ok(self.uses.len() - 1)
+    }
+}
+
+/// A class value's class and fields.
+fn class(value: &Data) -> (&str, impl Iterator<Item = (&String, &Data)>) {
+    match value {
+        Data::Named {
+            name: Some(name),
+            field_names: Some(names),
+            fields,
+            ..
+        } => (name, names.iter().zip(fields)),
+        _ => unreachable!("Check only lets elements be here"),
     }
 }
