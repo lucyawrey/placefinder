@@ -33,7 +33,7 @@ use ui::{
 
 use crate::keybinds::is_modifier;
 use crate::mcp::{Hands, Known, Server, Tools};
-use crate::menu;
+use crate::menu::{self, BelowMenu, MenuOpen};
 use crate::mouse_capture::grab_cursor;
 use crate::nav::{EscapeCloses, change, find, read, set_tooltips};
 use crate::places::Status;
@@ -42,7 +42,7 @@ use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::short;
 use crate::theme::green_islands;
 use crate::toasts::{self, Toast, Toasts};
-use crate::top_bar::Pieces;
+use crate::top_bar::{BOTTOM, Pieces};
 use crate::window_mode::{self, Buttons, IsImmersive, show_on};
 use claude::SignIn;
 use connection::{Approval, Begin, Chat, Said};
@@ -382,12 +382,15 @@ fn place_folder(status: &Status) -> Option<PathBuf> {
     }
 }
 
-/// On the box that stands for the chat while it's closed in browser mode.
+/// On the box that stands for the chat while it's closed, in browser mode and over the immersive
+/// menu.
 #[derive(Component)]
 struct ChatBox;
 
 /// How far the box and the help messages over it are from the window's bottom, in logical pixels.
 const BOX_BOTTOM: f32 = 24.0;
+/// Over the menu it's nearer, level with what the top bar's pieces keep free.
+const BOX_BOTTOM_IN_MENU: f32 = BOTTOM - 44.0;
 const OVER_BOX: f32 = BOX_BOTTOM + 44.0 + 12.0;
 
 fn spawn_box(mut commands: Commands) {
@@ -403,7 +406,7 @@ fn spawn_box(mut commands: Commands) {
             display: Display::None,
             ..default()
         },
-        // Over the page, and under the menu and the sheets.
+        // Over the page, and under the sheets.
         GlobalZIndex(1),
         ZIndex(-1),
         Pickable::IGNORE,
@@ -420,14 +423,27 @@ fn spawn_box(mut commands: Commands) {
 }
 
 fn show_box(
-    chat_box: Single<(&mut UiRoot, &mut Node), (With<ChatBox>, Without<Toasts>)>,
+    chat_box: Single<(&mut UiRoot, &mut Node, &mut ZIndex), (With<ChatBox>, Without<Toasts>)>,
     mut toasts: Query<&mut Node, With<Toasts>>,
     panel: Single<&Panel>,
     sheet: Res<OpenSheet>,
     immersive: IsImmersive,
+    menu: Res<MenuOpen>,
+    mut below: ResMut<BelowMenu>,
 ) {
-    let (mut ui, mut node) = chat_box.into_inner();
-    let shown = panel.boxed(&sheet, &immersive);
+    let (mut ui, mut node, mut layer) = chat_box.into_inner();
+    let shown = panel.boxed(&sheet, &immersive, &menu);
+    below.set_if_neq(BelowMenu(shown && menu.0));
+    // Over the menu's dimming, but still under a sheet's.
+    layer.set_if_neq(ZIndex(if menu.0 && !sheet.any() { 1 } else { -1 }));
+    let bottom = px(if menu.0 {
+        BOX_BOTTOM_IN_MENU
+    } else {
+        BOX_BOTTOM
+    });
+    if node.bottom != bottom {
+        node.bottom = bottom;
+    }
     let display = if shown { Display::Flex } else { Display::None };
     if node.display != display {
         node.display = display;
@@ -442,10 +458,12 @@ fn show_box(
     let asks = any(|talk| !talk.cards.is_empty());
     let acts = any(|talk| talk.acting);
     let news = asks || acts || any(|talk| talk.unseen);
+    let works = any(|talk| talk.working);
+    let moves = works && !asks;
     let text = match () {
         () if asks => Text::agent_asks,
         () if acts => Text::agent_acts,
-        () if any(|talk| talk.working) => Text::agent_works,
+        () if works => Text::agent_works,
         () if news => Text::agent_done,
         () => Text::chat_hint,
     };
@@ -457,19 +475,39 @@ fn show_box(
         e.border_color = Some(if news { Token::Accent } else { Token::Line });
     });
     set("box_icon", &|e| e.color = news.then_some(Token::Accent));
+    set("box_dots", &|e| e.hidden = !moves);
     set("box_text", &|e| {
         e.text = text.get().into();
-        e.color = (!news).then_some(Token::Muted);
+        e.color = match () {
+            () if moves => Some(Token::Accent),
+            () if news => None,
+            () => Some(Token::Muted),
+        };
+        e.bold = moves.then_some(true);
     });
+    let working = panel.talks.iter().filter(|talk| talk.working);
+    light_dots(&mut ui.tree, working.map(|talk| talk.began).min());
+}
+
+/// Lights the dots in turn, or none for an agent that waits for the person.
+fn light_dots(tree: &mut Tree, began: Option<Instant>) {
+    for at in 0..3 {
+        let on = began.is_some_and(|began| began.elapsed().as_millis() / DOT % 3 == at);
+        let dot = find(tree, &format!("dot_{at}"));
+        change(tree, dot, |e| {
+            e.background = Some(if on { Token::Accent } else { Token::Line });
+        });
+    }
 }
 
 impl Panel {
     /// Whether the box stands for the chat.
-    fn boxed(&self, sheet: &OpenSheet, immersive: &IsImmersive) -> bool {
+    fn boxed(&self, sheet: &OpenSheet, immersive: &IsImmersive, menu: &MenuOpen) -> bool {
         let going = |talk: &Talk| talk.working || talk.unseen;
         let acting = self.talks.iter().any(|talk| talk.acting);
-        let stands =
-            (self.talked || self.talks.iter().any(going)) && !self.box_hidden && !immersive.on();
+        let stands = (self.talked || self.talks.iter().any(going))
+            && !self.box_hidden
+            && (menu.0 || !immersive.on());
         (stands || acting) && !sheet.is(Sheet::Chat) && !immersive.in_headset()
     }
 
@@ -1905,6 +1943,7 @@ fn show(
     own: Res<ChatFolder>,
     focus: Res<InputFocus>,
     immersive: IsImmersive,
+    menu: Res<MenuOpen>,
     mut toasts: MessageWriter<Toast>,
 ) {
     let (mut ui, drawn, mut panel) = panel.into_inner();
@@ -1913,7 +1952,7 @@ fn show(
         panel.unseen = !panel.cards.is_empty();
     }
     // The box says it itself.
-    let quiet = shown || panel.boxed(&sheet, &immersive);
+    let quiet = shown || panel.boxed(&sheet, &immersive, &menu);
     let news = panel.talks.iter_mut().filter_map(|talk| talk.news.take());
     toasts.write_batch(news.last().filter(|_| !quiet));
     let unseen = panel.talks.iter().any(|talk| talk.unseen);
@@ -1936,6 +1975,9 @@ fn show(
     let (empty, blank) = (typed.is_empty(), typed.trim().is_empty());
     let modes = !tree.children(find(tree, "agent_mode")).is_empty();
     let step = panel.current_step(tree).to_string();
+    if panel.working {
+        light_dots(tree, panel.cards.is_empty().then_some(panel.began));
+    }
     let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
         let id = find(tree, id);
         change(tree, id, to);
@@ -2038,13 +2080,6 @@ fn show(
     set("work", &|e| e.hidden = !working);
     if working {
         let worked = panel.began.elapsed().as_secs();
-        for dot in 0..3 {
-            // They take turns, and stand still while the agent waits for the person.
-            let on = !asks && panel.began.elapsed().as_millis() / DOT % 3 == dot;
-            set(&format!("dot_{dot}"), &|e| {
-                e.background = Some(if on { Token::Accent } else { Token::Line });
-            });
-        }
         set("work_text", &|e| {
             let text = if asks {
                 Text::agent_asks
@@ -2732,6 +2767,20 @@ mod tests {
             assert!(!dot(&mut app));
             assert_eq!((toast(&mut app), boxed(&mut app)), (None, None));
         }
+    }
+
+    #[test]
+    fn in_immersive_mode_the_box_shows_only_over_the_menu() {
+        let mut app = chatting(true);
+        say(&mut app, "run");
+        escape(&mut app);
+        assert_eq!(boxed(&mut app), None);
+        escape(&mut app);
+        app.update();
+        assert!(boxed(&mut app).is_some());
+        escape(&mut app);
+        app.update();
+        assert_eq!(boxed(&mut app), None);
     }
 
     #[test]

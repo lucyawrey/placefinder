@@ -26,6 +26,7 @@ impl Plugin for MenuPlugin {
         app.add_message::<CloseMenu>()
             .add_message::<Capture>()
             .init_resource::<MenuOpen>()
+            .init_resource::<BelowMenu>()
             .init_resource::<ChatOn>()
             .init_resource::<Loading>()
             .add_systems(Startup, spawn)
@@ -39,6 +40,10 @@ impl Plugin for MenuPlugin {
 /// A sheet opened from the menu covers it, and goes back to it.
 #[derive(Resource, Default)]
 pub struct MenuOpen(pub bool);
+
+/// Whether something shows at the window's bottom, below the menu.
+#[derive(Resource, Default, PartialEq)]
+pub struct BelowMenu(pub bool);
 
 /// Asks to go from the menu back to the Place.
 #[derive(Message)]
@@ -195,6 +200,7 @@ fn show(
     sheet: Res<OpenSheet>,
     switch_vr: SwitchVr,
     chat_on: Res<ChatOn>,
+    below: Res<BelowMenu>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let (mut ui, mut node, mut background, mut shelves) = screen.into_inner();
@@ -217,7 +223,8 @@ fn show(
     let more = usize::from(switch_vr.shows()) + usize::from(chat_on.0);
     let top_right = TOP_RIGHT + more as f32 * top_bar::BUTTON;
     let under_buttons = window.width() < width + 2.0 * top_right;
-    let height = window.height() - if under_buttons { 2.0 * BOTTOM } else { 0.0 };
+    let beside = under_buttons || below.0;
+    let height = window.height() - if beside { 2.0 * BOTTOM } else { 0.0 };
     set("menu_cards", &|e| {
         e.width = Some(ui::Length::Px(width));
         e.hidden = height < ROOM_FOR_SHELF;
