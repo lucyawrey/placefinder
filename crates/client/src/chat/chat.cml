@@ -9,7 +9,7 @@
     <Box id="new" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=Plus font_size=Px(18.0)/></Box>
     <Box id="close_chat" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=X font_size=Px(18.0)/></Box>
   </Box>
-  <Box id="folder_note" direction=Horizontal gap=S><Box/><Box grow=true><Text id="folder_note_text" font_size=S/></Box></Box>
+  <Box id="folder_note" direction=Horizontal align=Center gap=S><Box/><Text id="folder_note_text" font_size=S/><Box width=Px(4.0)/><Box id="start_next" pressable=true focusable=true height=Px(32.0) direction=Horizontal align=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(16.0)/><Text id="start_next_text" bold=true font_size=S/><Box width=Px(16.0)/></Box></Box>
   <Box id="messages" grow=true scroll=Vertical direction=Horizontal gap=S>
     <Box id="rows" grow=true gap=S/>
     <Box/>

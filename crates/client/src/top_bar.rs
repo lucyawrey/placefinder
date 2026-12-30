@@ -43,14 +43,6 @@ pub const HEIGHT: f32 = 68.0;
 /// bar, though the Place shows between its pieces.
 pub const BOTTOM: f32 = 56.0;
 
-/// The least space around a floating piece, in logical pixels.
-pub const AROUND: f32 = 12.0;
-
-/// The agent chat's width, in logical pixels.
-pub fn chat_width(window: &Window) -> f32 {
-    (window.width() - 2.0 * AROUND).clamp(0.0, 380.0)
-}
-
 /// The pieces of a root that float over the Place, which clicks on don't reach. Every root of the
 /// app's own has it, and Places' pages don't.
 #[derive(Component)]
@@ -222,22 +214,13 @@ pub fn lower(tree: &mut Tree, scale: f32) {
     }
 }
 
-/// Starts each Place's page below the bar and beside the agent chat, with the page's background
-/// behind them. The headset's panel has neither.
-fn make_room(
-    mut pages: Query<&mut Node, (With<UiRoot>, Without<Pieces>)>,
-    immersive: IsImmersive,
-    chat: Res<ChatOpen>,
-    window: Single<&Window, With<PrimaryWindow>>,
-) {
+/// Starts each Place's page below the bar, with the page's background behind the bar. The headset's
+/// panel has no bar.
+fn make_room(mut pages: Query<&mut Node, (With<UiRoot>, Without<Pieces>)>, immersive: IsImmersive) {
     let top = px(if immersive.in_headset() { 0.0 } else { HEIGHT });
-    let right = px(match chat.0 && !immersive.in_headset() {
-        true => chat_width(&window) + 2.0 * AROUND,
-        false => 0.0,
-    });
     for mut page in &mut pages {
-        if (page.padding.top, page.padding.right) != (top, right) {
-            (page.padding.top, page.padding.right) = (top, right);
+        if page.padding.top != top {
+            page.padding.top = top;
         }
     }
 }

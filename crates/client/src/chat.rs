@@ -1,4 +1,4 @@
-//! The built-in agent chat, in a panel at the window's right side.
+//! The built-in agent chat, in a panel in the middle of the window.
 
 mod connection;
 mod message;
@@ -29,10 +29,11 @@ use crate::mouse_capture::{ChatOpen, grab_cursor};
 use crate::nav::{change, find, read, set_tooltips};
 use crate::places::Status;
 use crate::settings::Saving;
-use crate::sheets::OpenSheet;
+use crate::sheets::{self, OpenSheet};
 use crate::suggestions::short;
 use crate::theme::green_islands;
-use crate::top_bar::{AROUND, HEIGHT, Pieces, chat_width};
+use crate::toasts::{self, Toast};
+use crate::top_bar::{HEIGHT, Pieces};
 use crate::window_mode::{self, Buttons, IsImmersive, show_on};
 use connection::{Approval, Chat, Said};
 use message::{Block, Style};
@@ -51,7 +52,8 @@ impl Plugin for ChatPlugin {
                     .chain()
                     .after(window_mode::act)
                     .before(menu::keep)
-                    .before(grab_cursor),
+                    .before(grab_cursor)
+                    .before(toasts::show),
             );
     }
 }
@@ -81,8 +83,8 @@ impl Default for Agent {
 }
 
 /// How many characters of a step or the folder fit on their line.
-const LONGEST_STEP: usize = 30;
-const LONGEST_FOLDER: usize = 30;
+const LONGEST_STEP: usize = 72;
+const LONGEST_FOLDER: usize = 60;
 /// How many characters of the agent's own name for an answer fit on its button.
 const LONGEST_NAME: usize = 40;
 /// The most lines shown of a file's changes or a command's output.
@@ -106,6 +108,8 @@ struct Panel {
     working: bool,
     /// Whether the agent finished while the panel was closed, or waits for an answer.
     unseen: bool,
+    /// What to say about that, if the panel is closed.
+    news: Option<Toast>,
     /// Whether the newest row stays in view.
     following: bool,
     /// How far the rows scrolled at most in the last frame.
@@ -166,7 +170,11 @@ impl Drop for Ending {
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("chat.cml", include_str!("chat/chat.cml"));
-    for (id, text) in [("title", Text::chat_title), ("hint", Text::chat_hint)] {
+    for (id, text) in [
+        ("title", Text::chat_title),
+        ("hint", Text::chat_hint),
+        ("start_next_text", Text::chat_folder_start),
+    ] {
         let id = find(&tree, id);
         tree.update(id, |e| e.text = text.get().into());
     }
@@ -188,6 +196,7 @@ fn spawn(mut commands: Commands) {
         talked: false,
         working: false,
         unseen: false,
+        news: None,
         following: true,
         furthest: 0.0,
         message: None,
@@ -200,8 +209,6 @@ fn spawn(mut commands: Commands) {
         Name::new("Chat"),
         Node {
             position_type: PositionType::Absolute,
-            right: px(AROUND),
-            bottom: px(AROUND),
             display: Display::None,
             ..default()
         },
@@ -295,7 +302,7 @@ impl Panel {
             tree.append(self.rows, room(0.0, 8.0));
         }
         let row = tree.append(self.rows, across());
-        tree.append(row, room(64.0, 0.0));
+        tree.append(row, room(160.0, 0.0));
         let bubble = tree.append(
             row,
             Element {
@@ -365,6 +372,7 @@ impl Panel {
         self.drop_cards(tree);
         self.working = false;
         self.unseen = true;
+        self.news = Some(Toast::AgentDone);
         if let Some(problem) = problem {
             self.problem(tree, problem);
         }
@@ -492,6 +500,7 @@ impl Panel {
     fn ask(&mut self, tree: &mut Tree, approval: Approval) {
         self.close_message(tree);
         self.unseen = true;
+        self.news = Some(Toast::AgentAsks);
         let asked = &approval.request.tool_call;
         // The request can leave out what its step already says.
         let mut call = match self.steps.get(&asked.tool_call_id) {
@@ -928,7 +937,7 @@ fn act(
                 (EventKind::Activate, "send") => {
                     typed = Some(tree.element(find(tree, "text")).value.text().into());
                 }
-                (EventKind::Activate, "new") => {
+                (EventKind::Activate, "new" | "start_next") => {
                     let folder = panel.next_folder(&status, &own);
                     panel.start(tree, &agent, folder);
                 }
@@ -1023,23 +1032,33 @@ fn show(
     focus: Res<InputFocus>,
     immersive: IsImmersive,
     window: Single<&Window, With<PrimaryWindow>>,
+    mut toasts: MessageWriter<Toast>,
 ) {
     let (mut ui, drawn, mut node, mut panel) = panel.into_inner();
     let shown = open.0 && !immersive.in_headset();
     if shown {
         panel.unseen = !panel.cards.is_empty();
     }
+    if let Some(news) = panel.news.take().filter(|_| !shown) {
+        toasts.write(news);
+    }
     for mut bar in &mut bars {
         show_on(&mut bar.tree, "chat", open.0);
         let dot = find(&bar.tree, "chat_dot");
         change(&mut bar.tree, dot, |e| e.hidden = shown || !panel.unseen);
     }
-    let top = px(HEIGHT);
-    let width = px(chat_width(&window));
-    let display = if shown { Display::Flex } else { Display::None };
-    if (node.display, node.top, node.width) != (display, top, width) {
-        (node.display, node.top, node.width) = (display, top, width);
-    }
+    let size = sheets::size_in(window.size(), HEIGHT);
+    let at = (window.size() - size) / 2.0;
+    let place = Node {
+        position_type: PositionType::Absolute,
+        display: if shown { Display::Flex } else { Display::None },
+        left: px(at.x),
+        top: px(at.y),
+        width: px(size.x),
+        height: px(size.y),
+        ..default()
+    };
+    node.set_if_neq(place);
     if !shown {
         return;
     }
@@ -1080,6 +1099,7 @@ fn show(
         _ => None,
     };
     set("folder_note", &|e| e.hidden = note.is_none());
+    set("start_next", &|e| e.hidden = missing);
     set("folder_note_text", &|e| {
         e.text = note.clone().unwrap_or_default();
         e.color = Some(match missing {
@@ -1216,6 +1236,14 @@ mod tests {
         !tree.element(find(tree, "chat_dot")).hidden
     }
 
+    /// The help message that shows, if one does.
+    fn toast(app: &mut App) -> Option<String> {
+        let mut roots = (app.world_mut()).query_filtered::<&UiRoot, With<toasts::Toasts>>();
+        let tree = &roots.single(app.world()).unwrap().tree;
+        let text = tree.element(find(tree, "toast_text")).text.clone();
+        (!tree.element(find(tree, "toast")).hidden).then_some(text)
+    }
+
     fn say(app: &mut App, text: &str) {
         let input = find(&panel(app).1.tree, "text");
         send(app, input, EventKind::Submit(text.into()));
@@ -1310,9 +1338,11 @@ mod tests {
         app.update();
         assert!(app.should_exit().is_none());
         assert!(dot(&mut app));
+        assert_eq!(toast(&mut app).as_deref(), Some(Text::agent_done.get()));
         tap(&mut app, KeyCode::KeyG);
         (0..2).for_each(|_| app.update());
         assert!(!dot(&mut app));
+        assert_eq!(toast(&mut app), None);
     }
 
     fn choose_folder(app: &mut App, path: &str) {
