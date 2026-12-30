@@ -121,6 +121,10 @@ const LONGEST_TITLE: usize = 40;
 const LONGEST_NOW: usize = 42;
 /// How long each dot is lit while the agent works, in milliseconds.
 const DOT: u128 = 400;
+/// About how far what shows of a growing message is behind what came in, and how long scrolling to
+/// its newest line takes, in seconds.
+const BEHIND: f32 = 0.12;
+const GLIDE: f32 = 0.06;
 /// How long the person has to have typed nothing for the agent to close the chat, in seconds.
 const STILL: f32 = 2.0;
 /// Frames until the chat is no longer drawn or in the way of a press, once it's closed.
@@ -149,8 +153,8 @@ struct Panel {
     missing: Option<String>,
     /// Whether the person closed the box that stands for the chat, until they open the chat again.
     box_hidden: bool,
-    /// How far the rows scrolled at most in the last frame.
-    furthest: f32,
+    /// How far down the rows were left in the last frame. `None` goes straight to the newest one.
+    scrolled: Option<f32>,
     /// Whether the list of chats is folded away.
     folded: bool,
     /// Whether the list has the archived ones.
@@ -254,6 +258,8 @@ struct Talk {
 struct Message {
     id: Option<MessageId>,
     text: String,
+    /// How much of the text shows, in bytes.
+    shown: usize,
     holder: Id,
     blocks: Vec<(Block, Id)>,
     /// Boxes in the holder, each with the next `GROUP` blocks.
@@ -361,7 +367,7 @@ fn spawn(mut commands: Commands) {
         chosen: None,
         missing: None,
         box_hidden: false,
-        furthest: 0.0,
+        scrolled: None,
         folded: false,
         archived: false,
         sure: false,
@@ -566,7 +572,7 @@ impl Panel {
         let (asking, none) = (self.asking, self.cards.is_empty());
         change(tree, asking, |e| e.hidden = none);
         // Goes to its newest message.
-        (self.following, self.furthest) = (true, -1.0);
+        (self.following, self.scrolled) = (true, None);
     }
 
     /// Takes out a conversation that isn't open.
@@ -872,6 +878,7 @@ impl Talk {
         let message = self.message.get_or_insert_with(|| Message {
             id: chunk.message_id,
             text: String::new(),
+            shown: 0,
             holder: tree.append(rows, column()),
             blocks: Vec::new(),
             groups: Vec::new(),
@@ -895,6 +902,7 @@ impl Talk {
 
     /// Gives a message its copy buttons.
     fn finish(&mut self, tree: &mut Tree, mut message: Message) {
+        message.shown = message.text.len();
         message.draw(tree, false);
         if message.blocks.is_empty() {
             return tree.remove(message.holder);
@@ -1204,9 +1212,17 @@ impl Talk {
 }
 
 impl Message {
+    /// Shows more of the text, at an even pace though it comes in bursts. Whether there was more.
+    fn show_more(&mut self, seconds: f32) -> bool {
+        let rest = &self.text[self.shown..];
+        let more = (rest.chars().count() as f32 * seconds / BEHIND).ceil() as usize;
+        self.shown += rest.chars().take(more).map(char::len_utf8).sum::<usize>();
+        more > 0
+    }
+
     /// Draws the blocks that changed, which are the last ones while it grows.
     fn draw(&mut self, tree: &mut Tree, growing: bool) {
-        let blocks = message::blocks(&self.text, growing);
+        let blocks = message::blocks(&self.text[..self.shown], growing);
         let same = (self.blocks.iter().zip(&blocks))
             .take_while(|((drawn, _), block)| drawn == *block)
             .count();
@@ -1872,11 +1888,15 @@ fn let_act(
     }
 }
 
-fn listen(panel: Single<(&mut UiRoot, &mut Panel)>, mut chats: ResMut<Chats>, known: Known) {
+fn listen(
+    panel: Single<(&mut UiRoot, &mut Panel)>,
+    mut chats: ResMut<Chats>,
+    known: Known,
+    time: Res<Time<Real>>,
+) {
     let (mut ui, mut panel) = panel.into_inner();
     let mut refused = false;
     for talk in &mut panel.talks {
-        let mut heard = false;
         while let Some(said) = talk.chat.as_mut().and_then(Chat::next) {
             match said {
                 Said::Acts(act) => talk.judge(&mut ui.tree, act, &known),
@@ -1885,11 +1905,10 @@ fn listen(panel: Single<(&mut UiRoot, &mut Panel)>, mut chats: ResMut<Chats>, kn
                     talk.hear(&mut ui.tree, said);
                 }
             }
-            heard = true;
         }
-        // Once for all the pieces that came in, since drawing takes longer the longer the message
-        // is.
-        if heard && let Some(message) = &mut talk.message {
+        if let Some(message) = &mut talk.message
+            && message.show_more(time.delta_secs())
+        {
             message.draw(&mut ui.tree, true);
         }
         if talk.talked
@@ -2267,6 +2286,7 @@ fn end_of(folder: &Path) -> String {
 fn follow(
     panel: Single<(&UiRoot, &Drawn, &mut Panel)>,
     mut scrolled: Query<(&ComputedNode, &mut ScrollPosition)>,
+    time: Res<Time<Real>>,
 ) {
     let (ui, drawn, mut panel) = panel.into_inner();
     let area = drawn.scrolled(find(&ui.tree, "messages"));
@@ -2276,15 +2296,23 @@ fn follow(
     if node.size().y == 0.0 {
         return;
     }
-    let furthest = (node.content_size().y - node.size().y).max(0.0) * node.inverse_scale_factor();
-    if furthest == panel.furthest {
-        panel.following = at.y >= furthest - 2.0;
-    } else {
-        panel.furthest = furthest;
-        if panel.following {
-            at.y = furthest;
-        }
+    let pixel = node.inverse_scale_factor();
+    let height = node.size().y * pixel;
+    let furthest = (node.content_size().y * pixel - height).max(0.0);
+    if at.y >= furthest - 2.0 {
+        panel.following = true;
+    } else if panel.scrolled.is_some_and(|before| at.y < before) {
+        panel.following = false;
     }
+    let left = furthest - at.y;
+    if panel.following && left != 0.0 {
+        let step = (left * (1.0 - (-time.delta_secs() / GLIDE).exp())).max(pixel);
+        at.y = match panel.scrolled {
+            Some(_) if left > step && left < height => at.y + step,
+            _ => furthest,
+        };
+    }
+    panel.scrolled = Some(at.y);
 }
 
 #[cfg(test)]
@@ -2766,6 +2794,39 @@ mod tests {
             (0..2).for_each(|_| app.update());
             assert!(!dot(&mut app));
             assert_eq!((toast(&mut app), boxed(&mut app)), (None, None));
+        }
+    }
+
+    #[test]
+    fn the_newest_text_stays_in_view_unless_the_person_scrolls_up() {
+        let mut app = chatting(false);
+        let answered = |app: &mut App| {
+            say(app, &"line\n\n".repeat(40));
+            run_until(app, |panel| !panel.working);
+            // The time for it to glide there.
+            run_for(app, Duration::from_millis(500));
+            let (_, ui, drawn, _) = panel(app);
+            let area = drawn.scrolled(find(&ui.tree, "messages")).unwrap();
+            let node = app.world().get::<ComputedNode>(area).unwrap();
+            let furthest = (node.content_size().y - node.size().y) * node.inverse_scale_factor();
+            (area, furthest)
+        };
+        let (area, furthest) = answered(&mut app);
+        let at = |app: &App| app.world().get::<ScrollPosition>(area).unwrap().y;
+        assert!(furthest > 100.0 && at(&app) == furthest, "{furthest}");
+
+        app.world_mut().get_mut::<ScrollPosition>(area).unwrap().y -= 50.0;
+        run_for(&mut app, Duration::from_millis(100));
+        assert_eq!(at(&app), furthest - 50.0);
+        let (_, furthest) = answered(&mut app);
+        assert_eq!(at(&app), furthest);
+    }
+
+    fn run_for(app: &mut App, time: Duration) {
+        let start = Instant::now();
+        while start.elapsed() < time {
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
         }
     }
 

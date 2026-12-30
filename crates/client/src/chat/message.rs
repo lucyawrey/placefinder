@@ -1,5 +1,7 @@
 //! What the agent's messages and file changes look like as text.
 
+use std::borrow::Cow;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 /// How a piece of text looks.
@@ -33,8 +35,12 @@ pub enum Block {
 const FENCE: &str = "```";
 
 /// Splits Markdown into blocks. What can't be shown, such as italics, is plain text. While the message
-/// is `growing`, it leaves out a table that isn't one yet.
+/// is `growing`, it leaves out a table that isn't one yet, and marks whose text is still to come.
 pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
+    let text = &*match growing {
+        true => ended(text),
+        false => text.into(),
+    };
     let mut blocks = Vec::new();
     let mut spans: Spans = Vec::new();
     // The next number of each list around, or `None` for bullets.
@@ -133,6 +139,28 @@ pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
     blocks
 }
 
+/// Ends the bold and code that a growing text is in the middle of, so it looks right from its first
+/// letter instead of changing once the end comes in.
+fn ended(text: &str) -> Cow<'_, str> {
+    let start = text.rfind('\n').map_or(0, |at| at + 1);
+    let marks = |c: char| c.is_ascii_digit() || " \t#*-+`>.)".contains(c);
+    let text = match text[start..].chars().all(marks) {
+        true => &text[..start],
+        false => text,
+    };
+    let fences = text.lines().filter(|l| l.trim_start().starts_with(FENCE));
+    if fences.count() % 2 == 1 {
+        return text.into();
+    }
+    let text = text.trim_end_matches(['*', '`']).trim_end();
+    let paragraph = text.rfind("\n\n").map_or(text, |at| &text[at..]);
+    let pieces: Vec<_> = paragraph.split('`').collect();
+    let bolds: usize = (pieces.iter().step_by(2).map(|t| t.matches("**").count())).sum();
+    let code = if pieces.len() % 2 == 0 { "`" } else { "" };
+    let bold = if bolds % 2 == 1 { "**" } else { "" };
+    format!("{text}{code}{bold}").into()
+}
+
 /// Adds text to what comes before it if it looks the same.
 fn add(spans: &mut Spans, style: Style, text: &str) {
     match spans.last_mut() {
@@ -219,6 +247,22 @@ mod tests {
             let table = matches!(shown.last(), Some(Block::Table(_)));
             assert!(end < whole || table, "{shown:?}");
             assert!(table || shown.len() <= 1, "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_growing_message_never_shows_its_marks() {
+        let text = "Some **bold and `code` words** here\n\n- An `item`\n\n## Title\n\nThe **end**.";
+        for (end, _) in text.char_indices() {
+            for block in blocks(&text[..end], true) {
+                let (Block::Paragraph(spans) | Block::Heading(_, spans) | Block::Item(_, _, spans)) =
+                    block
+                else {
+                    panic!("{block:?}");
+                };
+                let shown: String = spans.into_iter().map(|(_, text)| text).collect();
+                assert!(!shown.contains(['*', '`', '#', '-']), "{shown}");
+            }
         }
     }
 
