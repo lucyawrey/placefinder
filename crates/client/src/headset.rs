@@ -36,9 +36,8 @@ fn watch(mut commands: Commands) {
     };
     let (send, answers) = channel();
     std::thread::spawn(move || {
-        while let Some(connected) = is_connected(&library)
-            && send.send(connected).is_ok()
-        {
+        // SteamVR can be missing for a moment, as while it updates.
+        while send.send(is_connected(&library).unwrap_or(false)).is_ok() {
             std::thread::sleep(CHECK_EVERY);
         }
     });
