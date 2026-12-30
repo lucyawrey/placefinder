@@ -4,6 +4,7 @@ use std::hash::Hash;
 use std::marker::PhantomData;
 
 use crate::element::{Color, Element, Font, TextSize};
+use crate::params::{Param, Params};
 
 /// An element in a `Tree`. Ids aren't reused, so one never names a later element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -20,6 +21,7 @@ pub struct Tree {
     effects: Vec<Option<Effect>>,
     /// The element each effect goes with, if any.
     owners: Vec<Option<Id>>,
+    pub(crate) params: Params,
 }
 
 type Effect = Box<dyn FnMut(&mut Tree) + Send + Sync>;
@@ -74,6 +76,7 @@ impl Tree {
             readers: Vec::new(),
             effects: Vec::new(),
             owners: Vec::new(),
+            params: Params::default(),
         };
         tree.insert(root, None);
         tree
@@ -115,6 +118,7 @@ impl Tree {
             self.changes.reordered.remove(&gone);
             self.changes.removed.push(gone);
         }
+        (self.params.fills).retain(|fill| !removed.contains(&fill.element));
         let freed: HashSet<usize> = (0..self.owners.len())
             .filter(|&i| self.owners[i].is_some_and(|o| removed.contains(&o)))
             .collect();
@@ -167,6 +171,27 @@ impl Tree {
         } else {
             let all = self.descendants(id);
             self.changes.updated.extend(all);
+        }
+    }
+
+    /// Sets a parameter of the component `id` is the outermost element of, which changes only the
+    /// element fields it fills.
+    pub fn set_param(&mut self, id: Id, name: &str, value: impl Into<Param>) {
+        let component = self.params.outermost[&id];
+        let param = self.params.uses[component].get_mut(name);
+        // The value names no parameters, so which use it's from doesn't matter.
+        *param.expect("the component has the parameter") = (value.into().0, component);
+        let changed: Vec<_> = (self.params.fills.iter())
+            .filter(|fill| (self.params).depends(&fill.value, fill.user, (component, name)))
+            .map(|fill| {
+                let value = self.params.resolve(&fill.value, fill.user);
+                (fill.element, fill.field.clone(), value)
+            })
+            .collect();
+        for (element, field, value) in changed {
+            self.update(element, |element| {
+                (element.set(&field, value)).expect("the value has the parameter's type")
+            });
         }
     }
 
@@ -259,6 +284,19 @@ impl Tree {
                 let value = tree.get(signal).clone();
                 tree.update(id, |element| set(element, value));
             }
+        };
+        self.add_effect(Some(id), &[signal.id()], Box::new(effect));
+    }
+
+    /// Keeps a component's parameter set from a signal, as `set_param` sets it, until the
+    /// component is removed.
+    pub fn bind_param<T>(&mut self, id: Id, name: &'static str, signal: Signal<T>)
+    where
+        T: Clone + Into<Param> + Send + Sync + 'static,
+    {
+        let effect = move |tree: &mut Tree| {
+            let value = tree.get(signal).clone();
+            tree.set_param(id, name, value);
         };
         self.add_effect(Some(id), &[signal.id()], Box::new(effect));
     }

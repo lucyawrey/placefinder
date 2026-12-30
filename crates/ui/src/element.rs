@@ -1,5 +1,6 @@
 use std::fmt;
 
+use check_serde::Data;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer};
 
@@ -23,6 +24,36 @@ pub enum Kind {
     Slider,
 }
 
+/// Declares `Element` with a function that sets a field by its name.
+macro_rules! element {
+    (
+        $(#[$meta:meta])*
+        pub struct Element {
+            #[serde(skip)]
+            pub kind: Kind,
+            $($(#[$field_meta:meta])* pub $field:ident: $type:ty,)*
+        }
+    ) => {
+        $(#[$meta])*
+        pub struct Element {
+            #[serde(skip)]
+            pub kind: Kind,
+            $($(#[$field_meta])* pub $field: $type,)*
+        }
+
+        impl Element {
+            pub(crate) fn set(&mut self, field: &str, value: Data) -> Result<(), check_serde::Error> {
+                match field {
+                    $(stringify!($field) => self.$field = check_serde::from_data(value)?,)*
+                    _ => unreachable!("`Element` has every field in `ui.check`"),
+                }
+                Ok(())
+            }
+        }
+    };
+}
+
+element! {
 /// One element's fields, as `ui.check` declares them. Fields an element's kind doesn't
 /// declare stay at their defaults. A `None` style field takes its default, or for `color`,
 /// `font_size`, `font` and `bold` the nearest ancestor's.
@@ -92,6 +123,7 @@ pub struct Element {
     pub border: Option<Space>,
     pub border_color: Option<Color>,
     pub radius: Option<Space>,
+}
 }
 
 impl Element {
