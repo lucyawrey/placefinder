@@ -83,7 +83,7 @@ impl Default for Agent {
 const LONGEST_STEP: usize = 72;
 const LONGEST_FOLDER: usize = 40;
 /// How many characters of a chat's title fit in the list, and above the chat.
-const LONGEST_ROW: usize = 12;
+const LONGEST_ROW: usize = 13;
 const LONGEST_TITLE: usize = 40;
 /// How many characters of the current step fit beside what the agent is doing.
 const LONGEST_NOW: usize = 48;
@@ -150,7 +150,7 @@ struct Row {
     text: Id,
     /// Shows that it's done or needs an answer.
     dot: Id,
-    /// Light up in turn while its agent works.
+    /// Light up in turn in place of the icon while its agent works.
     dots: [Id; 3],
 }
 
@@ -1656,7 +1656,10 @@ fn show_list(panel: Single<(&mut UiRoot, &mut Panel)>, chats: Res<Chats>, sheet:
             e.background = open.then_some(Token::Raised);
         });
         let color = if open { Token::Accent } else { Token::Muted };
-        change(tree, row.icon, |e| e.color = Some(color));
+        change(tree, row.icon, |e| {
+            e.hidden = worked.is_some();
+            e.color = Some(color);
+        });
         change(tree, row.text, |e| {
             e.bold = open.then_some(true);
             e.color = (!open).then_some(Token::Muted);
@@ -1715,36 +1718,41 @@ impl Row {
             },
         );
         tree.append(row, room(4.0, 0.0));
+        let marks = Element {
+            align: Some(Align::Center),
+            justify: Some(Justify::Center),
+            ..room(18.0, 18.0)
+        };
+        let marks = tree.append(row, marks);
         let icon = Element {
             font_size: Some(TextSize::Px(18.0)),
             ..icon(IconName::MessageSquare, Token::Muted)
         };
-        let icon = tree.append(row, icon);
+        let icon = tree.append(marks, icon);
+        let round = |size: f32| Element {
+            background: Some(Token::Accent),
+            radius: Some(Space::Px(size / 2.0)),
+            ..room(size, size)
+        };
+        let working = Element {
+            gap: Some(Space::Px(2.0)),
+            ..across()
+        };
+        let working = tree.append(marks, working);
+        let dots = [(); 3].map(|()| tree.append(working, round(5.0)));
+        let dot = Element {
+            position: Some(Position::Absolute),
+            top: Some(Length::Px(-3.0)),
+            right: Some(Length::Px(-3.0)),
+            ..round(8.0)
+        };
+        let dot = tree.append(marks, dot);
         let text = Element {
             // It would go on to a second line at a normal space.
             text: short(&chat.title, LONGEST_ROW).replace(' ', "\u{a0}"),
             ..Element::new(Kind::Text)
         };
         let text = tree.append(row, text);
-        let marks = Element {
-            gap: Some(Space::Px(3.0)),
-            // Beside the title, however long it is.
-            position: Some(Position::Absolute),
-            right: Some(Length::Px(12.0)),
-            ..across()
-        };
-        let marks = tree.append(row, marks);
-        let mut dot = |size: f32| {
-            tree.append(
-                marks,
-                Element {
-                    background: Some(Token::Accent),
-                    radius: Some(Space::Px(size / 2.0)),
-                    ..room(size, size)
-                },
-            )
-        };
-        let (dot, dots) = (dot(8.0), [dot(5.0), dot(5.0), dot(5.0)]);
         Row {
             id: chat.id.clone(),
             title: chat.title.clone(),
