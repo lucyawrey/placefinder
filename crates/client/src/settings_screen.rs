@@ -462,6 +462,7 @@ fn show(
     headset: Option<Res<XrState>>,
     controllers: Query<&Controller>,
 ) {
+    let in_vr = in_vr(headset.as_ref().map(Res::clone));
     let (mut ui, mut screen, mut list) = screen.into_inner();
     let tree = &mut ui.tree;
     let mut set = |id: &str, to: &dyn Fn(&mut ui::Element)| {
@@ -469,7 +470,11 @@ fn show(
         change(tree, id, to);
     };
     if open.is_changed() {
-        *screen = SettingsScreen::default();
+        let first = if in_vr { "vr" } else { "general" };
+        *screen = SettingsScreen {
+            group: GROUPS.iter().position(|(g, _)| *g == first).unwrap(),
+            ..default()
+        };
     }
     if open.is_changed() || screen.reset {
         screen.reset = false;
@@ -520,7 +525,6 @@ fn show(
 
     let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked());
     let mode = player.mode();
-    let in_vr = in_vr(headset.as_ref().map(Res::clone));
     let in_headset = session_running(headset);
     set("restart_icon", &|e| e.hidden = in_vr);
     set("restart_text", &|e| {
