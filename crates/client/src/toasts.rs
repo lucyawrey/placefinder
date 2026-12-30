@@ -33,7 +33,7 @@ impl Plugin for ToastsPlugin {
 pub enum Toast {
     OpenMenu,
     /// Opening the headset's menu, with the button it names.
-    OpenPanel(Text),
+    OpenPanel(&'static str),
     MovementLocked,
 }
 
@@ -49,7 +49,7 @@ impl Toast {
     fn key(self) -> Option<&'static str> {
         match self {
             Toast::OpenMenu => Some("Esc"),
-            Toast::OpenPanel(button) => Some(button.get()),
+            Toast::OpenPanel(button) => Some(button),
             Toast::MovementLocked => None,
         }
     }

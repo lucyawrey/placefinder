@@ -1,7 +1,6 @@
 use bevy::asset::{AssetPath, embedded_asset, embedded_path};
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
-use place::Text;
 
 use crate::loading::Loading;
 use crate::reach::Reaches;
@@ -55,12 +54,12 @@ impl Controller {
     }
 
     /// The name of the button that opens the menu, given either hand's, once it's on.
-    pub fn menu_button(&self) -> Option<Text> {
+    pub fn menu_button(&self) -> Option<&'static str> {
         self.0?;
         let index = [0, 1].map(|hand| Controller::new(INDEX, hand));
         Some(match index.contains(self) {
-            true => Text::right_b,
-            false => Text::menu_button,
+            true => "Right B",
+            false => "Menu",
         })
     }
 }

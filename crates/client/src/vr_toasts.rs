@@ -136,7 +136,6 @@ pub fn follow<H: Component>(
 #[cfg(test)]
 mod tests {
     use bevy_mod_xr::session::XrState;
-    use place::Text;
 
     use super::*;
     use crate::menu::tests::exploring;
@@ -166,8 +165,7 @@ mod tests {
         assert_eq!(shown(&mut app), (false, false));
         app.insert_resource(XrState::Running);
         assert_eq!(shown(&mut app), (false, true));
-        app.world_mut()
-            .write_message(Toast::OpenPanel(Text::menu_button));
+        app.world_mut().write_message(Toast::OpenPanel("Menu"));
         assert_eq!(shown(&mut app), (true, true));
         app.world_mut().resource_mut::<Panel>().open = true;
         assert_eq!(shown(&mut app), (false, true));
