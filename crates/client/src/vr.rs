@@ -122,7 +122,7 @@ impl Plugin for VrPlugin {
                 Update,
                 (
                     (
-                        show_arc.before(views::update_views),
+                        show_arc.after(Showing).before(views::update_views),
                         fade.after(views::update_views),
                     ),
                     (hold_controllers, remind).chain(),
