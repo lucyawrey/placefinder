@@ -63,12 +63,13 @@ impl View<'_, '_> {
             if offscreen.frames < VIEWS_READY {
                 continue;
             }
-            let Some((image, reply)) = offscreen.capture.take() else {
+            let Some((target, reply)) = offscreen.capture.take() else {
                 continue;
             };
             let mut send = sender(reply);
             let pages = std::mem::take(&mut offscreen.pages);
-            commands.spawn(Screenshot::image(image)).observe(
+            // Bevy finds what draws to the target by its scale too, which `Screenshot::image` sets to 1.
+            commands.spawn(Screenshot(target)).observe(
                 move |captured: On<ScreenshotCaptured>, mut commands: Commands| {
                     send(&captured);
                     // The UI goes back to the window's camera.
@@ -112,21 +113,22 @@ impl View<'_, '_> {
                 true => self.pages.iter().collect(),
                 false => Vec::new(),
             };
+            // The window's own scale, so the UI is drawn at the size it has there.
+            let target = RenderTarget::Image(ImageRenderTarget {
+                handle: image,
+                scale_factor: window.scale_factor(),
+            });
             let mut camera = commands.spawn((
                 Viewer,
                 sky::camera(default()),
                 Projection::custom(PerspectiveProjection::default()),
-                // The window's own scale, so the UI is drawn at the size it has there.
-                RenderTarget::Image(ImageRenderTarget {
-                    handle: image.clone(),
-                    scale_factor: window.scale_factor(),
-                }),
+                target.clone(),
                 eye.compute_transform(),
                 scene.layers.single().cloned().unwrap_or_default(),
                 Offscreen {
                     spawned: self.time.elapsed(),
                     frames: 0,
-                    capture: Some((image, reply)),
+                    capture: Some((target, reply)),
                     pages: pages.clone(),
                 },
             ));
@@ -148,7 +150,7 @@ pub struct Offscreen {
     spawned: Duration,
     frames: u32,
     /// What to capture and who asked, until it's captured.
-    capture: Option<(Handle<Image>, Reply<Vec<u8>>)>,
+    capture: Option<(RenderTarget, Reply<Vec<u8>>)>,
     /// The pages it draws, which the window gets back.
     pages: Vec<Entity>,
 }
