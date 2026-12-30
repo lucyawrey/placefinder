@@ -145,7 +145,8 @@ pub fn act(
                 if let Some(player) = &mut player {
                     match player.mode() {
                         Mode::Noclip => player.noclip(false),
-                        _ => player.fly(false),
+                        Mode::Flying => player.fly(false),
+                        Mode::Walking => player.fly(true),
                     }
                 }
             }

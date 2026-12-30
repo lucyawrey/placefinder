@@ -7,10 +7,11 @@
       <Box id="menu_cards"/>
     </Box>
     <Box direction=Horizontal gap=Xs>
-      <Box id="back_to_place" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon icon=X font_size=Px(20.0)/><Text id="back_to_place_text" font_size=S/></Box>
-      <Box id="settings" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon icon=Settings2 font_size=Px(20.0)/><Text id="settings_text" font_size=S/></Box>
-      <Box id="portals" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon id="portals_icon" icon=Portal font_size=Px(20.0)/><Text id="portals_text" font_size=S/></Box>
-      <Box id="quit" pressable=true focusable=true quiet=true width=Px(132.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon icon=Power font_size=Px(20.0)/><Text id="quit_text" font_size=S/></Box>
+      <Box id="back_to_place" pressable=true focusable=true quiet=true width=Px(116.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon icon=X font_size=Px(20.0)/><Text id="back_to_place_text" font_size=S/></Box>
+      <Box id="settings" pressable=true focusable=true quiet=true width=Px(116.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon icon=Settings2 font_size=Px(20.0)/><Text id="settings_text" font_size=S/></Box>
+      <Box id="flying" pressable=true focusable=true quiet=true width=Px(116.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon id="flying_icon" icon=Navigation font_size=Px(20.0)/><Text text="Flying" font_size=S/></Box>
+      <Box id="portals" pressable=true focusable=true quiet=true width=Px(116.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon id="portals_icon" icon=Portal font_size=Px(20.0)/><Text id="portals_text" font_size=S/></Box>
+      <Box id="quit" pressable=true focusable=true quiet=true width=Px(116.0) height=Px(72.0) radius=Px(20.0) align=Center justify=Center gap=S><Icon icon=Power font_size=Px(20.0)/><Text id="quit_text" font_size=S/></Box>
     </Box>
   </Box>
 {choices}</Box>

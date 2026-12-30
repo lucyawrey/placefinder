@@ -788,6 +788,7 @@ pub(crate) mod tests {
     use std::time::Instant;
 
     use bevy::asset::AssetMetaCheck;
+    use bevy::ecs::system::RunSystemOnce;
     use bevy::input::ButtonState;
     use bevy::input::keyboard::{Key, KeyboardInput, NativeKey};
     use bevy::render::RenderPlugin;
@@ -1545,13 +1546,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn flying_goes_on_through_a_portal_only_where_the_keys_can_stop_it() {
-        let through = |name: &str, place: &str, end, mode, height: f32| {
+    fn flying_goes_on_through_a_portal_only_where_a_control_can_stop_it() {
+        let through = |name: &str, place: &str, end, mode, height: f32, headset| {
             let there = to_the_meadow(name, place, ", name = \"gate\"") + end;
             let mut app = walking_app();
             travel(&mut app, &example(""));
             ticks(&mut app, 1);
             put(&mut app, Vec3::new(0.0, height, 0.0), mode);
+            if headset {
+                app.insert_resource(XrState::Running);
+            }
             app.world_mut().write_message(Travel {
                 target: there.clone(),
                 from_portal: false,
@@ -1570,8 +1574,10 @@ pub(crate) mod tests {
             (mode, ticks(&mut app, 1)[0].y)
         };
         let captured = "capture_mouse = true";
-        let open = through("fly-open", captured, "", Mode::Noclip, 0.9);
+        let open = through("fly-open", captured, "", Mode::Noclip, 0.9, false);
         assert_eq!(open, (Mode::Noclip, 1.9));
+        let in_headset = through("fly-headset", "", "", Mode::Noclip, 0.9, true);
+        assert_eq!(in_headset, open);
         let locked = "capture_mouse = true\nmovement = (locked = true)";
         // Under the floor, only a named Portal could let someone in.
         for (name, place, end) in [
@@ -1580,25 +1586,35 @@ pub(crate) mod tests {
             ("fly-uncaptured", "", "#gate"),
         ] {
             for height in [0.9, -2.5] {
-                let (mode, y) = through(name, place, end, Mode::Noclip, height);
+                let (mode, y) = through(name, place, end, Mode::Noclip, height, false);
                 assert_eq!(mode, Mode::Walking);
                 assert!(y.abs() < 0.05, "{name}: {y}");
             }
         }
         // Someone who stopped flying just before the Portal falls from no higher than a jump.
-        let (_, y) = through("fall-locked", locked, "#gate", Mode::Walking, 0.9);
+        let (_, y) = through("fall-locked", locked, "#gate", Mode::Walking, 0.9, false);
         assert!((y - 1.0).abs() < 0.05, "{y}");
     }
 
     #[test]
-    fn a_headset_session_ends_flying() {
+    fn the_body_follows_the_head_while_flying_and_through_walls_in_noclip() {
         let mut app = walking_app();
         travel(&mut app, &example(""));
         ticks(&mut app, 1);
-        put(&mut app, Vec3::Y, Mode::Flying);
-        app.insert_resource(XrState::Running);
-        app.update();
-        assert_eq!(player(&mut app).0, Mode::Walking);
+        for (mode, by) in [(Mode::Flying, 0.5), (Mode::Noclip, 50.0)] {
+            put(&mut app, Vec3::Y, mode);
+            let moved = app.world_mut().run_system_once(
+                move |mut player: Single<&mut Player>,
+                      collision: Res<Collision>,
+                      movement: Res<Movement>| {
+                    let Collision::Built(world) = &*collision else {
+                        panic!("Home has a collision world");
+                    };
+                    player.follow(world, &movement.0, Vec3::X * by)
+                },
+            );
+            assert!((moved.unwrap().x - by).abs() < 0.05, "{mode:?}");
+        }
     }
 
     #[test]

@@ -22,6 +22,7 @@ struct File {
     vr: bool,
     immersive: bool,
     vr_preview: bool,
+    smooth_turning: bool,
     portal_load_distance: Option<f32>,
     opened_portal_distance: Option<f32>,
     menu_panel_width: Option<f32>,
@@ -85,6 +86,10 @@ impl Immersive {
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct VrPreview(pub bool);
 
+/// Whether the stick turns the player smoothly in VR, not in steps.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct SmoothTurning(pub bool);
+
 /// How far the view turns with the mouse, as a multiple of the usual.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct LookSpeed(pub f32);
@@ -122,6 +127,7 @@ pub struct Settings {
     pub vr: bool,
     pub immersive: Immersive,
     pub vr_preview: VrPreview,
+    pub smooth_turning: SmoothTurning,
     pub portals: PortalDistances,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
@@ -359,6 +365,7 @@ fn from_file(file: File, path: &Path) -> Settings {
         vr: file.vr,
         immersive: Immersive(file.immersive),
         vr_preview: VrPreview(file.vr_preview),
+        smooth_turning: SmoothTurning(file.smooth_turning),
         saving: Saving::default(),
         look_speed: LookSpeed(length("look_speed", file.look_speed, 1.0)),
         keybinds: keybinds(

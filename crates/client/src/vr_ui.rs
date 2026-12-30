@@ -6,16 +6,16 @@ use bevy::picking::pointer::PointerInput;
 use bevy::prelude::*;
 use bevy::ui::IsDefaultUiCamera;
 use place::Text;
-use ui::{Event, EventKind, Length, UiRoot};
+use ui::{Color as Token, Event, EventKind, Length, UiRoot};
 
 use crate::added_portals::Opened;
 use crate::choices::Choices;
 use crate::history::History;
 use crate::menu::{fill, lift};
-use crate::nav::{Nav, find, read};
+use crate::nav::{Nav, change, find, read};
 use crate::panels::{self, MENU_SCALE, Panel};
 use crate::places::{Status, Travel};
-use crate::player::Eye;
+use crate::player::{Eye, Mode, Player};
 use crate::recents::{Frames, Here};
 use crate::settings::{EnterOpens, VrPreview};
 use crate::sheets::{OpenSheet, Sheet};
@@ -263,10 +263,20 @@ fn show_menu(
     menu: Single<(&mut UiRoot, &mut Node), With<PanelMenu>>,
     panel: Res<Panel>,
     enter: Res<EnterOpens>,
+    player: Option<Single<&Player>>,
+    status: Res<Status>,
 ) {
     let (mut ui, mut node) = menu.into_inner();
     set_display(&mut node, panel.shows_menu() && !panel.sheet);
     show_on(&mut ui.tree, "portals", enter.0);
+    let flies = player.is_some_and(|player| player.mode() != Mode::Walking);
+    show_on(&mut ui.tree, "flying", flies);
+    let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked);
+    let flying = find(&ui.tree, "flying");
+    change(&mut ui.tree, flying, |e| {
+        e.disabled = locked;
+        e.color = locked.then_some(Token::Muted);
+    });
 }
 
 /// A Place's page shares the panel with the menu.
@@ -518,6 +528,25 @@ mod tests {
         let panel = app.world().resource::<Panel>();
         assert!(panel.open && panel.page);
         assert!(!shown::<PanelMenu>(&mut app));
+    }
+
+    #[test]
+    fn the_menus_flying_button_turns_flying_on_and_off_except_where_movement_is_locked() {
+        let mut app = in_headset("");
+        let mode = |app: &mut App| {
+            let mut players = app.world_mut().query::<&Player>();
+            players.single(app.world()).unwrap().mode()
+        };
+        press::<PanelMenu>(&mut app, "flying");
+        assert_eq!(mode(&mut app), Mode::Flying);
+        press::<PanelMenu>(&mut app, "flying");
+        assert_eq!(mode(&mut app), Mode::Walking);
+        let mut status = app.world_mut().resource_mut::<Status>();
+        status.current.as_mut().unwrap().manifest.movement.locked = true;
+        app.update();
+        let mut menus = app.world_mut().query_filtered::<&UiRoot, With<PanelMenu>>();
+        let tree = &menus.single(app.world()).unwrap().tree;
+        assert!(tree.element(find(tree, "flying")).disabled);
     }
 
     #[test]

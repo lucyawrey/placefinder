@@ -14,7 +14,8 @@ use crate::places::Status;
 use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
-    EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances, Saving, VrPreview,
+    EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances, Saving, SmoothTurning,
+    VrPreview,
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
@@ -33,6 +34,7 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<PortalDistances>()
             .init_resource::<Keybinds>()
             .init_resource::<VrPreview>()
+            .init_resource::<SmoothTurning>()
             .init_resource::<LookSpeed>()
             .init_resource::<MenuOpen>()
             .add_message::<Fullscreen>()
@@ -94,6 +96,9 @@ fn read() -> Tree {
     for (id, text) in [
         ("mode_name", Text::window_modes),
         ("enter_name", Text::what_enter_does),
+        ("turning_name", Text::how_you_turn),
+        ("turn_steps", Text::turn_in_steps),
+        ("turn_smooth", Text::turn_smoothly),
         ("enter_goes", Text::go_there),
         ("enter_opens", Text::open_portal),
         ("keys_for_moving_label", Text::keys_for_moving),
@@ -240,9 +245,10 @@ fn act(
     mut home: ResMut<Home>,
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
-    (mut immersive, mut preview, mut look, mut binds): (
+    (mut immersive, mut preview, mut smooth, mut look, mut binds): (
         ResMut<Immersive>,
         ResMut<VrPreview>,
+        ResMut<SmoothTurning>,
         ResMut<LookSpeed>,
         ResMut<Keybinds>,
     ),
@@ -271,6 +277,10 @@ fn act(
             EventKind::Change(Value::Bool(on)) => {
                 last.turn(*on);
                 saving.flag(id, *on);
+            }
+            EventKind::Change(value) if id == "turning" => {
+                smooth.0 = value.text() == "smooth";
+                saving.flag("smooth_turning", smooth.0);
             }
             EventKind::Change(value) if id == "enter" => {
                 enter.turn(value.text() == "open", &mut saving);
@@ -353,7 +363,13 @@ fn act(
             _ => {
                 preview.0 = false;
                 panels.menu = PanelSizes::default().menu;
-                fields.extend(["vr_preview", "menu_panel_width", "menu_panel_distance"]);
+                smooth.0 = false;
+                fields.extend([
+                    "vr_preview",
+                    "smooth_turning",
+                    "menu_panel_width",
+                    "menu_panel_distance",
+                ]);
             }
         }
         saving.forget(&fields);
@@ -393,7 +409,7 @@ fn show(
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
-    (preview, look): (Res<VrPreview>, Res<LookSpeed>),
+    (preview, smooth, look): (Res<VrPreview>, Res<SmoothTurning>, Res<LookSpeed>),
     distances: Res<PortalDistances>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
@@ -459,7 +475,6 @@ fn show(
     let mode = player.mode();
     let in_vr = in_vr(headset.as_ref().map(Res::clone));
     let in_headset = session_running(headset);
-    let disabled = locked || in_headset;
     set("restart_icon", &|e| e.hidden = in_vr);
     set("restart_text", &|e| {
         let text = if in_vr {
@@ -471,11 +486,11 @@ fn show(
     });
     set("fly", &|e| {
         e.checked = mode != Mode::Walking;
-        e.disabled = disabled;
+        e.disabled = locked;
     });
     set("noclip", &|e| {
         e.checked = mode == Mode::Noclip;
-        e.disabled = disabled;
+        e.disabled = locked;
     });
     for (action, which, id) in key_buttons() {
         let hearing = screen.hearing == Some((action, which));
@@ -511,6 +526,10 @@ fn show(
     }
     set("start_at_last_place", &|e| e.checked = last.on);
     set("vr_preview", &|e| e.checked = preview.0);
+    set("turning", &|e| {
+        let how = if smooth.0 { "smooth" } else { "steps" };
+        e.value = Value::Text(how.into());
+    });
     set("enter", &|e| {
         let does = if enter.0 { "open" } else { "go" };
         e.value = Value::Text(does.into());
@@ -681,6 +700,20 @@ mod tests {
         assert!(app.world().resource::<VrPreview>().0);
         assert!(!app.world().resource::<Immersive>().0);
         assert!(!app.world().resource::<LastPlace>().on);
+    }
+
+    #[test]
+    fn turning_smoothly_is_a_setting_that_the_vr_pages_reset_turns_off() {
+        let mut app = opened("");
+        let smooth = |app: &App| app.world().resource::<SmoothTurning>().0;
+        let kind = EventKind::Change(Value::Text("smooth".into()));
+        send(&mut app, "turning", kind);
+        assert!(smooth(&app));
+        send(&mut app, "to_vr", EventKind::Activate);
+        focus(&mut app, "reset_vr");
+        send(&mut app, "reset_vr", EventKind::Activate);
+        send(&mut app, "reset_vr", EventKind::Activate);
+        assert!(!smooth(&app));
     }
 
     #[test]

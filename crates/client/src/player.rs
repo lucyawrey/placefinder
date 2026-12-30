@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::window::{CursorGrabMode, CursorOptions};
 use bevy::world_serialization::WorldInstanceReady;
-use bevy_mod_xr::session::session_running;
+use bevy_mod_xr::session::{XrState, session_running};
 use motor::{Input, Settings, State};
 use place::manifest;
 
@@ -46,7 +46,6 @@ impl Plugin for PlayerPlugin {
                     .chain()
                     .after(Traveling),
             )
-            .add_systems(Update, stop_flying.run_if(session_running))
             .add_systems(FixedUpdate, walk.in_set(Walking))
             .add_observer(scene_ready);
     }
@@ -138,6 +137,12 @@ impl Player {
         transform.rotation = Quat::from_rotation_y(yaw);
     }
 
+    /// Turns the player to the left by `angle`.
+    pub fn turn(&mut self, transform: &mut Transform, angle: f32) {
+        self.yaw += angle;
+        transform.rotation = Quat::from_rotation_y(self.yaw);
+    }
+
     /// Turns the player and their eyes toward `at`.
     pub fn look_at(&mut self, transform: &mut Transform, eye: &mut Transform, at: Vec3) {
         let to = at - self.state.feet - Vec3::Y * EYE;
@@ -206,6 +211,15 @@ impl Player {
         let hovering = self.mode == Mode::Flying && self.input.wish == Vec3::ZERO;
         if hovering || self.mode == Mode::Noclip {
             return Vec3::ZERO;
+        }
+        self.follow(world, settings, by)
+    }
+
+    /// Moves the feet as `shift` does, also while hovering, and through everything in noclip.
+    pub fn follow(&mut self, world: &motor::World, settings: &Settings, by: Vec3) -> Vec3 {
+        if self.mode == Mode::Noclip {
+            self.state.feet += by;
+            return by;
         }
         let from = self.state.feet;
         self.state = motor::shift(world, settings, self.state, by);
@@ -301,6 +315,7 @@ fn place_on_arrival(
     mut movement: ResMut<Movement>,
     history: Option<Res<History>>,
     last: Option<ResMut<LastPlace>>,
+    headset: Option<Res<XrState>>,
 ) {
     let Some(arrived) = arrived.read().last() else {
         return;
@@ -308,9 +323,10 @@ fn place_on_arrival(
     *collision = Collision::None;
     movement.0 = rules(&arrived.manifest.movement);
     let (transform, player) = &mut *player;
-    // Without the mouse captured, the keys can't stop it.
+    // Without the mouse captured or a headset, no control could stop it.
     let locked = arrived.manifest.movement.locked;
-    let flies_on = arrived.crossing.is_some() && arrived.manifest.capture_mouse && !locked;
+    let steers = arrived.manifest.capture_mouse || session_running(headset);
+    let flies_on = arrived.crossing.is_some() && steers && !locked;
     let lands = player.mode != Mode::Walking && !flies_on;
     if lands {
         player.fly(false);
@@ -523,9 +539,8 @@ fn look(
     }
     let (transform, state, children) = &mut *player;
     let turn = motion.delta * SENSITIVITY * speed.0;
-    state.yaw -= turn.x;
+    state.turn(transform, -turn.x);
     state.pitch = (state.pitch - turn.y).clamp(-STEEPEST, STEEPEST);
-    transform.rotation = Quat::from_rotation_y(state.yaw);
     for child in children.iter() {
         if let Ok(mut camera) = cameras.get_mut(child) {
             camera.rotation = Quat::from_rotation_x(state.pitch);
@@ -584,11 +599,6 @@ fn read_input(
         Mode::Flying | Mode::Noclip => player.gaze(),
     };
     player.input.wish = (facing * wish.normalize_or_zero() + Vec3::Y * rise).normalize_or_zero();
-}
-
-/// Keeps a player in a headset on foot, where no control would stop them flying.
-fn stop_flying(mut player: Single<&mut Player>) {
-    player.fly(false);
 }
 
 fn walk(

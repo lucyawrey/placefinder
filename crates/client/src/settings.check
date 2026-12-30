@@ -7,6 +7,7 @@ class Settings(
   vr: Bool = false
   immersive: Bool = false
   vr_preview: Bool = false
+  smooth_turning: Bool = false
   portal_load_distance: Float? = None
   opened_portal_distance: Float? = None
   menu_panel_width: Float? = None

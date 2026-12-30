@@ -27,9 +27,11 @@ use crate::controllers::{Controller, ControllersPlugin, INDEX, MOTION, TOUCH, VI
 use crate::loading::{Loading, loading};
 use crate::panels::{self, Panel};
 use crate::places::{Arrived, Status};
-use crate::player::{Arriving, Collision, EYE, Eye, Movement, Placing, Player, Showing, Walking};
+use crate::player::{
+    Arriving, Collision, EYE, Eye, Mode, Movement, Placing, Player, Showing, Walking,
+};
 use crate::portals::{LastEye, Looks, Portal, Pose};
-use crate::settings::PanelSizes;
+use crate::settings::{PanelSizes, SmoothTurning};
 use crate::sky;
 use crate::steady::Steady;
 use crate::toasts::Toast;
@@ -222,6 +224,8 @@ const REACH: f32 = 0.25;
 /// A turn needs the stick pushed past `PUSH`, and back inside `RELEASE` before the next.
 const PUSH: f32 = 0.7;
 const RELEASE: f32 = 0.3;
+/// Radians per second at a full push, when turning smoothly. A placeholder.
+const SMOOTH: f32 = PI * 2.0 / 3.0;
 /// How far the laser reaches when nothing is in its way, in meters. A placeholder.
 const LASER_REACH: f32 = 50.0;
 const LASER_WIDTH: f32 = 0.003;
@@ -252,7 +256,8 @@ struct Actions {
     select: [Action<bool>; 2],
     /// The grips' buttons, which are the laser's right button.
     squeeze: [Action<bool>; 2],
-    /// Vive trackpad clicks, which a Vive trackpad needs held to scroll. The right one jumps.
+    /// Vive trackpad clicks, which a Vive trackpad needs held to scroll or turn smoothly. The right
+    /// one jumps.
     pad_click: [Action<bool>; 2],
     hands: [Path; 2],
     vive: Path,
@@ -736,7 +741,7 @@ fn follow_head(
         return;
     }
     let turn = Quat::from_rotation_y(player.yaw());
-    let moved = player.shift(world, &movement.0, turn * offset.normalize() * pull);
+    let moved = player.follow(world, &movement.0, turn * offset.normalize() * pull);
     room.now -= turn.inverse() * flat(moved);
 }
 
@@ -750,10 +755,11 @@ fn fade(
     views: Query<&View>,
     portals: Query<(&Portal, &GlobalTransform)>,
     root: Single<&Transform, With<XrTrackingRoot>>,
-    player: Single<&Transform, With<Player>>,
+    player: Single<(&Transform, &Player)>,
 ) {
+    let (player, mode) = (player.0, player.1.mode());
     let dark = match &*collision {
-        Collision::Built(world) if !loading.0 => {
+        Collision::Built(world) if !loading.0 && mode != Mode::Noclip => {
             let room = player.mul_transform(**root);
             let seen = room.transform_point(head.translation);
             let body = player.translation + Vec3::Y * head.translation.y;
@@ -857,6 +863,8 @@ fn turn(
     actions: Res<Actions>,
     session: Res<OxrSession>,
     laser: Res<Laser>,
+    time: Res<Time>,
+    smooth: Res<SmoothTurning>,
     mut armed: ResMut<SnapTurn>,
     mut room: ResMut<Room>,
     head: Single<&Transform, With<Head>>,
@@ -869,6 +877,20 @@ fn turn(
         return;
     };
     let x = stick.current_state.x;
+    if smooth.0 {
+        let push = (x.abs() - RELEASE) / (1.0 - RELEASE);
+        if push > 0.0 && !rests(&actions, &session, 1) {
+            let angle = SMOOTH * push * x.signum() * time.delta_secs();
+            let (transform, player) = &mut *player;
+            player.turn(transform, -angle);
+            // Both, so what's drawn between ticks carries on.
+            let Room { previous, now } = &mut *room;
+            for offset in [previous, now] {
+                *offset = turned(*offset, flat(head.translation), angle);
+            }
+        }
+        return;
+    }
     if x.abs() < RELEASE {
         armed.0 = true;
     }
@@ -910,8 +932,12 @@ fn walk(
     let Vector2f { x, y } = stick.current_state;
     // Its `GlobalTransform` is last frame's, from before a Portal turned the player.
     let aim = transform.mul_transform(**root).mul_transform(**aim);
-    let forward = flat(*aim.forward()).normalize_or_zero();
-    let right = Vec3::new(-forward.z, 0.0, forward.x);
+    let forward = match player.mode() {
+        Mode::Walking => flat(*aim.forward()).normalize_or_zero(),
+        Mode::Flying | Mode::Noclip => *aim.forward(),
+    };
+    let ahead = flat(forward).normalize_or_zero();
+    let right = Vec3::new(-ahead.z, 0.0, ahead.x);
     player.wish((forward * y + right * x).clamp_length_max(1.0));
 }
 
@@ -1117,8 +1143,15 @@ fn point(
     }
 }
 
-/// The laser hand's stick scrolls what the laser is on. A Vive trackpad scrolls only while
-/// clicked, so a resting thumb doesn't.
+/// Whether the hand has a Vive trackpad that isn't clicked, where a thumb may only be resting.
+fn rests(actions: &Actions, session: &OxrSession, hand: usize) -> bool {
+    let vive = session
+        .current_interaction_profile(actions.hands[hand])
+        .is_ok_and(|profile| profile == actions.vive);
+    vive && !held(&actions.pad_click[hand], session)
+}
+
+/// The laser hand's stick scrolls what the laser is on.
 fn scroll(
     time: Res<Time>,
     actions: Res<Actions>,
@@ -1131,10 +1164,7 @@ fn scroll(
         return;
     }
     let hand = laser.hand;
-    let vive = session
-        .current_interaction_profile(actions.hands[hand])
-        .is_ok_and(|profile| profile == actions.vive);
-    if vive && !held(&actions.pad_click[hand], &session) {
+    if rests(&actions, &session, hand) {
         return;
     }
     let stick = if hand == 0 {
