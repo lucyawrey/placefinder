@@ -23,7 +23,7 @@
         <Box width=Px(16.0)/>
       </Box>
       <Box grow=true direction=Horizontal>
-        <Box grow=true scroll=Vertical direction=Horizontal padding=S>
+        <Box id="pages" grow=true scroll=Vertical direction=Horizontal padding=S>
           <Box width=Px(16.0)/>
           <Box grow=true gap=Xl>
             <Box id="controls" gap=S>

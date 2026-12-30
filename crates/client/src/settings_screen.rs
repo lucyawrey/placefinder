@@ -44,12 +44,30 @@ impl Plugin for SettingsScreenPlugin {
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
-                (hear_key, shortcuts, act, show)
+                (hear_key, shortcuts, act, show, start_at_top)
                     .chain()
                     .after(pick)
                     .before(sheets::close),
             )
             .add_systems(Update, restart.run_if(resource_exists::<Restart>));
+    }
+}
+
+/// The pages share one scrolling box.
+fn start_at_top(
+    screen: Single<(&UiRoot, &Drawn, &SettingsScreen)>,
+    open: Res<OpenSheet>,
+    mut last: Local<Option<usize>>,
+    mut scrolls: Query<&mut ScrollPosition>,
+) {
+    let (ui, drawn, screen) = *screen;
+    let page = open.is(Sheet::Settings).then_some(screen.group);
+    let pages = drawn.scrolled(find(&ui.tree, "pages"));
+    if page != *last
+        && let Some(mut scroll) = pages.and_then(|pages| scrolls.get_mut(pages).ok())
+    {
+        scroll.0 = Vec2::ZERO;
+        *last = page;
     }
 }
 
@@ -727,6 +745,26 @@ mod tests {
         let entity = drawn.entity(find(&ui.tree, id)).unwrap();
         let mut focus = app.world_mut().resource_mut::<InputFocus>();
         focus.set(entity, FocusCause::Navigated);
+    }
+
+    #[test]
+    fn each_page_opens_at_its_top() {
+        let mut app = opened("");
+        let mut screens = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn), With<SettingsScreen>>();
+        let (ui, drawn) = screens.single(app.world()).unwrap();
+        let pages = drawn.scrolled(find(&ui.tree, "pages")).unwrap();
+        app.world_mut()
+            .get_mut::<ScrollPosition>(pages)
+            .unwrap()
+            .0
+            .y = 50.0;
+        app.update();
+        let scrolled = |app: &App| app.world().get::<ScrollPosition>(pages).unwrap().0.y;
+        assert_eq!(scrolled(&app), 50.0);
+        send(&mut app, "to_controls", EventKind::Activate);
+        assert_eq!(scrolled(&app), 0.0);
     }
 
     #[test]
