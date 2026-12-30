@@ -1,3 +1,4 @@
+use bevy::input_focus::InputFocus;
 use bevy::picking::PickingSystems;
 use bevy::picking::events::pointer_events;
 use bevy::picking::hover::{update_interactions, update_is_hovered};
@@ -8,16 +9,19 @@ use place::Text;
 use ui::{Event, EventKind, Length, UiRoot};
 
 use crate::added_portals::Opened;
+use crate::choices::Choices;
+use crate::history::History;
 use crate::menu::{fill, lift};
 use crate::nav::{Nav, find, read};
 use crate::panels::{self, MENU_SCALE, Panel};
-use crate::places::Status;
+use crate::places::{Status, Travel};
 use crate::player::Eye;
 use crate::recents::{Frames, Here};
 use crate::settings::{EnterOpens, VrPreview};
 use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::green_islands;
 use crate::top_bar::{Pieces, lower};
+use crate::vr_toasts::VrToastsPlugin;
 use crate::window_mode::{self, IsImmersive, show_on};
 
 /// The app's UI while a headset is in use: the menu on the panel in front of the player, and the
@@ -26,37 +30,44 @@ pub struct VrUiPlugin;
 
 impl Plugin for VrUiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
-            Startup,
-            (panels::spawn, spawn_menu, spawn_screen, spawn_camera).chain(),
-        )
-        .add_systems(
-            PreUpdate,
-            (
-                panels::trade_with_mouse
-                    .after(update_interactions)
-                    .before(update_is_hovered),
-                panels::trade_with_mouse
-                    .after(update_is_hovered)
-                    .before(pointer_events),
+        app.add_plugins(VrToastsPlugin)
+            .add_message::<GoBack>()
+            .add_systems(
+                Startup,
+                (panels::spawn, spawn_menu, spawn_screen, spawn_camera).chain(),
             )
-                .in_set(PickingSystems::Hover),
-        )
-        .add_systems(
-            Update,
-            (
-                act,
-                show_menu,
-                show_pages,
-                show_screen,
-                lift::<PanelMenu>,
-                panels::show,
+            .add_systems(
+                PreUpdate,
+                (
+                    panels::trade_with_mouse
+                        .after(update_interactions)
+                        .before(update_is_hovered),
+                    panels::trade_with_mouse
+                        .after(update_is_hovered)
+                        .before(pointer_events),
+                )
+                    .in_set(PickingSystems::Hover),
             )
-                .chain()
-                .after(window_mode::act),
-        );
+            .add_systems(
+                Update,
+                (
+                    go_back,
+                    act,
+                    show_menu,
+                    show_pages,
+                    show_screen,
+                    lift::<PanelMenu>,
+                    panels::show,
+                )
+                    .chain()
+                    .after(window_mode::act),
+            );
     }
 }
+
+/// Closes what's open on the panel, one thing at a time, or goes to the last Place.
+#[derive(Message)]
+pub struct GoBack;
 
 /// The menu on the headset's panel, drawn by the UI system from `panel_menu.cml`.
 #[derive(Component)]
@@ -197,10 +208,7 @@ fn act(
         }
     }
     if back && panel.open {
-        match has_page(&status) {
-            true => panel.turn_to(true, &mut pointer),
-            false => panel.close(&mut pointer),
-        }
+        leave_menu(&mut panel, &status, &mut pointer);
     }
     if panel.sheet && (!panel.open || panel.page) {
         sheet.0 = None;
@@ -209,6 +217,41 @@ fn act(
         panel.sheet = false;
     }
     *last_sheet = sheet.0;
+}
+
+fn leave_menu(panel: &mut Panel, status: &Status, pointer: &mut MessageWriter<PointerInput>) {
+    match has_page(status) {
+        true => panel.turn_to(true, pointer),
+        false => panel.close(pointer),
+    }
+}
+
+fn go_back(
+    mut asked: MessageReader<GoBack>,
+    choices: Query<&Choices, With<UiTargetCamera>>,
+    status: Res<Status>,
+    history: Res<History>,
+    mut panel: ResMut<Panel>,
+    mut sheet: ResMut<OpenSheet>,
+    mut focus: ResMut<InputFocus>,
+    mut pointer: MessageWriter<PointerInput>,
+    mut travel: MessageWriter<Travel>,
+) {
+    if asked.read().count() == 0 {
+        return;
+    }
+    if !panel.shows_menu() {
+        let last = history.back().and_then(|at| Some((at, history.get(at)?)));
+        travel.write_batch(last.map(|(at, entry)| Travel::step(&entry.address, at)));
+    } else if choices.iter().any(|c| c.0.is_some()) {
+        // A right-click menu closes once it has no focus.
+        focus.clear();
+    } else if panel.sheet {
+        sheet.0 = None;
+        focus.clear();
+    } else {
+        leave_menu(&mut panel, &status, &mut pointer);
+    }
 }
 
 /// Whether the current Place is only a page, which the panel then shows.
@@ -222,7 +265,7 @@ fn show_menu(
     enter: Res<EnterOpens>,
 ) {
     let (mut ui, mut node) = menu.into_inner();
-    set_display(&mut node, panel.open && !panel.page && !panel.sheet);
+    set_display(&mut node, panel.shows_menu() && !panel.sheet);
     show_on(&mut ui.tree, "portals", enter.0);
 }
 
@@ -285,7 +328,10 @@ mod tests {
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
     use crate::mouse_capture::{Capture, MouseCapturePlugin};
-    use crate::places::tests::{add_walking, app_with, example, tap, travel};
+    use crate::nav::To;
+    use crate::places::tests::{
+        add_walking, app_with, current, example, run_until_loaded, tap, travel,
+    };
     use crate::reorder::Shown;
     use crate::settings::{Immersive, PanelSizes};
     use crate::settings_screen::SettingsScreen;
@@ -472,6 +518,47 @@ mod tests {
         let panel = app.world().resource::<Panel>();
         assert!(panel.open && panel.page);
         assert!(!shown::<PanelMenu>(&mut app));
+    }
+
+    #[test]
+    fn going_back_closes_one_thing_at_a_time_and_then_goes_to_the_last_place() {
+        let mut app = in_headset("");
+        travel(&mut app, &example("meadow"));
+        let back = |app: &mut App| {
+            app.world_mut().write_message(GoBack);
+            (0..3).for_each(|_| app.update());
+        };
+        app.world_mut().resource_mut::<Panel>().open = true;
+        press::<PanelMenu>(&mut app, "all_bookmarks");
+        assert!(shown::<BookmarksScreen>(&mut app));
+        let card = app.world_mut().run_system_once(
+            |menu: Single<(&UiRoot, &Drawn, &mut Choices), With<PanelMenu>>,
+             mut focus: ResMut<InputFocus>| {
+                let (ui, drawn, mut choices) = menu.into_inner();
+                let to = To::again(example(""));
+                choices.open(to, Vec2::ZERO, false, None, (&ui.tree, drawn, &mut focus));
+            },
+        );
+        card.unwrap();
+        let choosing = |app: &mut App| {
+            let mut menus = app
+                .world_mut()
+                .query_filtered::<&Choices, With<PanelMenu>>();
+            menus.single(app.world()).unwrap().0.is_some()
+        };
+        app.update();
+        assert!(choosing(&mut app));
+
+        back(&mut app);
+        assert!(!choosing(&mut app) && shown::<BookmarksScreen>(&mut app));
+        back(&mut app);
+        assert!(!shown::<BookmarksScreen>(&mut app) && shown::<PanelMenu>(&mut app));
+        back(&mut app);
+        assert!(!app.world().resource::<Panel>().open);
+        assert_eq!(current(&app), example("meadow"));
+        back(&mut app);
+        run_until_loaded(&mut app, "the last Place");
+        assert_eq!(current(&app), example(""));
     }
 
     #[test]

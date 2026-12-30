@@ -52,6 +52,16 @@ impl Controller {
         };
         Controller(Some(if hand == 0 { left } else { right }))
     }
+
+    /// The name of the button that opens the menu, given either hand's, once it's on.
+    pub fn menu_button(&self) -> Option<&'static str> {
+        self.0?;
+        let index = [0, 1].map(|hand| Controller::new(INDEX, hand));
+        Some(match index.contains(self) {
+            true => "Right B",
+            false => "Menu",
+        })
+    }
 }
 
 fn swap(

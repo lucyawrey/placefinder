@@ -44,6 +44,7 @@ mod toasts;
 mod top_bar;
 mod views;
 mod vr;
+mod vr_toasts;
 mod vr_ui;
 mod window_mode;
 

@@ -11,6 +11,7 @@ use ui::UiRoot;
 
 use crate::settings::{PanelSize, PanelSizes};
 use crate::sheets::Sheet;
+use crate::toasts::Toasts;
 use crate::top_bar::Pieces;
 use crate::vr_ui::PanelMenu;
 
@@ -48,6 +49,11 @@ const SCROLL: f32 = 900.0;
 pub const LASER: PointerId = PointerId::Custom(Uuid::from_u128(0x006c_6173_6572));
 
 impl Panel {
+    /// Whether the menu, or a sheet over it, is open, and not a Place's page.
+    pub fn shows_menu(&self) -> bool {
+        self.open && !self.page
+    }
+
     pub fn height(&self) -> f32 {
         self.size.width * PIXELS.y as f32 / PIXELS.x as f32
     }
@@ -250,7 +256,7 @@ pub fn take_roots(
     panel: Res<Panel>,
     roots: Query<
         (Entity, Has<UiTargetCamera>, Has<Pieces>, Has<Sheet>),
-        (With<UiRoot>, Without<PanelMenu>),
+        (With<UiRoot>, Without<PanelMenu>, Without<Toasts>),
     >,
     mut commands: Commands,
 ) {
@@ -277,7 +283,7 @@ pub fn trade_with_mouse(panel: Res<Panel>, mut hovers: ResMut<HoverMap>) {
 
 /// Gives the window back what the panel took.
 pub fn give_back_roots(
-    roots: Query<Entity, (With<UiRoot>, Without<PanelMenu>)>,
+    roots: Query<Entity, (With<UiRoot>, Without<PanelMenu>, Without<Toasts>)>,
     mut commands: Commands,
 ) {
     for root in &roots {
