@@ -17,22 +17,19 @@
   <Toggle text="A toggle"/>
   <Toggle checked=true text="A checked toggle"/>
   <Toggle disabled=true text="A disabled toggle"/>
-  <Box direction=Horizontal gap=S align=Center>
+  <LabeledRow label="The open list draws over the text below.">
     <Select value="b" width=Px(200.0)>
       <Item value="a" text="First choice"/>
       <Item value="b" text="Second choice"/>
       <Item value="c" text="Third choice"/>
     </Select>
-    <Text>The open list draws over the text below.</Text>
-  </Box>
-  <Box direction=Horizontal gap=S align=Center>
+  </LabeledRow>
+  <LabeledRow label="A smooth slider">
     <Slider value=0.5/>
-    <Text>A smooth slider</Text>
-  </Box>
-  <Box direction=Horizontal gap=S align=Center>
+  </LabeledRow>
+  <LabeledRow label="A slider in steps of 1">
     <Slider value=3.0 min=0.0 max=10.0 step=1.0/>
-    <Text>A slider in steps of 1</Text>
-  </Box>
+  </LabeledRow>
   <Slider value=0.2 disabled=true/>
   <Text heading=H2>Scrolling</Text>
   <Box id="long-list" height=Px(160.0) width=Px(320.0) scroll=Vertical gap=Xs padding=Xs background=Surface>

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::Text;
 
 /// The manifest version this client reads: manifests with the same `x.y` and any `z`.
-pub const VERSION: &str = "0.4.0";
+pub const VERSION: &str = "0.5.0";
 
 const CLASS: &str = include_str!("place.check");
 
