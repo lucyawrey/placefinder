@@ -102,6 +102,8 @@ struct Panel {
     working: bool,
     /// Whether the agent finished while the panel was closed, or waits for an answer.
     unseen: bool,
+    /// Whether the person closed the box that stands for the chat, until they open the chat again.
+    box_hidden: bool,
     /// What to say about that, if the panel is closed.
     news: Option<Toast>,
     /// Whether the newest row stays in view.
@@ -194,6 +196,7 @@ fn spawn(mut commands: Commands) {
         talked: false,
         working: false,
         unseen: false,
+        box_hidden: false,
         news: None,
         following: true,
         furthest: 0.0,
@@ -227,7 +230,8 @@ const BOX_BOTTOM: f32 = 24.0;
 const OVER_BOX: f32 = BOX_BOTTOM + 44.0 + 12.0;
 
 fn spawn_box(mut commands: Commands) {
-    let tree = read("box.cml", include_str!("chat/box.cml"));
+    let mut tree = read("box.cml", include_str!("chat/box.cml"));
+    set_tooltips(&mut tree, &[("hide_box", Text::hide_chat_box)]);
     commands.spawn((
         Name::new("Chat box"),
         Node {
@@ -297,7 +301,11 @@ fn show_box(
 impl Panel {
     /// Whether the box stands for the chat.
     fn boxed(&self, sheet: &OpenSheet, immersive: &IsImmersive) -> bool {
-        self.talked && !sheet.is(Sheet::Chat) && !immersive.on() && !immersive.in_headset()
+        self.talked
+            && !self.box_hidden
+            && !sheet.is(Sheet::Chat)
+            && !immersive.on()
+            && !immersive.in_headset()
     }
 
     /// Where the next conversation works.
@@ -981,9 +989,14 @@ fn act(
         if let Ok(bar) = bars.get(event.root) {
             let pressed = event.kind == EventKind::Activate;
             let id = bar.tree.element(event.element).id.as_str();
+            if pressed && id == "hide_box" {
+                panel.box_hidden = true;
+                continue;
+            }
             if !pressed || !on.0 || immersive.in_headset() || !["chat", "box"].contains(&id) {
                 continue;
             }
+            panel.box_hidden = false;
             sheet.toggle(Sheet::Chat);
             if !sheet.any() {
                 focus.clear();
@@ -1463,6 +1476,30 @@ mod tests {
             assert!(!dot(&mut app));
             assert_eq!((toast(&mut app), boxed(&mut app)), (None, None));
         }
+    }
+
+    #[test]
+    fn a_closed_box_stays_away_until_the_chat_was_open_again_and_the_agent_keeps_working() {
+        let mut app = chatting(false);
+        say(&mut app, "run");
+        escape(&mut app);
+        assert!(boxed(&mut app).is_some());
+        let mut boxes = (app.world_mut()).query_filtered::<(Entity, &UiRoot), With<ChatBox>>();
+        let (root, ui) = boxes.single(app.world()).unwrap();
+        let element = find(&ui.tree, "hide_box");
+        let kind = EventKind::Activate;
+        app.world_mut().write_message(Event {
+            root,
+            element,
+            kind,
+        });
+        app.update();
+        assert_eq!(boxed(&mut app), None);
+        assert!(!state(&mut app).1 && panel(&mut app).3.working);
+        tap(&mut app, KeyCode::KeyG);
+        (0..2).for_each(|_| app.update());
+        escape(&mut app);
+        assert!(boxed(&mut app).is_some());
     }
 
     fn choose_folder(app: &mut App, path: &str) {

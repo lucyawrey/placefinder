@@ -2,4 +2,6 @@
   <Box width=Px(3.0)/>
   <Icon id="box_icon" icon=MessageSquare font_size=Px(18.0)/>
   <Text id="box_text"/>
+  <Box grow=true/>
+  <Box id="hide_box" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=X font_size=Px(18.0)/></Box>
 </Box>

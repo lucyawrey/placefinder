@@ -145,6 +145,7 @@ texts! {
     chat,
     chat_title,
     close_chat,
+    hide_chat_box,
     new_chat,
     chat_folder,
     default_chat_folder,
