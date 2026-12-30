@@ -1,0 +1,11 @@
+<Script>
+  class LabeledRow: Element {
+    let label: String
+    let children: Element[] = []
+  }
+</Script>
+
+<Box direction=Horizontal gap=S align=Center>
+  {children}
+  <Text>{label}</Text>
+</Box>
