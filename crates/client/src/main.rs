@@ -172,6 +172,7 @@ fn main() {
     app.insert_resource(settings.vr_preview);
     app.insert_resource(settings.vr_movement);
     app.insert_resource(settings.smooth_turning);
+    app.insert_resource(settings.seated);
     let mut last = last_place::LastPlace::read(settings.start_at_last_place);
     let target = match address {
         Some(address) => {

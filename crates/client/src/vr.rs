@@ -32,7 +32,7 @@ use crate::player::{
     Arriving, Collision, EYE, Eye, Mode, Movement, Placing, Player, Showing, Walking,
 };
 use crate::portals::{LastEye, Looks, Portal, Pose};
-use crate::settings::{PanelSizes, SmoothTurning, VrMovement};
+use crate::settings::{PanelSizes, Seated, SmoothTurning, VrMovement};
 use crate::sky;
 use crate::steady::Steady;
 use crate::teleport::{self, Aimer, Goal, Painter};
@@ -194,11 +194,14 @@ fn ask_recenter(
     mut recenter: ResMut<Recenter>,
 ) {
     let (root, ui) = *screen;
-    recenter.0 |= events.read().any(|e| {
+    let asked = events.read().any(|e| {
         e.root == root
             && e.kind == EventKind::Activate
             && ui.tree.element(e.element).id == "recenter"
     });
+    if asked {
+        recenter.0 = true;
+    }
 }
 
 /// The tracking root's offset from the feet, in the player's frame, at the last two ticks.
@@ -206,6 +209,8 @@ fn ask_recenter(
 struct Room {
     previous: Vec3,
     now: Vec3,
+    /// How far up, in meters, it's moved for someone seated.
+    lift: f32,
 }
 
 /// Whether the turn stick has come back to the middle since the last snap turn.
@@ -253,7 +258,7 @@ struct Actions {
     set: ActionSet,
     walk: Action<Vector2f>,
     turn: Action<Vector2f>,
-    /// The left hand's aim, which also steers walking.
+    /// The left hand's aim, which also steers walking. The right one's steers flying.
     aim: Action<Posef>,
     right_aim: Action<Posef>,
     /// Left, then right, as for each pair below.
@@ -313,9 +318,6 @@ struct UiRoom;
 
 #[derive(Component)]
 struct Head;
-
-#[derive(Component)]
-struct LeftAim;
 
 /// A hand's grip, 0 left and 1 right.
 #[derive(Component)]
@@ -516,9 +518,6 @@ fn start(
             XrTracker,
             Visibility::default(),
         ));
-        if hand == 0 {
-            aim.insert(LeftAim);
-        }
         aim.with_child((
             Beam,
             Mesh3d(beam.clone()),
@@ -699,12 +698,22 @@ fn room_world() -> motor::World {
 
 fn recenter(
     mut recenter: ResMut<Recenter>,
+    seated: Res<Seated>,
     mut room: ResMut<Room>,
     head: Single<(&Transform, &OxrSpaceLocationFlags), With<Head>>,
     mut player: Single<(&mut Transform, &mut Player), Without<Head>>,
 ) {
     let (head, flags) = *head;
-    if !recenter.0 || !flags.pos_valid() || !flags.rot_valid() {
+    let asked = recenter.0 || seated.is_changed();
+    if !asked || !flags.pos_valid() || !flags.rot_valid() {
+        return;
+    }
+    room.lift = if seated.0 {
+        EYE - head.translation.y
+    } else {
+        0.0
+    };
+    if !recenter.0 {
         return;
     }
     let (transform, player) = &mut *player;
@@ -813,7 +822,8 @@ fn show_room(
     room: Res<Room>,
     mut root: Single<&mut Transform, With<XrTrackingRoot>>,
 ) {
-    root.translation = room.previous.lerp(room.now, time.overstep_fraction());
+    let across = room.previous.lerp(room.now, time.overstep_fraction());
+    root.translation = across + Vec3::Y * room.lift;
 }
 
 /// The loading screen's rectangle, standing in the black space.
@@ -822,16 +832,15 @@ struct LoadingPortal;
 
 /// In meters.
 const RECTANGLE: Vec2 = Vec2::new(0.75, 1.0);
-/// From the eyes: how far away it stands, how far to the right in radians, and how far down.
+/// How far from the eyes it stands.
 const AWAY: f32 = 2.5;
-const RIGHT: f32 = 0.6;
-const DOWN: f32 = 0.6;
 
-/// Stands the rectangle low and to the right of where the player faces when the loading screen
-/// comes up, and again when an arrival moves them, and hides the UI-only Place's room.
+/// Stands the rectangle in front of the player when the loading screen comes up, and again when
+/// an arrival or a recenter moves them, and hides the UI-only Place's room.
 fn black_out(
     loading: Res<Loading>,
     looks: Res<Looks>,
+    recenter: Res<Recenter>,
     mut arrived: MessageReader<Arrived>,
     old: Query<Entity, With<LoadingPortal>>,
     mut rooms: Query<&mut Visibility, With<UiRoom>>,
@@ -841,7 +850,7 @@ fn black_out(
     mut meshes: ResMut<Assets<Mesh>>,
     mut commands: Commands,
 ) {
-    let moved = arrived.read().count() > 0;
+    let moved = arrived.read().count() > 0 || recenter.is_changed();
     for mut room in &mut rooms {
         room.set_if_neq(if loading.0 {
             Visibility::Hidden
@@ -860,13 +869,11 @@ fn black_out(
     }
     let head = player.mul_transform(**root).mul_transform(**head);
     let forward = flat(*head.forward()).normalize_or(Vec3::NEG_Z);
-    let toward = Quat::from_rotation_y(-RIGHT) * forward;
     commands.spawn((
         LoadingPortal,
         Mesh3d(meshes.add(Rectangle::from_size(RECTANGLE))),
         MeshMaterial3d(looks.loading.clone()),
-        Transform::from_translation(head.translation + toward * AWAY - Vec3::Y * DOWN)
-            .looking_to(toward, Vec3::Y),
+        Transform::from_translation(head.translation + forward * AWAY).looking_to(forward, Vec3::Y),
     ));
 }
 
@@ -896,7 +903,7 @@ fn turn(
             let (transform, player) = &mut *player;
             player.turn(transform, -angle);
             // Both, so what's drawn between ticks carries on.
-            let Room { previous, now } = &mut *room;
+            let Room { previous, now, .. } = &mut *room;
             for offset in [previous, now] {
                 *offset = turned(*offset, flat(head.translation), angle);
             }
@@ -931,7 +938,7 @@ fn walk(
     loading: Res<Loading>,
     scheme: Res<VrMovement>,
     status: Res<Status>,
-    aim: Single<&Transform, With<LeftAim>>,
+    aims: Query<(&Transform, &Aim)>,
     root: Single<&Transform, With<XrTrackingRoot>>,
     mut player: Single<(&Transform, &mut Player)>,
 ) {
@@ -945,8 +952,12 @@ fn walk(
         return;
     };
     let Vector2f { x, y } = stick.current_state;
+    let steers = if player.mode() == Mode::Walking { 0 } else { 1 };
+    let Some((aim, _)) = aims.iter().find(|(_, aim)| aim.0 == steers) else {
+        return;
+    };
     // Its `GlobalTransform` is last frame's, from before a Portal turned the player.
-    let aim = transform.mul_transform(**root).mul_transform(**aim);
+    let aim = transform.mul_transform(**root).mul_transform(*aim);
     let forward = match player.mode() {
         Mode::Walking => flat(*aim.forward()).normalize_or_zero(),
         Mode::Flying | Mode::Noclip => *aim.forward(),
@@ -1293,7 +1304,14 @@ fn point(
         panel.press(PointerButton::Primary, &mut pointer);
     } else if pressed(squeeze, &session) {
         panel.press(PointerButton::Secondary, &mut pointer);
-    } else if !held(select, &session) && !held(squeeze, &session) {
+    } else if !held(
+        if panel.pressed() == Some(PointerButton::Primary) {
+            select
+        } else {
+            squeeze
+        },
+        &session,
+    ) {
         panel.release(&mut pointer);
     }
 }

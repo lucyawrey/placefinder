@@ -52,7 +52,7 @@ These can't be changed:
 - Settings, under VR, choose how to move. With only walking, no stick teleports. With only teleporting, the left stick teleports and doesn't walk.
 - Turning is in steps or smooth. On HTC Vive, smooth turning needs the trackpad pressed.
 - Back closes what's open first, and goes to the last Place when nothing is.
-- The menu's Flying button turns flying on and off. The left stick then flies where the left hand points.
+- The menu's Flying button turns flying on and off. The left stick then flies where the right hand points. While flying, the menu has a Noclip button too.
 - The laser comes from the hand whose trigger was pulled last.
 
 A Place can turn off flying and noclip, limit teleporting to where the player could walk or jump, or turn teleporting off too.
