@@ -32,7 +32,7 @@ use crate::player::{
     Arriving, Collision, EYE, Eye, Mode, Movement, Placing, Player, Showing, Walking,
 };
 use crate::portals::{LastEye, Looks, Portal, Pose};
-use crate::settings::{PanelSizes, SmoothTurning, VrMovement};
+use crate::settings::{PanelSizes, Seated, SmoothTurning, VrMovement};
 use crate::sky;
 use crate::steady::Steady;
 use crate::teleport::{self, Aimer, Goal, Painter};
@@ -206,6 +206,8 @@ fn ask_recenter(
 struct Room {
     previous: Vec3,
     now: Vec3,
+    /// How far up, in meters, it's moved for someone seated.
+    lift: f32,
 }
 
 /// Whether the turn stick has come back to the middle since the last snap turn.
@@ -699,12 +701,22 @@ fn room_world() -> motor::World {
 
 fn recenter(
     mut recenter: ResMut<Recenter>,
+    seated: Res<Seated>,
     mut room: ResMut<Room>,
     head: Single<(&Transform, &OxrSpaceLocationFlags), With<Head>>,
     mut player: Single<(&mut Transform, &mut Player), Without<Head>>,
 ) {
     let (head, flags) = *head;
-    if !recenter.0 || !flags.pos_valid() || !flags.rot_valid() {
+    let asked = recenter.0 || seated.is_changed();
+    if !asked || !flags.pos_valid() || !flags.rot_valid() {
+        return;
+    }
+    room.lift = if seated.0 {
+        EYE - head.translation.y
+    } else {
+        0.0
+    };
+    if !recenter.0 {
         return;
     }
     let (transform, player) = &mut *player;
@@ -813,7 +825,8 @@ fn show_room(
     room: Res<Room>,
     mut root: Single<&mut Transform, With<XrTrackingRoot>>,
 ) {
-    root.translation = room.previous.lerp(room.now, time.overstep_fraction());
+    let across = room.previous.lerp(room.now, time.overstep_fraction());
+    root.translation = across + Vec3::Y * room.lift;
 }
 
 /// The loading screen's rectangle, standing in the black space.
@@ -896,7 +909,7 @@ fn turn(
             let (transform, player) = &mut *player;
             player.turn(transform, -angle);
             // Both, so what's drawn between ticks carries on.
-            let Room { previous, now } = &mut *room;
+            let Room { previous, now, .. } = &mut *room;
             for offset in [previous, now] {
                 *offset = turned(*offset, flat(head.translation), angle);
             }

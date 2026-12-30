@@ -15,8 +15,8 @@ use crate::places::Status;
 use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
-    EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances, Saving, SmoothTurning,
-    VrMovement, VrPreview,
+    EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances, Saving, Seated,
+    SmoothTurning, VrMovement, VrPreview,
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
@@ -37,6 +37,7 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<VrPreview>()
             .init_resource::<VrMovement>()
             .init_resource::<SmoothTurning>()
+            .init_resource::<Seated>()
             .init_resource::<LookSpeed>()
             .init_resource::<MenuOpen>()
             .add_message::<Fullscreen>()
@@ -262,11 +263,12 @@ fn act(
     mut home: ResMut<Home>,
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
-    (mut immersive, mut preview, mut moving, mut smooth, mut look, mut binds): (
+    (mut immersive, mut preview, mut moving, mut smooth, mut seated, mut look, mut binds): (
         ResMut<Immersive>,
         ResMut<VrPreview>,
         ResMut<VrMovement>,
         ResMut<SmoothTurning>,
+        ResMut<Seated>,
         ResMut<LookSpeed>,
         ResMut<Keybinds>,
     ),
@@ -287,6 +289,10 @@ fn act(
             EventKind::Change(Value::Bool(on)) if id == "noclip" => player.noclip(*on),
             EventKind::Change(Value::Bool(on)) if id == "vr_preview" => {
                 preview.0 = *on;
+                saving.flag(id, *on);
+            }
+            EventKind::Change(Value::Bool(on)) if id == "seated" => {
+                seated.0 = *on;
                 saving.flag(id, *on);
             }
             EventKind::Change(value) if id == "immersive" => {
@@ -395,10 +401,12 @@ fn act(
                 panels.menu = PanelSizes::default().menu;
                 *moving = VrMovement::default();
                 smooth.0 = false;
+                seated.0 = false;
                 fields.extend([
                     "vr_preview",
                     "vr_movement",
                     "smooth_turning",
+                    "seated",
                     "menu_panel_width",
                     "menu_panel_distance",
                 ]);
@@ -441,10 +449,11 @@ fn show(
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
-    (preview, moving, smooth, look): (
+    (preview, moving, smooth, seated, look): (
         Res<VrPreview>,
         Res<VrMovement>,
         Res<SmoothTurning>,
+        Res<Seated>,
         Res<LookSpeed>,
     ),
     distances: Res<PortalDistances>,
@@ -564,6 +573,7 @@ fn show(
     }
     set("start_at_last_place", &|e| e.checked = last.on);
     set("vr_preview", &|e| e.checked = preview.0);
+    set("seated", &|e| e.checked = seated.0);
     set("moving", &|e| {
         let name = (VrMovement::ALL.iter()).find(|(_, m)| m == &*moving);
         e.value = Value::Text(name.unwrap().0.into());
@@ -786,16 +796,31 @@ mod tests {
     }
 
     #[test]
+    fn playing_seated_is_a_setting_that_the_vr_pages_reset_turns_off() {
+        let mut app = opened("");
+        let seated = |app: &App| app.world().resource::<Seated>().0;
+        send(&mut app, "seated", EventKind::Change(Value::Bool(true)));
+        assert!(seated(&app));
+        assert!(!app.world().resource::<LastPlace>().on);
+        reset_vr(&mut app);
+        assert!(!seated(&app));
+    }
+
+    fn reset_vr(app: &mut App) {
+        send(app, "to_vr", EventKind::Activate);
+        focus(app, "reset_vr");
+        send(app, "reset_vr", EventKind::Activate);
+        send(app, "reset_vr", EventKind::Activate);
+    }
+
+    #[test]
     fn turning_smoothly_is_a_setting_that_the_vr_pages_reset_turns_off() {
         let mut app = opened("");
         let smooth = |app: &App| app.world().resource::<SmoothTurning>().0;
         let kind = EventKind::Change(Value::Text("smooth".into()));
         send(&mut app, "turning", kind);
         assert!(smooth(&app));
-        send(&mut app, "to_vr", EventKind::Activate);
-        focus(&mut app, "reset_vr");
-        send(&mut app, "reset_vr", EventKind::Activate);
-        send(&mut app, "reset_vr", EventKind::Activate);
+        reset_vr(&mut app);
         assert!(!smooth(&app));
     }
 

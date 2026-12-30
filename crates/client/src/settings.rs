@@ -24,6 +24,7 @@ struct File {
     vr_preview: bool,
     vr_movement: VrMovement,
     smooth_turning: bool,
+    seated: bool,
     portal_load_distance: Option<f32>,
     opened_portal_distance: Option<f32>,
     menu_panel_width: Option<f32>,
@@ -110,6 +111,10 @@ impl VrMovement {
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct SmoothTurning(pub bool);
 
+/// Whether the view in VR is raised to standing height.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Seated(pub bool);
+
 /// How far the view turns with the mouse, as a multiple of the usual.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub struct LookSpeed(pub f32);
@@ -149,6 +154,7 @@ pub struct Settings {
     pub vr_preview: VrPreview,
     pub vr_movement: VrMovement,
     pub smooth_turning: SmoothTurning,
+    pub seated: Seated,
     pub portals: PortalDistances,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
@@ -393,6 +399,7 @@ fn from_file(file: File, path: &Path) -> Settings {
         vr_preview: VrPreview(file.vr_preview),
         vr_movement: file.vr_movement,
         smooth_turning: SmoothTurning(file.smooth_turning),
+        seated: Seated(file.seated),
         saving: Saving::default(),
         look_speed: LookSpeed(length("look_speed", file.look_speed, 1.0)),
         keybinds: keybinds(
