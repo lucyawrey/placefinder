@@ -155,6 +155,8 @@ fn main() {
     }
     app.insert_resource(history::History::read());
     app.insert_resource(bookmarks::Bookmarks::read());
+    #[cfg(feature = "agent-chat")]
+    app.insert_resource(chat::saved::Chats::read());
     app.insert_resource(settings.panels);
     app.insert_resource(settings.portals);
     app.insert_resource(settings.keybinds);

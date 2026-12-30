@@ -2,13 +2,16 @@
 
 mod connection;
 mod message;
+pub mod saved;
 
 use std::collections::HashMap;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v1::schema::{
     ContentBlock, ContentChunk, MessageId, PermissionOptionId, PermissionOptionKind,
     SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
@@ -22,7 +25,7 @@ use bevy::text::EditableText;
 use place::{Base, Text};
 use ui::{
     Align, Color as Token, Direction, Drawn, Element, Event, EventKind, Font, IconName, Id,
-    Justify, Kind, Length, Space, TextSize, Tree, UiRoot, Value,
+    Justify, Kind, Length, Position, Space, TextSize, Tree, UiRoot, Value,
 };
 
 use crate::menu;
@@ -36,8 +39,9 @@ use crate::theme::green_islands;
 use crate::toasts::{self, Toast, Toasts};
 use crate::top_bar::Pieces;
 use crate::window_mode::{self, Buttons, IsImmersive, show_on};
-use connection::{Approval, Chat, Said};
+use connection::{Approval, Begin, Chat, Said};
 use message::{Block, Style};
+use saved::{Chats, Saved};
 
 pub struct ChatPlugin;
 
@@ -46,10 +50,11 @@ impl Plugin for ChatPlugin {
         app.init_resource::<Agent>()
             .init_resource::<ChatFolder>()
             .init_resource::<ChatOn>()
+            .init_resource::<Chats>()
             .add_systems(Startup, (spawn, spawn_box))
             .add_systems(
                 Update,
-                (act, turn_off, listen, show, show_box, follow)
+                (act, turn_off, listen, show, show_list, show_box, follow)
                     .chain()
                     .after(window_mode::act)
                     .after(sheets::close)
@@ -62,21 +67,24 @@ impl Plugin for ChatPlugin {
 
 /// Starts an agent in a folder and a mode. `None` if there's no agent on this computer.
 #[derive(Resource)]
-struct Agent(fn(PathBuf, String) -> Option<Chat>);
+struct Agent(fn(PathBuf, String, Begin) -> Option<Chat>);
 
 impl Default for Agent {
     fn default() -> Self {
-        Agent(|folder, mode| {
+        Agent(|folder, mode, begin| {
             let path = std::env::var_os("PLACEFINDER_CLAUDE_AGENT")?;
             let agent = connection::claude(path.into());
-            Some(Chat::start(agent, folder, mode.into()))
+            Some(Chat::start(agent, folder, mode.into(), begin))
         })
     }
 }
 
 /// How many characters of a step or the folder fit on their line.
 const LONGEST_STEP: usize = 72;
-const LONGEST_FOLDER: usize = 60;
+const LONGEST_FOLDER: usize = 40;
+/// How many characters of a chat's title fit in the list, and above the chat.
+const LONGEST_ROW: usize = 12;
+const LONGEST_TITLE: usize = 40;
 /// How many characters of the current step fit beside what the agent is doing.
 const LONGEST_NOW: usize = 48;
 /// How long each dot is lit while the agent works, in milliseconds.
@@ -95,14 +103,75 @@ const GROUP: usize = 8;
 
 #[derive(Component)]
 struct Panel {
-    rows: Id,
-    chat: Option<Chat>,
-    /// Where the agent works.
-    folder: PathBuf,
+    /// Never empty.
+    talks: Vec<Talk>,
+    /// The open one.
+    at: usize,
     /// The folder the person chose for a conversation that hasn't begun yet.
     chosen: Option<PathBuf>,
     /// What they typed as a folder that isn't there.
     missing: Option<String>,
+    /// Whether the person closed the box that stands for the chat, until they open the chat again.
+    box_hidden: bool,
+    /// How far the rows scrolled at most in the last frame.
+    furthest: f32,
+    /// Whether the list of chats is folded away.
+    folded: bool,
+    /// Whether the list has the archived ones.
+    archived: bool,
+    /// Whether the button that deletes was pressed once.
+    sure: bool,
+    list: Vec<Row>,
+    ending: Ending,
+}
+
+/// What's open is what most of the panel is about.
+impl Deref for Panel {
+    type Target = Talk;
+
+    fn deref(&self) -> &Talk {
+        &self.talks[self.at]
+    }
+}
+
+impl DerefMut for Panel {
+    fn deref_mut(&mut self) -> &mut Talk {
+        &mut self.talks[self.at]
+    }
+}
+
+/// A chat in the list, and its elements.
+struct Row {
+    /// The agent's name for it.
+    id: String,
+    title: String,
+    row: Id,
+    icon: Id,
+    text: Id,
+    /// Shows that it's done or needs an answer.
+    dot: Id,
+    /// Light up in turn while its agent works.
+    dots: [Id; 3],
+}
+
+/// A conversation.
+struct Talk {
+    rows: Id,
+    /// The agent's name for it, once it has one.
+    id: Option<String>,
+    title: String,
+    /// Whether the title is one the agent doesn't change.
+    named: bool,
+    /// Whether it changed since it was put in the list.
+    unsaved: bool,
+    /// An idle conversation that isn't open has none, and starts it again when it's needed.
+    chat: Option<Chat>,
+    /// Whether the agent is still saying again what was said.
+    loading: bool,
+    /// Whether the agent stopped by itself.
+    ended: bool,
+    /// Where the agent works.
+    folder: PathBuf,
     mode: String,
     /// The agent's option for its model, and the model in use.
     model: Option<(SessionConfigId, String)>,
@@ -111,16 +180,12 @@ struct Panel {
     working: bool,
     /// When the agent last started to work.
     began: Instant,
-    /// Whether the agent finished while the panel was closed, or waits for an answer.
+    /// Whether the agent finished while it wasn't in view, or waits for an answer.
     unseen: bool,
-    /// Whether the person closed the box that stands for the chat, until they open the chat again.
-    box_hidden: bool,
     /// What to say about that, if the panel is closed.
     news: Option<Toast>,
     /// Whether the newest row stays in view.
     following: bool,
-    /// How far the rows scrolled at most in the last frame.
-    furthest: f32,
     /// The agent's message that's still growing.
     message: Option<Message>,
     steps: HashMap<ToolCallId, Step>,
@@ -128,7 +193,6 @@ struct Panel {
     cards: Vec<Card>,
     /// What each copy button copies, and since when it shows that it did.
     copies: HashMap<Id, (String, Option<f32>)>,
-    ending: Ending,
 }
 
 struct Message {
@@ -168,6 +232,19 @@ impl Ending {
         self.0
             .extend(chat.map(|chat| std::thread::spawn(|| drop(chat))));
     }
+
+    /// Ends a conversation, then has the agent delete it.
+    fn delete(&mut self, talk: Talk, agent: &Agent) {
+        let start = agent.0;
+        self.0.push(std::thread::spawn(move || {
+            drop(talk.chat);
+            let deleting =
+                (talk.id).and_then(|id| start(talk.folder, talk.mode, Begin::Delete(id)));
+            if let Some(chat) = deleting {
+                chat.wait();
+            }
+        }));
+    }
 }
 
 impl Drop for Ending {
@@ -181,7 +258,10 @@ impl Drop for Ending {
 fn spawn(mut commands: Commands) {
     let mut tree = read("chat.cml", include_str!("chat/chat.cml"));
     for (id, text) in [
-        ("title", Text::chat_title),
+        ("list_title", Text::chat),
+        ("new_text", Text::new_chat),
+        ("archived_text", Text::archived_chats),
+        ("delete_sure", Text::delete_chat_sure),
         ("hint", Text::chat_hint),
         ("start_next_text", Text::chat_folder_start),
     ] {
@@ -192,7 +272,11 @@ fn spawn(mut commands: Commands) {
         &mut tree,
         &[
             ("folder", Text::chat_folder),
-            ("new", Text::new_chat),
+            ("name", Text::rename_chat),
+            ("new_too", Text::new_chat),
+            ("fold", Text::hide_chats),
+            ("unfold", Text::show_chats),
+            ("delete", Text::delete_chat),
             ("done", Text::close_chat),
         ],
     );
@@ -202,27 +286,18 @@ fn spawn(mut commands: Commands) {
     }
     let name = find(&tree, "agent_name");
     tree.update(name, |e| e.text = connection::NAME.into());
+    let first = Talk::new(&mut tree, PathBuf::new(), connection::MODE.into());
     let panel = Panel {
-        rows: find(&tree, "rows"),
-        chat: None,
-        folder: PathBuf::new(),
+        talks: vec![first],
+        at: 0,
         chosen: None,
         missing: None,
-        mode: connection::MODE.into(),
-        model: None,
-        talked: false,
-        working: false,
-        began: Instant::now(),
-        unseen: false,
         box_hidden: false,
-        news: None,
-        following: true,
         furthest: 0.0,
-        message: None,
-        steps: HashMap::new(),
-        newest_step: None,
-        cards: Vec::new(),
-        copies: HashMap::new(),
+        folded: false,
+        archived: false,
+        sure: false,
+        list: Vec::new(),
         ending: Ending::default(),
     };
     commands.spawn((sheets::root("Chat", Sheet::Chat, tree), panel));
@@ -296,11 +371,13 @@ fn show_box(
             };
         }
     }
-    let news = panel.unseen || !panel.cards.is_empty();
+    let any = |is: fn(&Talk) -> bool| panel.talks.iter().any(is);
+    let asks = any(|talk| !talk.cards.is_empty());
+    let news = asks || any(|talk| talk.unseen);
     let text = match () {
-        () if !panel.cards.is_empty() => Text::agent_asks,
-        () if panel.working => Text::agent_works,
-        () if panel.unseen => Text::agent_done,
+        () if asks => Text::agent_asks,
+        () if any(|talk| talk.working) => Text::agent_works,
+        () if news => Text::agent_done,
         () => Text::chat_hint,
     };
     let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
@@ -320,7 +397,8 @@ fn show_box(
 impl Panel {
     /// Whether the box stands for the chat.
     fn boxed(&self, sheet: &OpenSheet, immersive: &IsImmersive) -> bool {
-        self.talked
+        let going = |talk: &Talk| talk.working || talk.unseen;
+        (self.talked || self.talks.iter().any(going))
             && !self.box_hidden
             && !sheet.is(Sheet::Chat)
             && !immersive.on()
@@ -332,48 +410,159 @@ impl Panel {
         (self.chosen.clone()).unwrap_or_else(|| folder(status, &own.0))
     }
 
-    /// Ends the conversation. The next one's agent starts once something is typed.
-    fn clear(&mut self, tree: &mut Tree, folder: PathBuf) {
-        self.ending.end(self.chat.take());
-        for row in tree.children(self.rows).to_vec() {
-            tree.remove(row);
-        }
-        (self.talked, self.working, self.following) = (false, false, true);
-        self.message = None;
-        self.steps.clear();
-        self.newest_step = None;
-        self.cards.clear();
-        self.copies.clear();
-        self.folder = folder;
+    /// Opens an empty conversation. Its agent starts once something is typed.
+    fn begin(&mut self, tree: &mut Tree, folder: PathBuf) {
+        let mode = self.mode.clone();
+        self.talks.push(Talk::new(tree, folder, mode));
+        self.show(tree, self.talks.len() - 1);
+        self.archived = false;
     }
 
-    fn start(&mut self, tree: &mut Tree, agent: &Agent, folder: PathBuf) {
-        self.clear(tree, folder);
+    /// Opens a conversation of the list.
+    fn open(&mut self, tree: &mut Tree, agent: &Agent, chat: &Saved) {
+        let id = Some(&chat.id);
+        if let Some(at) = self.talks.iter().position(|talk| talk.id.as_ref() == id) {
+            return self.show(tree, at);
+        }
+        let mut talk = Talk::new(tree, chat.folder.clone(), connection::MODE.into());
+        talk.id = Some(chat.id.clone());
+        talk.title = chat.title.clone();
+        (talk.named, talk.talked, talk.loading) = (true, true, true);
+        talk.start(tree, agent, Begin::Load(chat.id.clone()));
+        self.talks.push(talk);
+        self.show(tree, self.talks.len() - 1);
+    }
+
+    /// Opens the conversation at `at` in place of the open one.
+    fn show(&mut self, tree: &mut Tree, at: usize) {
+        let left = std::mem::replace(&mut self.at, at);
+        if left != at {
+            tree.update(self.talks[left].rows, |e| e.hidden = true);
+            if !self.talks[left].talked {
+                let left = self.take(tree, left);
+                self.ending.end(left.chat);
+            }
+        }
+        let rows = self.rows;
+        change(tree, rows, |e| e.hidden = false);
+        // Goes to its newest message.
+        (self.following, self.furthest) = (true, -1.0);
+    }
+
+    /// Takes out a conversation that isn't open.
+    fn take(&mut self, tree: &mut Tree, at: usize) -> Talk {
+        let talk = self.talks.remove(at);
+        tree.remove(talk.rows);
+        if at < self.at {
+            self.at -= 1;
+        }
+        talk
+    }
+
+    /// Ends the agents that nobody needs now: each takes a few hundred megabytes.
+    fn rest(&mut self) {
+        for (at, talk) in self.talks.iter_mut().enumerate() {
+            let idle = at != self.at && talk.id.is_some() && !talk.working && !talk.loading;
+            if talk.ended || idle {
+                self.ending.end(talk.chat.take());
+            }
+        }
+    }
+}
+
+impl Talk {
+    fn new(tree: &mut Tree, folder: PathBuf, mode: String) -> Self {
+        let messages = find(tree, "messages");
+        let rows = tree.append(
+            messages,
+            Element {
+                selectable: true,
+                padding: Some(Space::S),
+                ..column()
+            },
+        );
+        Talk {
+            rows,
+            id: None,
+            title: String::new(),
+            named: false,
+            unsaved: false,
+            chat: None,
+            loading: false,
+            ended: false,
+            folder,
+            mode,
+            model: None,
+            talked: false,
+            working: false,
+            began: Instant::now(),
+            unseen: false,
+            news: None,
+            following: true,
+            message: None,
+            steps: HashMap::new(),
+            newest_step: None,
+            cards: Vec::new(),
+            copies: HashMap::new(),
+        }
+    }
+
+    fn start(&mut self, tree: &mut Tree, agent: &Agent, begin: Begin) {
         if let Err(e) = std::fs::create_dir_all(&self.folder) {
             let error = Text::agent_failed.fill(&[("error", &e)]);
             return self.problem(tree, error);
         }
-        self.chat = (agent.0)(self.folder.clone(), self.mode.clone());
+        self.chat = (agent.0)(self.folder.clone(), self.mode.clone(), begin);
         if self.chat.is_none() {
             self.problem(tree, Text::agent_missing.get().into());
+        }
+    }
+
+    /// Starts its agent again, if it was ended for being idle.
+    fn wake(&mut self, tree: &mut Tree, agent: &Agent) {
+        if self.chat.is_none()
+            && !self.ended
+            && let Some(id) = self.id.clone()
+        {
+            self.start(tree, agent, Begin::Resume(id));
+        }
+    }
+
+    /// The title shown for it.
+    fn title(&self) -> &str {
+        match self.title.as_str() {
+            "" => Text::chat_title.get(),
+            title => title,
         }
     }
 
     /// Sends what was typed, if it can be. Gives back whether it was.
     fn send(&mut self, tree: &mut Tree, text: &str) -> bool {
         let text = text.trim();
-        let Some(chat) = self.chat.as_ref().filter(|_| !self.working) else {
+        let Some(chat) = self
+            .chat
+            .as_ref()
+            .filter(|_| !self.working && !self.loading)
+        else {
             return false;
         };
         if text.is_empty() {
             return false;
         }
         chat.prompt(text);
-        if !self.talked {
-            self.chosen = None;
+        if self.title.is_empty() {
+            self.title = short(text.lines().next().unwrap_or_default(), LONGEST_TITLE);
         }
+        self.unsaved = true;
         (self.talked, self.working, self.following) = (true, true, true);
         self.began = Instant::now();
+        self.add_bubble(tree, text);
+        true
+    }
+
+    /// Adds what the person said.
+    fn add_bubble(&mut self, tree: &mut Tree, text: &str) {
+        self.close_message(tree);
         if !tree.children(self.rows).is_empty() {
             tree.append(self.rows, room(0.0, 8.0));
         }
@@ -391,7 +580,6 @@ impl Panel {
         );
         tree.append(bubble, words(text));
         tree.append(self.rows, room(0.0, 0.0));
-        true
     }
 
     fn stop(&mut self, tree: &mut Tree) {
@@ -410,13 +598,25 @@ impl Panel {
 
     fn hear(&mut self, tree: &mut Tree, said: Said) {
         match said {
-            Said::Ready(modes) => {
+            Said::Ready(id, modes) => {
+                (self.id, self.unsaved, self.loading) = (Some(id), !self.loading, false);
+                self.close_message(tree);
                 let modes = modes.into_iter().map(|m| (m.id.to_string(), m.name));
                 offer(tree, "agent_mode", modes);
             }
             Said::Options(options) => self.offer_models(tree, options),
             Said::Update(update) => match update {
                 SessionUpdate::AgentMessageChunk(chunk) => self.add_text(tree, chunk),
+                SessionUpdate::UserMessageChunk(chunk) if self.loading => {
+                    if let ContentBlock::Text(text) = chunk.content {
+                        self.add_bubble(tree, text.text.trim());
+                    }
+                }
+                SessionUpdate::SessionInfoUpdate(info) if !self.named => {
+                    if let MaybeUndefined::Value(title) = info.title {
+                        (self.title, self.unsaved) = (title, true);
+                    }
+                }
                 SessionUpdate::ToolCall(call) => self.add_step(tree, call),
                 SessionUpdate::ToolCallUpdate(update) => {
                     if let Some(step) = self.steps.get_mut(&update.tool_call_id) {
@@ -444,7 +644,7 @@ impl Panel {
             }
             Said::Ended(e) => {
                 self.done(tree, Some(Text::agent_ended.fill(&[("error", &e)])));
-                self.ending.end(self.chat.take());
+                self.ended = true;
             }
         }
     }
@@ -1046,7 +1246,7 @@ fn act(
     time: Res<Time<Real>>,
     mut clipboard: ResMut<Clipboard>,
     mut inputs: Query<&mut EditableText>,
-    (own, on): (Res<ChatFolder>, Res<ChatOn>),
+    (own, on, mut chats): (Res<ChatFolder>, Res<ChatOn>, ResMut<Chats>),
     immersive: IsImmersive,
     mut sheet: ResMut<OpenSheet>,
     mut focus: ResMut<InputFocus>,
@@ -1077,14 +1277,19 @@ fn act(
             let tree = &mut ui.tree;
             let id = tree.element(event.element).id.clone();
             let mut typed = None;
+            let sure = std::mem::take(&mut panel.sure);
             match (&event.kind, id.as_str()) {
                 (EventKind::Submit(text), "text") => typed = Some(text.clone()),
                 (EventKind::Change(Value::Text(text)), "text") => {
-                    let untouched = panel.chat.is_none() && tree.children(panel.rows).is_empty();
-                    if untouched && !text.trim().is_empty() {
-                        let folder = panel.next_folder(&status, &own);
-                        panel.start(tree, &agent, folder);
+                    if text.trim().is_empty() {
+                        continue;
                     }
+                    let untouched = panel.chat.is_none() && tree.children(panel.rows).is_empty();
+                    if untouched {
+                        panel.folder = panel.next_folder(&status, &own);
+                        panel.start(tree, &agent, Begin::New);
+                    }
+                    panel.wake(tree, &agent);
                     continue;
                 }
                 (EventKind::Change(Value::Text(mode)), "agent_mode") => {
@@ -1095,8 +1300,8 @@ fn act(
                     continue;
                 }
                 (EventKind::Change(Value::Text(model)), "agent_model") => {
-                    let panel = &mut *panel;
-                    if let (Some(chat), Some((option, now))) = (&panel.chat, &mut panel.model) {
+                    let talk: &mut Talk = &mut panel;
+                    if let (Some(chat), Some((option, now))) = (&talk.chat, &mut talk.model) {
                         chat.set_option(option.clone(), model.clone());
                         *now = model.clone();
                     }
@@ -1106,12 +1311,49 @@ fn act(
                 (EventKind::Activate, "send") => {
                     typed = Some(tree.element(find(tree, "text")).value.text().into());
                 }
-                (EventKind::Activate, "new" | "start_next") => {
+                (EventKind::Activate, "new" | "new_too" | "start_next") => {
                     let folder = panel.next_folder(&status, &own);
-                    panel.clear(tree, folder);
+                    panel.begin(tree, folder);
                 }
-                (EventKind::Activate, "folder") => {
-                    if let Some(input) = drawn.entity(find(tree, "folder_input")) {
+                (EventKind::Activate, "fold" | "unfold") => panel.folded = id == "fold",
+                (EventKind::Activate, "archived") => panel.archived = !panel.archived,
+                (EventKind::Activate, "archive") => {
+                    let mut archived = false;
+                    if let Some(id) = &panel.id {
+                        chats.change(id, |chat| {
+                            chat.archived = !chat.archived;
+                            archived = chat.archived;
+                        });
+                    }
+                    if archived {
+                        let folder = panel.next_folder(&status, &own);
+                        panel.begin(tree, folder);
+                    }
+                }
+                (EventKind::Activate, "delete") if !sure => {
+                    panel.sure = true;
+                    continue;
+                }
+                (EventKind::Activate, "delete") => {
+                    let at = panel.at;
+                    let folder = panel.next_folder(&status, &own);
+                    panel.begin(tree, folder);
+                    let talk = panel.take(tree, at);
+                    if let Some(id) = &talk.id {
+                        chats.remove(id);
+                    }
+                    panel.ending.delete(talk, &agent);
+                }
+                (EventKind::Submit(title), "name_input") => {
+                    if !title.trim().is_empty() {
+                        (panel.title, panel.named) = (title.trim().into(), true);
+                        if let Some(id) = &panel.id {
+                            chats.change(id, |chat| chat.title = title.clone());
+                        }
+                    }
+                }
+                (EventKind::Activate, "name" | "folder") => {
+                    if let Some(input) = drawn.entity(find(tree, &format!("{id}_input"))) {
                         focus.set(input, FocusCause::Navigated);
                     }
                     continue;
@@ -1123,10 +1365,17 @@ fn act(
                     };
                     panel.chosen = Some(folder.clone());
                     if !panel.talked && panel.folder != folder {
-                        panel.clear(tree, folder);
+                        panel.begin(tree, folder);
                     }
                 }
                 (EventKind::Activate, "done") => continue,
+                (EventKind::Activate, _)
+                    if let Some(row) = panel.list.iter().find(|row| row.row == event.element) =>
+                {
+                    if let Some(chat) = chats.get(&row.id).cloned() {
+                        panel.open(tree, &agent, &chat);
+                    }
+                }
                 (EventKind::Activate, _) => {
                     panel.press(tree, event.element, &mut clipboard, now);
                     continue;
@@ -1138,9 +1387,15 @@ fn act(
                 let here = panel.next_folder(&status, &own);
                 let elsewhere = panel.chat.is_none() || panel.folder != here;
                 if !panel.talked && elsewhere && !typed.trim().is_empty() {
-                    panel.start(tree, &agent, here);
+                    panel.begin(tree, here);
+                    panel.start(tree, &agent, Begin::New);
                 }
+                panel.wake(tree, &agent);
+                let began = !panel.talked;
                 if panel.send(tree, &typed) {
+                    if began {
+                        panel.chosen = None;
+                    }
                     let input = find(tree, "text");
                     tree.update(input, |e| e.value = Value::default());
                     if let Some(mut input) =
@@ -1161,7 +1416,7 @@ fn act(
     panel.show_copied(&mut ui.tree, now);
 }
 
-/// Turning the chat off in settings ends its conversation.
+/// Turning the chat off in settings ends its conversations.
 fn turn_off(
     on: Res<ChatOn>,
     panel: Single<(&mut UiRoot, &mut Panel)>,
@@ -1177,25 +1432,46 @@ fn turn_off(
     }
     if !on.0 {
         let (mut ui, mut panel) = panel.into_inner();
-        panel.clear(&mut ui.tree, PathBuf::new());
-        (panel.unseen, panel.news, panel.chosen) = (false, None, None);
+        panel.begin(&mut ui.tree, PathBuf::new());
+        while panel.at > 0 {
+            let talk = panel.take(&mut ui.tree, 0);
+            panel.ending.end(talk.chat);
+        }
+        panel.chosen = None;
         if sheet.is(Sheet::Chat) {
             sheet.0 = None;
         }
     }
 }
 
-fn listen(panel: Single<(&mut UiRoot, &mut Panel)>) {
+fn listen(panel: Single<(&mut UiRoot, &mut Panel)>, mut chats: ResMut<Chats>) {
     let (mut ui, mut panel) = panel.into_inner();
-    let mut heard = false;
-    while let Some(said) = panel.chat.as_mut().and_then(Chat::next) {
-        panel.hear(&mut ui.tree, said);
-        heard = true;
+    for talk in &mut panel.talks {
+        let mut heard = false;
+        while let Some(said) = talk.chat.as_mut().and_then(Chat::next) {
+            talk.hear(&mut ui.tree, said);
+            heard = true;
+        }
+        // Once for all the pieces that came in, since drawing takes longer the longer the message
+        // is.
+        if heard && let Some(message) = &mut talk.message {
+            message.draw(&mut ui.tree);
+        }
+        if talk.talked
+            && talk.unsaved
+            && let Some(id) = &talk.id
+        {
+            talk.unsaved = false;
+            let archived = chats.get(id).is_some_and(|chat| chat.archived);
+            chats.put(Saved {
+                id: id.clone(),
+                folder: talk.folder.clone(),
+                title: talk.title.clone(),
+                archived,
+            });
+        }
     }
-    // Once for all the pieces that came in, since drawing takes longer the longer the message is.
-    if heard && let Some(message) = &mut panel.message {
-        message.draw(&mut ui.tree);
-    }
+    panel.rest();
 }
 
 fn show(
@@ -1215,13 +1491,13 @@ fn show(
     }
     // The box says it itself.
     let quiet = shown || panel.boxed(&sheet, &immersive);
-    if let Some(news) = panel.news.take().filter(|_| !quiet) {
-        toasts.write(news);
-    }
+    let news = panel.talks.iter_mut().filter_map(|talk| talk.news.take());
+    toasts.write_batch(news.last().filter(|_| !quiet));
+    let unseen = panel.talks.iter().any(|talk| talk.unseen);
     for mut bar in &mut bars {
         show_on(&mut bar.tree, "chat", shown);
         let dot = find(&bar.tree, "chat_dot");
-        change(&mut bar.tree, dot, |e| e.hidden = shown || !panel.unseen);
+        change(&mut bar.tree, dot, |e| e.hidden = shown || !unseen);
     }
     if !shown {
         return;
@@ -1229,6 +1505,8 @@ fn show(
     let tree = &mut ui.tree;
     let input = drawn.entity(find(tree, "folder_input"));
     let editing = input.is_some() && input == focus.get();
+    let input = drawn.entity(find(tree, "name_input"));
+    let naming = input.is_some() && input == focus.get();
     let path = tree.element(find(tree, "folder_input")).value.text();
     let missing = editing && panel.missing.as_deref() == Some(path);
     let typed = tree.element(find(tree, "text")).value.text();
@@ -1243,8 +1521,26 @@ fn show(
         true => panel.folder.clone(),
         false => panel.next_folder(&status, &own),
     };
-    set("title", &|e| e.hidden = editing);
-    set("folder", &|e| e.hidden = editing);
+    set("title", &|e| e.text = short(panel.title(), LONGEST_TITLE));
+    set("name", &|e| {
+        e.hidden = editing || naming;
+        // There's nothing to change the title of yet.
+        e.disabled = !panel.talked;
+    });
+    set("name_input", &|e| {
+        e.hidden = !naming;
+        if !naming {
+            e.value = Value::Text(panel.title().into());
+        }
+    });
+    set("folder", &|e| e.hidden = editing || naming);
+    set("delete", &|e| {
+        e.hidden = panel.id.is_none() || !panel.talked
+    });
+    set("delete_icon", &|e| {
+        e.color = panel.sure.then_some(Token::Danger);
+    });
+    set("delete_sure", &|e| e.hidden = !panel.sure);
     set("folder_path", &|e| e.text = end_of(&folder));
     set("folder_input", &|e| {
         e.hidden = !editing;
@@ -1311,7 +1607,8 @@ fn show(
             e.text = format!("{}:{:02}", worked / 60, worked % 60)
         });
     }
-    let ready = (panel.chat.is_some() || !panel.talked) && !blank;
+    let able = panel.chat.is_some() || panel.id.is_some() || !panel.talked;
+    let ready = able && !panel.ended && !panel.loading && !blank;
     set("send", &|e| {
         e.disabled = !working && !ready;
         e.background = Some(match ready && !working {
@@ -1326,6 +1623,138 @@ fn show(
     });
     set("send_arrow", &|e| e.hidden = working);
     set("stop_square", &|e| e.hidden = !working);
+}
+
+/// Shows the list of chats, and which one is open.
+fn show_list(panel: Single<(&mut UiRoot, &mut Panel)>, chats: Res<Chats>, sheet: Res<OpenSheet>) {
+    if !sheet.is(Sheet::Chat) {
+        return;
+    }
+    let (mut ui, mut panel) = panel.into_inner();
+    let (tree, panel) = (&mut ui.tree, &mut *panel);
+    let listed = || {
+        let chats = chats.list().iter();
+        chats.filter(|chat| chat.archived == panel.archived)
+    };
+    let same = |(row, chat): (&Row, &Saved)| row.id == chat.id && row.title == chat.title;
+    if panel.list.len() != listed().count() || !panel.list.iter().zip(listed()).all(same) {
+        let holder = find(tree, "chats");
+        let rows = listed().map(|chat| Row::new(tree, holder, chat)).collect();
+        for old in std::mem::replace(&mut panel.list, rows) {
+            tree.remove(old.row);
+        }
+    }
+    let mut elsewhere = false;
+    for row in &panel.list {
+        let open = panel.id.as_ref() == Some(&row.id);
+        let talk = (panel.talks.iter()).find(|talk| talk.id.as_ref() == Some(&row.id));
+        let news = !open && talk.is_some_and(|talk| talk.unseen);
+        let worked = (talk.filter(|talk| talk.working && !news))
+            .map(|talk| talk.began.elapsed().as_millis() / DOT % 3);
+        elsewhere |= news;
+        change(tree, row.row, |e| {
+            e.background = open.then_some(Token::Raised);
+        });
+        let color = if open { Token::Accent } else { Token::Muted };
+        change(tree, row.icon, |e| e.color = Some(color));
+        change(tree, row.text, |e| {
+            e.bold = open.then_some(true);
+            e.color = (!open).then_some(Token::Muted);
+        });
+        change(tree, row.dot, |e| e.hidden = !news);
+        for (at, dot) in (0..).zip(row.dots) {
+            change(tree, dot, |e| {
+                e.hidden = worked.is_none();
+                e.background = Some(match worked == Some(at) {
+                    true => Token::Accent,
+                    false => Token::Line,
+                });
+            });
+        }
+    }
+    let archived = (panel.id.as_ref())
+        .and_then(|id| chats.get(id))
+        .map(|chat| chat.archived);
+    let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
+        let id = find(tree, id);
+        change(tree, id, to);
+    };
+    set("list", &|e| e.hidden = panel.folded);
+    set("unfold", &|e| e.hidden = !panel.folded);
+    set("unfold_dot", &|e| e.hidden = !elsewhere);
+    set("new_too", &|e| e.hidden = !panel.folded);
+    set("archived", &|e| {
+        e.background = panel.archived.then_some(Token::Raised);
+    });
+    set("archive", &|e| {
+        e.hidden = archived.is_none();
+        e.tooltip = match archived {
+            Some(true) => Text::unarchive_chat.get().into(),
+            _ => Text::archive_chat.get().into(),
+        };
+    });
+    set("archive_icon", &|e| {
+        e.color = (archived == Some(true)).then_some(Token::Accent);
+    });
+}
+
+impl Row {
+    fn new(tree: &mut Tree, holder: Id, chat: &Saved) -> Self {
+        let row = tree.append(
+            holder,
+            Element {
+                pressable: true,
+                focusable: true,
+                quiet: true,
+                align: Some(Align::Center),
+                gap: Some(Space::M),
+                height: Some(Length::Px(44.0)),
+                radius: Some(Space::Px(22.0)),
+                tooltip: chat.title.clone(),
+                ..across()
+            },
+        );
+        tree.append(row, room(4.0, 0.0));
+        let icon = Element {
+            font_size: Some(TextSize::Px(18.0)),
+            ..icon(IconName::MessageSquare, Token::Muted)
+        };
+        let icon = tree.append(row, icon);
+        let text = Element {
+            // It would go on to a second line at a normal space.
+            text: short(&chat.title, LONGEST_ROW).replace(' ', "\u{a0}"),
+            ..Element::new(Kind::Text)
+        };
+        let text = tree.append(row, text);
+        let marks = Element {
+            gap: Some(Space::Px(3.0)),
+            // Beside the title, however long it is.
+            position: Some(Position::Absolute),
+            right: Some(Length::Px(12.0)),
+            ..across()
+        };
+        let marks = tree.append(row, marks);
+        let mut dot = |size: f32| {
+            tree.append(
+                marks,
+                Element {
+                    background: Some(Token::Accent),
+                    radius: Some(Space::Px(size / 2.0)),
+                    ..room(size, size)
+                },
+            )
+        };
+        let (dot, dots) = (dot(8.0), [dot(5.0), dot(5.0), dot(5.0)]);
+        Row {
+            id: chat.id.clone(),
+            title: chat.title.clone(),
+            row,
+            icon,
+            text,
+            dot,
+            dots,
+        }
+    }
 }
 
 /// The end of the folder's path.
@@ -1382,9 +1811,9 @@ mod tests {
     /// An app in a Place that captures the mouse, with the chat just opened by its key.
     fn chatting(immersive: bool) -> App {
         let mut app = exploring_with(immersive, |app| {
-            app.insert_resource(Agent(|folder, mode| {
+            app.insert_resource(Agent(|folder, mode, begin| {
                 let agent = connection::tests::agent();
-                Some(Chat::start(agent, folder, mode.into()))
+                Some(Chat::start(agent, folder, mode.into(), begin))
             }))
             .add_plugins(ChatPlugin);
         });
@@ -1589,6 +2018,95 @@ mod tests {
         say(&mut app, "hello");
         run_until(&mut app, |panel| !panel.working);
         assert_eq!(said(&mut app), ["hello", "hello"]);
+    }
+
+    /// The titles in the list of chats.
+    fn listed(app: &mut App) -> Vec<String> {
+        app.update();
+        let rows = &panel(app).3.list;
+        rows.iter().map(|row| row.title.clone()).collect()
+    }
+
+    /// Presses a button of the chat's.
+    fn press(app: &mut App, id: &str) {
+        let button = find(&panel(app).1.tree, id);
+        send(app, button, EventKind::Activate);
+    }
+
+    fn open(app: &mut App, title: &str) {
+        let rows = &panel(app).3.list;
+        let row = rows.iter().find(|row| row.title == title).unwrap().row;
+        send(app, row, EventKind::Activate);
+    }
+
+    #[test]
+    fn an_agent_keeps_working_while_another_chat_is_open() {
+        let mut app = chatting(false);
+        say(&mut app, "wait");
+        run_until(&mut app, |panel| panel.id.is_some());
+        press(&mut app, "new");
+        say(&mut app, "hello");
+        run_until(&mut app, |panel| !panel.working);
+        assert_eq!(listed(&mut app), ["hello", "wait"]);
+        open(&mut app, "wait");
+        assert!(panel(&mut app).3.working);
+        assert_eq!(said(&mut app), ["wait"]);
+        // The other one is idle and ended its agent, which starts again for the next message.
+        assert_eq!(
+            panel(&mut app)
+                .3
+                .talks
+                .iter()
+                .filter(|t| t.chat.is_some())
+                .count(),
+            1
+        );
+        open(&mut app, "hello");
+        say(&mut app, "again");
+        run_until(&mut app, |panel| !panel.working);
+        assert_eq!(said(&mut app), ["hello", "hello", "again", "again"]);
+    }
+
+    #[test]
+    fn a_chat_from_before_opens_with_what_was_said() {
+        let mut app = chatting(false);
+        app.world_mut().resource_mut::<Chats>().put(Saved {
+            id: "before".into(),
+            folder: std::env::temp_dir(),
+            title: "Before".into(),
+            archived: false,
+        });
+        assert_eq!(listed(&mut app), ["Before"]);
+        open(&mut app, "Before");
+        run_until(&mut app, |panel| !panel.loading);
+        assert_eq!(said(&mut app), ["asked", "said"]);
+        say(&mut app, "hello");
+        run_until(&mut app, |panel| !panel.working);
+        assert_eq!(said(&mut app), ["asked", "said", "hello", "hello"]);
+    }
+
+    #[test]
+    fn chats_are_renamed_archived_and_deleted() {
+        let mut app = chatting(false);
+        say(&mut app, "hello");
+        run_until(&mut app, |panel| !panel.working);
+        let input = find(&panel(&mut app).1.tree, "name_input");
+        send(&mut app, input, EventKind::Submit("Mine".into()));
+        assert_eq!(listed(&mut app), ["Mine"]);
+
+        press(&mut app, "archive");
+        assert!(listed(&mut app).is_empty() && said(&mut app).is_empty());
+        press(&mut app, "archived");
+        assert_eq!(listed(&mut app), ["Mine"]);
+        open(&mut app, "Mine");
+        press(&mut app, "delete");
+        // Pressing something else in between takes it back.
+        press(&mut app, "fold");
+        press(&mut app, "delete");
+        assert_eq!(listed(&mut app), ["Mine"]);
+        press(&mut app, "delete");
+        assert!(listed(&mut app).is_empty() && said(&mut app).is_empty());
+        assert!(app.world().resource::<Chats>().list().is_empty());
     }
 
     #[test]

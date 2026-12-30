@@ -6,11 +6,12 @@ use std::thread::JoinHandle;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOptionId,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionConfigId, SessionConfigOption, SessionMode, SessionModeId,
-    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
-    StopReason,
+    CancelNotification, ContentBlock, DeleteSessionRequest, InitializeRequest, LoadSessionRequest,
+    NewSessionRequest, PermissionOptionId, PromptRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
+    SelectedPermissionOutcome, SessionConfigId, SessionConfigOption, SessionId, SessionMode,
+    SessionModeId, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+    SetSessionModeRequest, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
@@ -33,10 +34,21 @@ pub fn claude(path: PathBuf) -> AcpAgent {
     AcpAgent::new(AcpAgentConfig::new(path).env("ANTHROPIC_API_KEY", ""))
 }
 
+/// What an agent is started for.
+pub enum Begin {
+    New,
+    /// To carry on a conversation, after saying again everything that was said in it.
+    Load(String),
+    /// To carry on a conversation whose messages are still here.
+    Resume(String),
+    /// Only to delete a conversation.
+    Delete(String),
+}
+
 #[derive(Debug)]
 pub enum Said {
-    /// The conversation can start, in any of these modes.
-    Ready(Vec<SessionMode>),
+    /// The conversation can go on, under this name and in any of these modes.
+    Ready(String, Vec<SessionMode>),
     /// What else can be chosen, such as the model, and what is.
     Options(Vec<SessionConfigOption>),
     Update(SessionUpdate),
@@ -102,6 +114,7 @@ impl Chat {
         agent: impl ConnectTo<Client> + 'static,
         folder: PathBuf,
         mode: SessionModeId,
+        begin: Begin,
     ) -> Chat {
         let (asks, asked) = mpsc::unbounded_channel();
         let (say, said) = mpsc::unbounded_channel();
@@ -110,9 +123,15 @@ impl Chat {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap();
-            if let Err(e) =
-                runtime.block_on(connect(agent, folder, mode, asked, say.clone(), closed))
-            {
+            if let Err(e) = runtime.block_on(connect(
+                agent,
+                folder,
+                mode,
+                begin,
+                asked,
+                say.clone(),
+                closed,
+            )) {
                 _ = say.send(Said::Ended(e.to_string()));
             }
         });
@@ -142,6 +161,13 @@ impl Chat {
         _ = self.asks.send(Ask::Stop);
     }
 
+    /// Waits until the agent ends by itself, as after `Begin::Delete`.
+    pub fn wait(mut self) {
+        if let Some(thread) = self.thread.take() {
+            _ = thread.join();
+        }
+    }
+
     /// What the agent said since the last call, one at a time.
     pub fn next(&mut self) -> Option<Said> {
         self.said.try_recv().ok()
@@ -163,6 +189,7 @@ async fn connect(
     agent: impl ConnectTo<Client> + 'static,
     folder: PathBuf,
     mode: SessionModeId,
+    begin: Begin,
     asked: mpsc::UnboundedReceiver<Ask>,
     say: mpsc::UnboundedSender<Said>,
     closed: oneshot::Receiver<()>,
@@ -189,7 +216,7 @@ async fn connect(
         )
         .connect_with(agent, async move |to| {
             tokio::select! {
-                ended = converse(&to, folder, mode, asked, say) => ended,
+                ended = converse(&to, folder, mode, begin, asked, say) => ended,
                 () = to.incoming_closed() => {
                     Err(Error::internal_error().data("the agent stopped by itself"))
                 }
@@ -208,6 +235,7 @@ async fn converse(
     to: &ConnectionTo<Agent>,
     folder: PathBuf,
     mode: SessionModeId,
+    begin: Begin,
     mut asked: mpsc::UnboundedReceiver<Ask>,
     say: mpsc::UnboundedSender<Said>,
 ) -> Result<(), Error> {
@@ -220,17 +248,35 @@ async fn converse(
         "claudeCode": { "options": { "settingSources": ["user"] } },
         "systemPrompt": { "append": GUIDE },
     });
-    let session = to
-        .send_request(NewSessionRequest::new(folder).meta(options.as_object().cloned()))
-        .block_task()
-        .await?;
-    let id = session.session_id;
+    let options = options.as_object().cloned();
+    let (id, modes, options) = match begin {
+        Begin::New => {
+            let request = NewSessionRequest::new(folder).meta(options);
+            let it = to.send_request(request).block_task().await?;
+            (it.session_id, it.modes, it.config_options)
+        }
+        Begin::Load(id) => {
+            let request = LoadSessionRequest::new(id.clone(), folder).meta(options);
+            let it = to.send_request(request).block_task().await?;
+            (SessionId::new(id), it.modes, it.config_options)
+        }
+        Begin::Resume(id) => {
+            let request = ResumeSessionRequest::new(id.clone(), folder).meta(options);
+            let it = to.send_request(request).block_task().await?;
+            (SessionId::new(id), it.modes, it.config_options)
+        }
+        Begin::Delete(id) => {
+            let request = DeleteSessionRequest::new(id);
+            to.send_request(request).block_task().await?;
+            return Ok(());
+        }
+    };
     to.send_request(SetSessionModeRequest::new(id.clone(), mode))
         .block_task()
         .await?;
-    let modes = session.modes.map(|modes| modes.available_modes);
-    _ = say.send(Said::Ready(modes.unwrap_or_default()));
-    _ = say.send(Said::Options(session.config_options.unwrap_or_default()));
+    let modes = modes.map(|modes| modes.available_modes);
+    _ = say.send(Said::Ready(id.to_string(), modes.unwrap_or_default()));
+    _ = say.send(Said::Options(options.unwrap_or_default()));
     while let Some(ask) = asked.recv().await {
         match ask {
             Ask::Prompt(text) => {
@@ -274,14 +320,16 @@ async fn converse(
 
 #[cfg(test)]
 pub mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
     use agent_client_protocol::Channel;
     use agent_client_protocol::v1::schema::{
-        ContentChunk, InitializeResponse, NewSessionResponse, PermissionOption,
-        PermissionOptionKind, PromptResponse, SessionConfigOptionCategory,
-        SessionConfigSelectOption, SetSessionConfigOptionResponse, SetSessionModeResponse,
-        ToolCallUpdate, ToolCallUpdateFields,
+        ContentChunk, DeleteSessionResponse, InitializeResponse, LoadSessionResponse,
+        NewSessionResponse, PermissionOption, PermissionOptionKind, PromptResponse,
+        ResumeSessionResponse, SessionConfigOptionCategory, SessionConfigSelectOption,
+        SetSessionConfigOptionResponse, SetSessionModeResponse, ToolCallUpdate,
+        ToolCallUpdateFields,
     };
 
     use super::*;
@@ -342,8 +390,31 @@ pub mod tests {
                 async |it: NewSessionRequest, to, _| {
                     let sources = &it.meta.unwrap()["claudeCode"]["options"]["settingSources"];
                     assert_eq!(sources, &json!(["user"]));
-                    to.respond(NewSessionResponse::new("session").config_options(models("big")))
+                    static COUNT: AtomicUsize = AtomicUsize::new(0);
+                    let name = format!("session {}", COUNT.fetch_add(1, Ordering::Relaxed));
+                    to.respond(NewSessionResponse::new(name).config_options(models("big")))
                 },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async |it: LoadSessionRequest, to, client| {
+                    for update in [
+                        SessionUpdate::UserMessageChunk(ContentChunk::new("asked".into())),
+                        says("said"),
+                    ] {
+                        let id = it.session_id.clone();
+                        client.send_notification(SessionNotification::new(id, update))?;
+                    }
+                    to.respond(LoadSessionResponse::new())
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async |_: DeleteSessionRequest, to, _| to.respond(DeleteSessionResponse::new()),
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async |_: ResumeSessionRequest, to, _| to.respond(ResumeSessionResponse::new()),
                 on_receive_request!(),
             )
             .on_receive_request(
@@ -429,8 +500,8 @@ pub mod tests {
 
     /// A chat with the stand-in, ready for a prompt.
     fn chat() -> Chat {
-        let mut chat = Chat::start(agent(), std::env::temp_dir(), MODE.into());
-        assert!(matches!(next(&mut chat), Said::Ready(_)));
+        let mut chat = Chat::start(agent(), std::env::temp_dir(), MODE.into(), Begin::New);
+        assert!(matches!(next(&mut chat), Said::Ready(..)));
         assert!(matches!(next(&mut chat), Said::Options(_)));
         chat
     }
@@ -525,6 +596,7 @@ pub mod tests {
             claude("no/such/agent".into()),
             std::env::temp_dir(),
             MODE.into(),
+            Begin::New,
         );
         assert!(matches!(next(&mut chat), Said::Ended(_)));
     }
@@ -541,7 +613,7 @@ pub mod tests {
             started.display()
         );
         let agent = AcpAgent::new(AcpAgentConfig::new("sh").args(["-c", &script]));
-        let chat = Chat::start(agent, folder.clone(), MODE.into());
+        let chat = Chat::start(agent, folder.clone(), MODE.into(), Begin::New);
         let start = Instant::now();
         let child = loop {
             let text = std::fs::read_to_string(&started).unwrap_or_default();
@@ -576,7 +648,7 @@ pub mod tests {
         let path = std::env::var_os("PLACEFINDER_CLAUDE_AGENT").expect("PLACEFINDER_CLAUDE_AGENT");
         let folder = std::env::temp_dir().join("placefinder-real-claude");
         std::fs::create_dir_all(&folder).unwrap();
-        let mut chat = Chat::start(claude(path.into()), folder.clone(), MODE.into());
+        let mut chat = Chat::start(claude(path.into()), folder.clone(), MODE.into(), Begin::New);
         let long = Duration::from_secs(120);
         // Its list of commands can come first.
         let said = loop {
@@ -585,7 +657,7 @@ pub mod tests {
                 said => break said,
             }
         };
-        assert!(matches!(said, Said::Ready(_)), "{said:?}");
+        assert!(matches!(said, Said::Ready(..)), "{said:?}");
         // Goes on until the turn is done, answering each approval with the first option of a kind.
         let finish = |chat: &mut Chat, kind: PermissionOptionKind| {
             let mut asked = 0;
