@@ -1,0 +1,548 @@
+//! The built-in agent chat: runs Claude Code through its adapter, `claude-agent-acp`, and speaks the
+//! Agent Client Protocol with it.
+
+#![cfg_attr(not(test), expect(dead_code, reason = "nothing shows the chat yet"))]
+
+use std::path::PathBuf;
+use std::thread::JoinHandle;
+
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::schema::{
+    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOptionId,
+    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SelectedPermissionOutcome, SessionNotification, SessionUpdate, SetSessionModeRequest,
+    StopReason,
+};
+use agent_client_protocol::v1::{ConnectionTo, Responder};
+use agent_client_protocol::{
+    AcpAgent, AcpAgentConfig, Agent, Client, ConnectTo, Error, ErrorCode, on_receive_notification,
+    on_receive_request,
+};
+use rmcp::serde_json::json;
+use tokio::sync::{mpsc, oneshot};
+
+/// The mode a conversation starts in: files in its folder change freely, and most commands ask first.
+const MODE: &str = "acceptEdits";
+
+/// The adapter at `path`, with Claude Code.
+pub fn claude(path: PathBuf) -> AcpAgent {
+    // Claude Code would bill a key left in the environment before the plan the person signed in
+    // to. It takes an empty one as none.
+    AcpAgent::new(AcpAgentConfig::new(path).env("ANTHROPIC_API_KEY", ""))
+}
+
+#[derive(Debug)]
+pub enum Said {
+    /// The conversation can start.
+    Ready,
+    Update(SessionUpdate),
+    Asks(Approval),
+    /// The answer to a prompt is complete.
+    Done(StopReason),
+    /// The prompt wasn't answered, since the person has to sign in first.
+    SignedOut,
+    /// The prompt wasn't answered, and why.
+    Failed(String),
+    /// The agent is gone, and why.
+    Ended(String),
+}
+
+/// Something the agent may only do once the person allows it. Dropping it refuses, without an answer.
+#[derive(Debug)]
+pub struct Approval {
+    pub request: RequestPermissionRequest,
+    responder: Option<Responder<RequestPermissionResponse>>,
+}
+
+impl Approval {
+    /// Answers with one of the request's options.
+    pub fn answer(mut self, option: PermissionOptionId) {
+        self.send(RequestPermissionOutcome::Selected(
+            SelectedPermissionOutcome::new(option),
+        ));
+    }
+
+    fn send(&mut self, outcome: RequestPermissionOutcome) {
+        if let Some(responder) = self.responder.take() {
+            // It fails only once the agent is gone, which `Said::Ended` tells.
+            _ = responder.respond(RequestPermissionResponse::new(outcome));
+        }
+    }
+}
+
+impl Drop for Approval {
+    fn drop(&mut self) {
+        self.send(RequestPermissionOutcome::Cancelled);
+    }
+}
+
+enum Ask {
+    Prompt(String),
+    Stop,
+}
+
+/// A conversation with an agent running on its own thread. Dropping it ends the agent, and waits
+/// until it and the commands it runs are gone.
+pub struct Chat {
+    asks: mpsc::UnboundedSender<Ask>,
+    said: mpsc::UnboundedReceiver<Said>,
+    close: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Chat {
+    /// Starts the agent in `folder`, which has to exist.
+    pub fn start(agent: impl ConnectTo<Client> + 'static, folder: PathBuf) -> Chat {
+        let (asks, asked) = mpsc::unbounded_channel();
+        let (say, said) = mpsc::unbounded_channel();
+        let (close, closed) = oneshot::channel();
+        let thread = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            if let Err(e) = runtime.block_on(connect(agent, folder, asked, say.clone(), closed)) {
+                _ = say.send(Said::Ended(e.to_string()));
+            }
+        });
+        Chat {
+            asks,
+            said,
+            close: Some(close),
+            thread: Some(thread),
+        }
+    }
+
+    pub fn prompt(&self, text: impl Into<String>) {
+        _ = self.asks.send(Ask::Prompt(text.into()));
+    }
+
+    /// Ends the turn that's running, which then says it's done. An approval it waits for has to be
+    /// dropped too.
+    pub fn stop(&self) {
+        _ = self.asks.send(Ask::Stop);
+    }
+
+    /// What the agent said since the last call, one at a time.
+    pub fn next(&mut self) -> Option<Said> {
+        self.said.try_recv().ok()
+    }
+}
+
+impl Drop for Chat {
+    fn drop(&mut self) {
+        drop(self.close.take());
+        // Closing its input lets the agent end its own commands, which are out of reach once it's
+        // killed. The connection gives it at most three seconds.
+        if let Some(thread) = self.thread.take() {
+            _ = thread.join();
+        }
+    }
+}
+
+async fn connect(
+    agent: impl ConnectTo<Client> + 'static,
+    folder: PathBuf,
+    asked: mpsc::UnboundedReceiver<Ask>,
+    say: mpsc::UnboundedSender<Said>,
+    closed: oneshot::Receiver<()>,
+) -> Result<(), Error> {
+    let (updates, asks) = (say.clone(), say.clone());
+    Client
+        .v1()
+        .on_receive_notification(
+            async move |it: SessionNotification, _| {
+                _ = updates.send(Said::Update(it.update));
+                Ok(())
+            },
+            on_receive_notification!(),
+        )
+        .on_receive_request(
+            async move |request: RequestPermissionRequest, responder, _| {
+                _ = asks.send(Said::Asks(Approval {
+                    request,
+                    responder: Some(responder),
+                }));
+                Ok(())
+            },
+            on_receive_request!(),
+        )
+        .connect_with(agent, async move |to| {
+            tokio::select! {
+                ended = converse(&to, folder, asked, say) => ended,
+                () = to.incoming_closed() => {
+                    Err(Error::internal_error().data("the agent stopped by itself"))
+                }
+                _ = closed => Ok(()),
+            }
+        })
+        .await
+}
+
+async fn converse(
+    to: &ConnectionTo<Agent>,
+    folder: PathBuf,
+    mut asked: mpsc::UnboundedReceiver<Ask>,
+    say: mpsc::UnboundedSender<Said>,
+) -> Result<(), Error> {
+    to.send_request(InitializeRequest::new(ProtocolVersion::V1))
+        .block_task()
+        .await?;
+    // Without this, Claude Code runs the commands that settings in the folder name, and a Place's
+    // folder may be someone else's.
+    let options = json!({ "claudeCode": { "options": { "settingSources": ["user"] } } });
+    let session = to
+        .send_request(NewSessionRequest::new(folder).meta(options.as_object().cloned()))
+        .block_task()
+        .await?;
+    let id = session.session_id;
+    to.send_request(SetSessionModeRequest::new(id.clone(), MODE))
+        .block_task()
+        .await?;
+    _ = say.send(Said::Ready);
+    while let Some(ask) = asked.recv().await {
+        match ask {
+            Ask::Prompt(text) => {
+                let say = say.clone();
+                to.send_request(PromptRequest::new(
+                    id.clone(),
+                    vec![ContentBlock::from(text)],
+                ))
+                .on_receiving_result(async move |answer| {
+                    _ = say.send(match answer {
+                        Ok(answer) => Said::Done(answer.stop_reason),
+                        Err(e) if e.code == ErrorCode::AUTH_REQUIRED => Said::SignedOut,
+                        Err(e) => Said::Failed(e.to_string()),
+                    });
+                    Ok(())
+                })?;
+            }
+            Ask::Stop => to.send_notification(CancelNotification::new(id.clone()))?,
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use agent_client_protocol::Channel;
+    use agent_client_protocol::v1::schema::{
+        ContentChunk, InitializeResponse, NewSessionResponse, PermissionOption,
+        PermissionOptionKind, PromptResponse, SetSessionModeResponse, ToolCallUpdate,
+        ToolCallUpdateFields,
+    };
+
+    use super::*;
+
+    /// The next thing the agent says.
+    fn next(chat: &mut Chat) -> Said {
+        wait_for(chat, Duration::from_secs(10))
+    }
+
+    fn wait_for(chat: &mut Chat, time: Duration) -> Said {
+        let start = Instant::now();
+        loop {
+            if let Some(said) = chat.next() {
+                return said;
+            }
+            assert!(start.elapsed() < time, "the agent said nothing");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn says(text: &str) -> SessionUpdate {
+        SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into()))
+    }
+
+    /// A stand-in for Claude Code. It repeats a prompt, except for "run", which asks to run a
+    /// command and says what was answered, "wait", which goes on until it's stopped, "sign in" and
+    /// "limit", which fail, and "quit", which ends it.
+    fn agent() -> impl ConnectTo<Client> + 'static {
+        let (ours, theirs) = Channel::duplex();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            runtime.block_on(serve(ours))
+        });
+        theirs
+    }
+
+    async fn serve(channel: Channel) {
+        let (stop, mut stopped) = mpsc::unbounded_channel();
+        let (prompts, mut prompted) = mpsc::unbounded_channel();
+        _ = Agent
+            .v1()
+            .on_receive_request(
+                async |it: InitializeRequest, to, _| {
+                    to.respond(InitializeResponse::new(it.protocol_version))
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async |it: NewSessionRequest, to, _| {
+                    let sources = &it.meta.unwrap()["claudeCode"]["options"]["settingSources"];
+                    assert_eq!(sources, &json!(["user"]));
+                    to.respond(NewSessionResponse::new("session"))
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async |it: SetSessionModeRequest, to, _| {
+                    assert_eq!(it.mode_id.0.as_ref(), MODE);
+                    to.respond(SetSessionModeResponse::new())
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async move |it: PromptRequest, to, _| {
+                    _ = prompts.send((it, to));
+                    Ok(())
+                },
+                on_receive_request!(),
+            )
+            .on_receive_notification(
+                async move |_: CancelNotification, _| {
+                    _ = stop.send(());
+                    Ok(())
+                },
+                on_receive_notification!(),
+            )
+            .connect_with(channel, async move |client| {
+                while let Some((it, to)) = tokio::select! {
+                    it = prompted.recv() => it,
+                    () = client.incoming_closed() => None,
+                } {
+                    let ContentBlock::Text(text) = &it.prompt[0] else {
+                        panic!("only text is sent");
+                    };
+                    let mut said = text.text.clone();
+                    let mut reason = StopReason::EndTurn;
+                    match said.as_str() {
+                        "run" => {
+                            let options = [
+                                ("yes", PermissionOptionKind::AllowOnce),
+                                ("no", PermissionOptionKind::RejectOnce),
+                            ];
+                            let request = RequestPermissionRequest::new(
+                                it.session_id.clone(),
+                                ToolCallUpdate::new("call", ToolCallUpdateFields::new()),
+                                options
+                                    .map(|(id, kind)| PermissionOption::new(id, id, kind))
+                                    .into(),
+                            );
+                            let answer = client.send_request(request).block_task().await?;
+                            said = match answer.outcome {
+                                RequestPermissionOutcome::Selected(it) => it.option_id.to_string(),
+                                _ => "unanswered".into(),
+                            };
+                        }
+                        "wait" => {
+                            stopped.recv().await;
+                            reason = StopReason::Cancelled;
+                        }
+                        "sign in" => {
+                            to.respond_with_error(Error::auth_required())?;
+                            continue;
+                        }
+                        "limit" => {
+                            to.respond_with_error(Error::internal_error().data("limit"))?;
+                            continue;
+                        }
+                        "quit" => return Ok(()),
+                        _ => {}
+                    }
+                    client
+                        .send_notification(SessionNotification::new(it.session_id, says(&said)))?;
+                    to.respond(PromptResponse::new(reason))?;
+                }
+                Ok(())
+            })
+            .await;
+    }
+
+    /// A chat with the stand-in, ready for a prompt.
+    fn chat() -> Chat {
+        let mut chat = Chat::start(agent(), std::env::temp_dir());
+        assert!(matches!(next(&mut chat), Said::Ready));
+        chat
+    }
+
+    /// Checks that the turn ends with the agent having said `text`.
+    fn answers(chat: &mut Chat, text: &str, reason: StopReason) {
+        let said = next(chat);
+        assert!(
+            matches!(&said, Said::Update(it) if *it == says(text)),
+            "{said:?}"
+        );
+        let said = next(chat);
+        assert!(matches!(&said, Said::Done(it) if *it == reason), "{said:?}");
+    }
+
+    #[test]
+    fn answers_one_prompt_after_another() {
+        let mut chat = chat();
+        for text in ["hello", "again"] {
+            chat.prompt(text);
+            answers(&mut chat, text, StopReason::EndTurn);
+        }
+    }
+
+    #[test]
+    fn an_approval_waits_for_the_answer_and_dropping_it_refuses() {
+        let mut chat = chat();
+        for (option, said) in [
+            (Some("yes"), "yes"),
+            (Some("no"), "no"),
+            (None, "unanswered"),
+        ] {
+            chat.prompt("run");
+            let Said::Asks(approval) = next(&mut chat) else {
+                panic!("it didn't ask");
+            };
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(chat.next().is_none());
+            match option {
+                Some(option) => approval.answer(option.into()),
+                None => drop(approval),
+            }
+            answers(&mut chat, said, StopReason::EndTurn);
+        }
+    }
+
+    #[test]
+    fn stopping_ends_the_turn_and_not_the_chat() {
+        let mut chat = chat();
+        chat.prompt("wait");
+        chat.stop();
+        answers(&mut chat, "wait", StopReason::Cancelled);
+        chat.prompt("hello");
+        answers(&mut chat, "hello", StopReason::EndTurn);
+    }
+
+    #[test]
+    fn a_failed_prompt_leaves_the_chat_going() {
+        let mut chat = chat();
+        chat.prompt("sign in");
+        assert!(matches!(next(&mut chat), Said::SignedOut));
+        chat.prompt("limit");
+        assert!(matches!(next(&mut chat), Said::Failed(e) if e.contains("limit")));
+        chat.prompt("hello");
+        answers(&mut chat, "hello", StopReason::EndTurn);
+    }
+
+    #[test]
+    fn says_when_the_agent_is_gone() {
+        let mut chat = chat();
+        chat.prompt("quit");
+        let said = [next(&mut chat), next(&mut chat)];
+        let [Said::Failed(_), Said::Ended(why)] = &said else {
+            panic!("{said:?}");
+        };
+        assert!(why.contains("stopped by itself"));
+    }
+
+    #[test]
+    fn says_when_the_agent_is_missing() {
+        let mut chat = Chat::start(claude("no/such/agent".into()), std::env::temp_dir());
+        assert!(matches!(next(&mut chat), Said::Ended(_)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_the_chat_ends_the_agent_and_what_it_started() {
+        let folder = std::env::temp_dir().join(format!("placefinder-chat-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let started = folder.join("started");
+        // It never answers, and ends once its input closes, but its child wouldn't.
+        let script = format!(
+            "sleep 60 & echo $! > '{}'; cat > /dev/null",
+            started.display()
+        );
+        let agent = AcpAgent::new(AcpAgentConfig::new("sh").args(["-c", &script]));
+        let chat = Chat::start(agent, folder.clone());
+        let start = Instant::now();
+        let child = loop {
+            let text = std::fs::read_to_string(&started).unwrap_or_default();
+            if text.ends_with('\n') {
+                break text.trim().to_string();
+            }
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let runs = || {
+            let mut ps = std::process::Command::new("ps");
+            let state = ps
+                .args(["-o", "stat=", "-p", &child])
+                .output()
+                .unwrap()
+                .stdout;
+            // One that ended stays listed as Z until its parent looks.
+            !state.is_empty() && !state.starts_with(b"Z")
+        };
+        assert!(runs());
+        drop(chat);
+        assert!(!runs());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Talks to the real Claude Code, as whoever is signed in to it on this computer, and uses a
+    /// little of their plan. `PLACEFINDER_CLAUDE_AGENT` is the path of `claude-agent-acp`:
+    /// `cargo test -p client --features agent-chat real_claude -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs Claude Code, signed in"]
+    fn talks_to_the_real_claude() {
+        let path = std::env::var_os("PLACEFINDER_CLAUDE_AGENT").expect("PLACEFINDER_CLAUDE_AGENT");
+        let folder = std::env::temp_dir().join("placefinder-real-claude");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut chat = Chat::start(claude(path.into()), folder.clone());
+        let long = Duration::from_secs(120);
+        // Its list of commands can come first.
+        let said = loop {
+            match wait_for(&mut chat, long) {
+                Said::Update(_) => {}
+                said => break said,
+            }
+        };
+        assert!(matches!(said, Said::Ready), "{said:?}");
+        // Goes on until the turn is done, answering each approval with the first option of a kind.
+        let finish = |chat: &mut Chat, kind: PermissionOptionKind| {
+            let mut asked = 0;
+            loop {
+                match wait_for(chat, long) {
+                    Said::Update(it) => println!("{it:?}"),
+                    Said::Asks(approval) => {
+                        println!("asks: {:?}", approval.request);
+                        asked += 1;
+                        let options = &approval.request.options;
+                        let option = options.iter().find(|o| o.kind == kind).unwrap();
+                        let option = option.option_id.clone();
+                        approval.answer(option);
+                    }
+                    Said::Done(reason) => return (asked, reason),
+                    said => panic!("{said:?}"),
+                }
+            }
+        };
+        let run = "Run exactly this shell command and nothing else, once: ";
+        for (file, kind) in [
+            ("denied", PermissionOptionKind::RejectOnce),
+            ("allowed", PermissionOptionKind::AllowOnce),
+        ] {
+            let path = folder.join(file);
+            _ = std::fs::remove_file(&path);
+            chat.prompt(format!("{run}`node -e \"fs.writeFileSync('{file}', '')\"`"));
+            let (asked, _) = finish(&mut chat, kind);
+            assert!(asked > 0, "it didn't ask before the command");
+            assert_eq!(path.exists(), file == "allowed");
+        }
+        chat.prompt("Count from 1 to 2000 in words, without any tools.");
+        std::thread::sleep(Duration::from_secs(5));
+        chat.stop();
+        let (_, reason) = finish(&mut chat, PermissionOptionKind::RejectOnce);
+        assert_eq!(reason, StopReason::Cancelled);
+        drop(chat);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}

@@ -6,6 +6,8 @@ mod added_portals;
 mod bookmarks;
 mod bookmarks_screen;
 mod bridge;
+#[cfg(feature = "agent-chat")]
+mod chat;
 mod choices;
 mod controllers;
 mod cuts;
