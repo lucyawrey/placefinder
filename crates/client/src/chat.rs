@@ -78,7 +78,9 @@ impl Plugin for ChatPlugin {
 #[derive(Resource)]
 struct Agent {
     /// Starts it in a folder and a mode. `None` if there's no agent on this computer.
-    start: fn(PathBuf, String, Begin, Option<Tools>) -> Option<Chat>,
+    start: fn(PathBuf, String, Begin, Option<PathBuf>, Option<Tools>) -> Option<Chat>,
+    /// The folder of the Place the person is in, which it can work on too.
+    place: Option<PathBuf>,
     /// What it can do in Placefinder.
     tools: Option<Tools>,
     /// Starts one of its commands for signing in.
@@ -88,15 +90,17 @@ struct Agent {
 impl Default for Agent {
     fn default() -> Self {
         Agent {
-            start: |folder, mode, begin, tools| {
+            start: |folder, mode, begin, place, tools| {
                 Some(Chat::start(
                     claude::agent()?,
                     folder,
                     mode.into(),
                     begin,
+                    place,
                     tools,
                 ))
             },
+            place: None,
             tools: None,
             auth: claude::auth,
         }
@@ -298,8 +302,8 @@ impl Ending {
         let start = agent.start;
         self.0.push(std::thread::spawn(move || {
             drop(talk.chat);
-            let deleting =
-                (talk.id).and_then(|id| start(talk.folder, talk.mode, Begin::Delete(id), None));
+            let deleting = (talk.id)
+                .and_then(|id| start(talk.folder, talk.mode, Begin::Delete(id), None, None));
             if let Some(chat) = deleting {
                 chat.wait();
             }
@@ -324,6 +328,7 @@ fn spawn(mut commands: Commands) {
         ("delete_sure", Text::delete_chat_sure),
         ("hint", Text::chat_hint),
         ("start_next_text", Text::chat_folder_start),
+        ("work_here_text", Text::chat_work_here),
         ("sign_in_plan_text", Text::sign_in_plan),
         ("sign_in_console_text", Text::sign_in_console),
         ("sign_in_cancel_text", Text::sign_in_cancel),
@@ -369,16 +374,12 @@ fn spawn(mut commands: Commands) {
     commands.spawn((sheets::root("Chat", Sheet::Chat, tree), panel));
 }
 
-/// The folder a new conversation works in: the person's own, unless they're in a Place that's
-/// elsewhere on this computer.
-fn folder(status: &Status, own: &Path) -> PathBuf {
-    let place = (status.current.as_ref()).and_then(|current| match current.address.base() {
+/// The folder of the Place the person is in, if it's on this computer.
+fn place_folder(status: &Status) -> Option<PathBuf> {
+    match status.current.as_ref()?.address.base() {
         Base::Folder(folder) => Some(folder),
         Base::Http(_) => None,
-    });
-    place
-        .filter(|place| !place.starts_with(own))
-        .unwrap_or_else(|| own.into())
+    }
 }
 
 /// On the box that stands for the chat while it's closed in browser mode.
@@ -473,8 +474,16 @@ impl Panel {
     }
 
     /// Where the next conversation works.
-    fn next_folder(&self, status: &Status, own: &ChatFolder) -> PathBuf {
-        (self.chosen.clone()).unwrap_or_else(|| folder(status, &own.0))
+    fn next_folder(&self, own: &ChatFolder) -> PathBuf {
+        self.chosen.as_ref().unwrap_or(&own.0).clone()
+    }
+
+    /// Chooses where the next conversation works, or this one if nothing was sent yet.
+    fn choose(&mut self, tree: &mut Tree, folder: PathBuf) {
+        self.chosen = Some(folder.clone());
+        if !self.talked && self.folder != folder {
+            self.begin(tree, folder);
+        }
     }
 
     /// Opens an empty conversation. Its agent starts once something is typed.
@@ -595,7 +604,13 @@ impl Talk {
             return self.problem(tree, error);
         }
         let (folder, mode) = (self.folder.clone(), self.mode.clone());
-        self.chat = (agent.start)(folder, mode, begin, agent.tools.clone());
+        self.chat = (agent.start)(
+            folder,
+            mode,
+            begin,
+            agent.place.clone(),
+            agent.tools.clone(),
+        );
         if self.chat.is_none() {
             self.problem(tree, Text::agent_missing.get().into());
         }
@@ -1535,7 +1550,7 @@ fn act(
     mut events: MessageReader<Event>,
     bars: Query<&UiRoot, (Or<(With<Buttons>, With<ChatBox>)>, Without<Panel>)>,
     panel: Single<(Entity, &mut UiRoot, &Drawn, &mut Panel)>,
-    agent: Res<Agent>,
+    mut agent: ResMut<Agent>,
     status: Res<Status>,
     time: Res<Time<Real>>,
     mut clipboard: ResMut<Clipboard>,
@@ -1548,6 +1563,9 @@ fn act(
 ) {
     let (root, mut ui, drawn, mut panel) = panel.into_inner();
     let now = time.elapsed_secs();
+    if status.is_changed() {
+        agent.place = place_folder(&status);
+    }
     for event in events.read() {
         if let Ok(bar) = bars.get(event.root) {
             let pressed = event.kind == EventKind::Activate;
@@ -1580,7 +1598,7 @@ fn act(
                     }
                     let untouched = panel.chat.is_none() && tree.children(panel.rows).is_empty();
                     if untouched {
-                        panel.folder = panel.next_folder(&status, &own);
+                        panel.folder = panel.next_folder(&own);
                         panel.start(tree, &agent, Begin::New);
                     }
                     panel.wake(tree, &agent);
@@ -1610,7 +1628,7 @@ fn act(
                     }
                 }
                 (EventKind::Activate, "new" | "new_too" | "start_next") => {
-                    let folder = panel.next_folder(&status, &own);
+                    let folder = panel.next_folder(&own);
                     panel.begin(tree, folder);
                 }
                 (EventKind::Activate, "fold" | "unfold") => panel.folded = id == "fold",
@@ -1624,7 +1642,7 @@ fn act(
                         });
                     }
                     if archived {
-                        let folder = panel.next_folder(&status, &own);
+                        let folder = panel.next_folder(&own);
                         panel.begin(tree, folder);
                     }
                 }
@@ -1634,7 +1652,7 @@ fn act(
                 }
                 (EventKind::Activate, "delete") => {
                     let at = panel.at;
-                    let folder = panel.next_folder(&status, &own);
+                    let folder = panel.next_folder(&own);
                     panel.begin(tree, folder);
                     let talk = panel.take(tree, at);
                     if let Some(id) = &talk.id {
@@ -1661,9 +1679,11 @@ fn act(
                         panel.missing = Some(text.clone());
                         continue;
                     };
-                    panel.chosen = Some(folder.clone());
-                    if !panel.talked && panel.folder != folder {
-                        panel.begin(tree, folder);
+                    panel.choose(tree, folder);
+                }
+                (EventKind::Activate, "work_here") => {
+                    if let Some(folder) = place_folder(&status) {
+                        panel.choose(tree, folder);
                     }
                 }
                 (EventKind::Activate, "done") => continue,
@@ -1688,8 +1708,8 @@ fn act(
                 _ => continue,
             }
             if let Some(typed) = typed {
-                // The player may have gone elsewhere since it opened.
-                let here = panel.next_folder(&status, &own);
+                // The default folder may have changed since it opened.
+                let here = panel.next_folder(&own);
                 let elsewhere = panel.chat.is_none() || panel.folder != here;
                 if !panel.talked && elsewhere && !typed.trim().is_empty() {
                     panel.begin(tree, here);
@@ -1920,7 +1940,7 @@ fn show(
     };
     let folder = match panel.talked {
         true => panel.folder.clone(),
-        false => panel.next_folder(&status, &own),
+        false => panel.next_folder(&own),
     };
     set("title", &|e| e.text = short(panel.title(), LONGEST_TITLE));
     set("name", &|e| {
@@ -1934,7 +1954,12 @@ fn show(
             e.value = Value::Text(panel.title().into());
         }
     });
-    set("folder", &|e| e.hidden = editing || naming);
+    set("folder_row", &|e| e.hidden = editing || naming);
+    let place = place_folder(&status);
+    let next = panel.chosen.as_ref().unwrap_or(&folder);
+    set("work_here", &|e| {
+        e.hidden = place.as_ref().is_none_or(|place| place == next)
+    });
     set("delete", &|e| {
         e.hidden = panel.id.is_none() || !panel.talked
     });
@@ -2248,10 +2273,11 @@ mod tests {
     fn chatting(immersive: bool) -> App {
         let mut app = exploring_with(immersive, |app| {
             app.insert_resource(Agent {
-                start: |folder, mode, begin, tools| {
+                start: |folder, mode, begin, place, tools| {
                     let agent = connection::tests::agent();
-                    Some(Chat::start(agent, folder, mode.into(), begin, tools))
+                    Some(Chat::start(agent, folder, mode.into(), begin, place, tools))
                 },
+                place: None,
                 tools: None,
                 auth: |_| None,
             })
@@ -2737,6 +2763,28 @@ mod tests {
             panel(app).2.entity(input)
         );
         send(app, input, EventKind::Submit(path.into()));
+    }
+
+    #[test]
+    fn a_chat_works_in_the_default_folder_or_with_a_button_in_the_place() {
+        let mut app = chatting(false);
+        let own = app.world().resource::<ChatFolder>().0.clone();
+        let place = place_folder(app.world().resource::<Status>()).unwrap();
+        assert_ne!(own, place);
+        let offered = |app: &mut App| {
+            app.update();
+            let ui = panel(app).1;
+            !ui.tree.element(find(&ui.tree, "work_here")).hidden
+        };
+        say(&mut app, "hello");
+        assert_eq!(panel(&mut app).3.folder, own);
+        assert_eq!(app.world().resource::<Agent>().place, Some(place.clone()));
+        assert!(offered(&mut app));
+
+        press(&mut app, "new");
+        press(&mut app, "work_here");
+        assert_eq!(panel(&mut app).3.folder, place);
+        assert!(!offered(&mut app));
     }
 
     #[test]

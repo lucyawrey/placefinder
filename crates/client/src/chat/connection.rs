@@ -110,12 +110,14 @@ pub struct Chat {
 }
 
 impl Chat {
-    /// Starts the agent in `folder`, which has to exist.
+    /// Starts the agent in `folder`, which has to exist. It can also work in the `place` the person
+    /// is in.
     pub fn start(
         agent: impl ConnectTo<Client> + 'static,
         folder: PathBuf,
         mode: SessionModeId,
         begin: Begin,
+        place: Option<PathBuf>,
         tools: Option<Tools>,
     ) -> Chat {
         let (asks, asked) = mpsc::unbounded_channel();
@@ -131,6 +133,7 @@ impl Chat {
                 folder,
                 mode,
                 begin,
+                place,
                 tools,
                 asked,
                 say.clone(),
@@ -212,6 +215,7 @@ async fn connect(
     folder: PathBuf,
     mode: SessionModeId,
     begin: Begin,
+    place: Option<PathBuf>,
     tools: Option<Tools>,
     asked: mpsc::UnboundedReceiver<Ask>,
     say: mpsc::UnboundedSender<Said>,
@@ -252,7 +256,7 @@ async fn connect(
         )
         .connect_with(agent, async move |to| {
             tokio::select! {
-                ended = converse(&to, folder, mode, begin, servers, asked, say) => ended,
+                ended = converse(&to, folder, mode, begin, place, servers, asked, say) => ended,
                 () = to.incoming_closed() => {
                     Err(Error::internal_error().data("the agent stopped by itself"))
                 }
@@ -272,6 +276,10 @@ its scene lead to other Places. Call `read_formats` before you write a `place.co
 Unless you're told otherwise, make each new Place in a new folder of its own, directly in your \
 working directory.
 
+When they talk about this Place, or about changing something without saying where, they mean the \
+one they're in now. `inspect_scene` of `placefinder_window` tells which that is. If it's a folder on \
+this computer, you can change it there, wherever your working directory is.
+
 You have two sets of Placefinder's tools, with the same names:
 - `placefinder_test` is a separate Placefinder that nobody sees. Try Places there: load the folder \
 with `load_place`, look at it with `screenshot`, find problems with `inspect_scene` and \
@@ -290,6 +298,7 @@ async fn converse(
     folder: PathBuf,
     mode: SessionModeId,
     begin: Begin,
+    place: Option<PathBuf>,
     servers: Vec<McpServer>,
     mut asked: mpsc::UnboundedReceiver<Ask>,
     say: mpsc::UnboundedSender<Said>,
@@ -299,18 +308,25 @@ async fn converse(
         .await?;
     // Without this, Claude Code runs the commands that settings in the folder name, and a Place's
     // folder may be someone else's.
+    let mut guide = GUIDE.to_string();
+    if let Some(place) = &place {
+        let place = place.display();
+        guide += &format!("\n\nWhen you were started, the person was in the Place at {place}.");
+    }
+    let places: Vec<PathBuf> = place.into_iter().collect();
     let options = json!({
         "claudeCode": { "options": {
             "settingSources": ["user"],
             "allowedTools": tools::all(),
         } },
-        "systemPrompt": { "append": GUIDE },
+        "systemPrompt": { "append": guide },
     });
     let options = options.as_object().cloned();
     let (id, modes, options) = match begin {
         Begin::New => {
             let request = NewSessionRequest::new(folder)
                 .mcp_servers(servers)
+                .additional_directories(places)
                 .meta(options);
             let it = to.send_request(request).block_task().await?;
             (it.session_id, it.modes, it.config_options)
@@ -318,6 +334,7 @@ async fn converse(
         Begin::Load(id) => {
             let request = LoadSessionRequest::new(id.clone(), folder)
                 .mcp_servers(servers)
+                .additional_directories(places)
                 .meta(options);
             let it = to.send_request(request).block_task().await?;
             (SessionId::new(id), it.modes, it.config_options)
@@ -325,6 +342,7 @@ async fn converse(
         Begin::Resume(id) => {
             let request = ResumeSessionRequest::new(id.clone(), folder)
                 .mcp_servers(servers)
+                .additional_directories(places)
                 .meta(options);
             let it = to.send_request(request).block_task().await?;
             (SessionId::new(id), it.modes, it.config_options)
@@ -608,7 +626,14 @@ pub mod tests {
 
     /// A chat with the stand-in, ready for a prompt.
     fn chat() -> Chat {
-        let mut chat = Chat::start(agent(), std::env::temp_dir(), MODE.into(), Begin::New, None);
+        let mut chat = Chat::start(
+            agent(),
+            std::env::temp_dir(),
+            MODE.into(),
+            Begin::New,
+            None,
+            None,
+        );
         assert!(matches!(next(&mut chat), Said::Ready(..)));
         assert!(matches!(next(&mut chat), Said::Options(_)));
         chat
@@ -706,6 +731,7 @@ pub mod tests {
             MODE.into(),
             Begin::New,
             None,
+            None,
         );
         assert!(matches!(next(&mut chat), Said::Ended(_)));
     }
@@ -722,7 +748,7 @@ pub mod tests {
             started.display()
         );
         let agent = AcpAgent::new(AcpAgentConfig::new("sh").args(["-c", &script]));
-        let chat = Chat::start(agent, folder.clone(), MODE.into(), Begin::New, None);
+        let chat = Chat::start(agent, folder.clone(), MODE.into(), Begin::New, None, None);
         let start = Instant::now();
         let child = loop {
             let text = std::fs::read_to_string(&started).unwrap_or_default();
@@ -761,6 +787,7 @@ pub mod tests {
             folder.clone(),
             MODE.into(),
             Begin::New,
+            None,
             None,
         );
         let long = Duration::from_secs(120);

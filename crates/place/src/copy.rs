@@ -166,6 +166,7 @@ texts! {
     chat_folder_missing,
     chat_folder_next,
     chat_folder_start,
+    chat_work_here,
     chat_hint,
     send_message,
     stop_agent,
