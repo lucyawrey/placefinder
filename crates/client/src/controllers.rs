@@ -54,11 +54,12 @@ impl Controller {
         Controller(Some(if hand == 0 { left } else { right }))
     }
 
-    /// The name of the button on the left one that opens the menu, once it's on.
+    /// The name of the button that opens the menu, given either hand's, once it's on.
     pub fn menu_button(&self) -> Option<Text> {
         self.0?;
-        Some(match *self == Controller::new(INDEX, 0) {
-            true => Text::left_b,
+        let index = [0, 1].map(|hand| Controller::new(INDEX, hand));
+        Some(match index.contains(self) {
+            true => Text::right_b,
             false => Text::menu_button,
         })
     }

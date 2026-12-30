@@ -360,35 +360,46 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
 
 fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSuggestActionBinding>) {
     // Vive wands have trackpads where the others have thumbsticks. Index has no menu button, so
-    // the left B opens the panel there. Triggers bind to their value, which the runtime thresholds for a
-    // bool action, since Touch controllers have no trigger click. Holding an Index controller
-    // already gives its squeeze a value, so there it's bound to the force.
+    // the right B opens the panel there. Triggers bind to their value, which the runtime
+    // thresholds for a bool action, since Touch controllers have no trigger click. Holding an
+    // Index controller already gives its squeeze a value, so there it's bound to the force.
     for (profile, stick, menu, back, jump, squeeze) in [
         (
             TOUCH,
             "thumbstick",
             "left/input/menu",
-            "b",
+            "right/input/b",
             Some("a"),
             "value",
         ),
-        (INDEX, "thumbstick", "left/input/b", "b", Some("a"), "force"),
+        (
+            INDEX,
+            "thumbstick",
+            "right/input/b",
+            "left/input/b",
+            Some("a"),
+            "force",
+        ),
         (
             MOTION,
             "thumbstick",
             "left/input/menu",
-            "menu",
+            "right/input/menu",
             Some("thumbstick"),
             "click",
         ),
-        (VIVE, "trackpad", "left/input/menu", "menu", None, "click"),
+        (
+            VIVE,
+            "trackpad",
+            "left/input/menu",
+            "right/input/menu",
+            None,
+            "click",
+        ),
     ] {
         let mut paths = vec![
             (actions.menu.as_raw(), format!("/user/hand/{menu}/click")),
-            (
-                actions.back.as_raw(),
-                format!("/user/hand/right/input/{back}/click"),
-            ),
+            (actions.back.as_raw(), format!("/user/hand/{back}/click")),
             (
                 actions.right_aim.as_raw(),
                 "/user/hand/right/input/aim/pose".into(),
@@ -938,15 +949,14 @@ fn remind(
     loading: Res<Loading>,
     status: Res<Status>,
     panel: Res<Panel>,
-    controllers: Query<(&Grip, &Controller)>,
+    controllers: Query<&Controller>,
     mut said: Local<bool>,
     mut toasts: MessageWriter<Toast>,
 ) {
     if *said || !focused.0 || loading.0 || status.current.is_none() {
         return;
     }
-    let left = controllers.iter().find(|(grip, _)| grip.0 == 0);
-    let Some(button) = left.and_then(|(_, controller)| controller.menu_button()) else {
+    let Some(button) = controllers.iter().find_map(Controller::menu_button) else {
         return;
     };
     *said = true;
