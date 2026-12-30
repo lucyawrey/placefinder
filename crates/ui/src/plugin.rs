@@ -867,11 +867,16 @@ fn draw_parts(
                     position_type: PositionType::Absolute,
                     flex_direction: FlexDirection::Column,
                     min_width: percent(100),
-                    padding: UiRect::vertical(px(theme.space(Space::Xs))),
+                    padding: match theme.rounded {
+                        true => UiRect::all(px(theme.space(Space::Xs))),
+                        false => UiRect::vertical(px(theme.space(Space::Xs))),
+                    },
+                    border: UiRect::all(px(if theme.rounded { 1 } else { 0 })),
                     border_radius: BorderRadius::all(px(theme.list_radius)),
                     ..default()
                 },
                 BackgroundColor(theme.color(element::Color::Surface)),
+                BorderColor::all(theme.color(element::Color::Line)),
             ));
         }
         Shape::Plain | Shape::Scroll(_) => {}
