@@ -190,6 +190,11 @@ impl Player {
         self.previous = pose.feet;
     }
 
+    /// Jumps in the next tick, if walking.
+    pub fn jump(&mut self) {
+        self.input.jump |= self.mode == Mode::Walking;
+    }
+
     /// The direction for the next tick, at most 1 long.
     pub fn wish(&mut self, wish: Vec3) {
         self.input.wish = wish;
@@ -566,7 +571,9 @@ fn read_input(
             let on = player.mode != Mode::Noclip && !locked;
             player.noclip(on);
         }
-        player.input.jump |= player.mode == Mode::Walking && pressed.just(Action::Jump);
+        if pressed.just(Action::Jump) {
+            player.jump();
+        }
         if player.mode != Mode::Walking {
             rise =
                 f32::from(pressed.held(Action::FlyUp)) - f32::from(pressed.held(Action::FlyDown));

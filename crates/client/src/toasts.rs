@@ -5,6 +5,7 @@ use ui::{Element, UiRoot};
 
 use crate::menu::MenuOpen;
 use crate::nav::{change, find, read};
+use crate::panels::Panel;
 use crate::places::Arrived;
 use crate::settings::Immersive;
 use crate::theme::green_islands;
@@ -31,21 +32,24 @@ impl Plugin for ToastsPlugin {
 #[derive(Message, Clone, Copy, Debug, PartialEq)]
 pub enum Toast {
     OpenMenu,
+    /// Opening the headset's menu, with the button it names.
+    OpenPanel(Text),
     MovementLocked,
 }
 
 impl Toast {
     fn text(self) -> Text {
         match self {
-            Toast::OpenMenu => Text::menu_hint,
+            Toast::OpenMenu | Toast::OpenPanel(_) => Text::menu_hint,
             Toast::MovementLocked => Text::flying_locked,
         }
     }
 
-    /// The key it says to press.
+    /// The key or button it says to press.
     fn key(self) -> Option<&'static str> {
         match self {
             Toast::OpenMenu => Some("Esc"),
+            Toast::OpenPanel(button) => Some(button.get()),
             Toast::MovementLocked => None,
         }
     }
@@ -54,12 +58,13 @@ impl Toast {
 /// How long one shows, in seconds.
 const SHOWN: f32 = 5.0;
 
+/// On the root they show in, which is in the headset while it's in use, and in the window
+/// otherwise.
 #[derive(Component)]
-struct Toasts;
+pub struct Toasts;
 
-fn spawn(mut commands: Commands) {
-    commands.spawn((
-        Name::new("Toasts"),
+impl Toasts {
+    pub fn node() -> Node {
         Node {
             position_type: PositionType::Absolute,
             width: percent(100),
@@ -69,7 +74,14 @@ fn spawn(mut commands: Commands) {
             justify_content: JustifyContent::End,
             padding: UiRect::bottom(px(32)),
             ..default()
-        },
+        }
+    }
+}
+
+fn spawn(mut commands: Commands) {
+    commands.spawn((
+        Name::new("Toasts"),
+        Toasts::node(),
         // Over the menu and settings.
         GlobalZIndex(2),
         Pickable::IGNORE,
@@ -107,17 +119,24 @@ fn remind(
     }
 }
 
-fn show(
+pub fn show(
     mut root: Single<&mut UiRoot, With<Toasts>>,
     immersive: IsImmersive,
     menu: Res<MenuOpen>,
+    panel: Option<Res<Panel>>,
     time: Res<Time<Real>>,
     mut asked: MessageReader<Toast>,
     mut showing: Local<Option<(Toast, f32)>>,
 ) {
     if let Some((toast, left)) = &mut *showing {
         *left -= time.delta_secs();
-        let done = *toast == Toast::OpenMenu && (menu.0 || !immersive.on());
+        let done = match toast {
+            Toast::OpenMenu => menu.0 || !immersive.on(),
+            Toast::OpenPanel(_) => {
+                !immersive.in_headset() || panel.is_some_and(|panel| panel.shows_menu())
+            }
+            Toast::MovementLocked => false,
+        };
         if done || *left <= 0.0 {
             *showing = None;
         }

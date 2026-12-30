@@ -32,8 +32,10 @@ use crate::portals::{LastEye, Looks, Portal, Pose};
 use crate::settings::PanelSizes;
 use crate::sky;
 use crate::steady::Steady;
+use crate::toasts::Toast;
 use crate::views::{self, Exit, View, Viewer};
-use crate::vr_ui::{VrScreen, VrUiPlugin, has_page};
+use crate::vr_toasts::{self, ToastQuad};
+use crate::vr_ui::{GoBack, VrScreen, VrUiPlugin, has_page};
 use crate::window_mode;
 
 /// Plays in a headset through OpenXR: the headset's floor follows the player's feet and yaw.
@@ -90,6 +92,7 @@ impl Plugin for VrPlugin {
                         scroll,
                         turn.run_if(not(loading)),
                         walk,
+                        press,
                         show_room,
                         black_out,
                         mirror,
@@ -112,8 +115,9 @@ impl Plugin for VrPlugin {
                 Update,
                 (
                     fade.after(views::update_views),
-                    hold_controllers,
+                    (hold_controllers, remind).chain(),
                     show_controllers,
+                    vr_toasts::follow::<Head>,
                 )
                     .run_if(openxr_session_running),
             )
@@ -241,11 +245,14 @@ struct Actions {
     grips: [Action<Posef>; 2],
     /// Opens and closes the panel.
     menu: Action<bool>,
+    back: Action<bool>,
+    /// Not on Vive wands, where it's the middle of the right trackpad.
+    jump: Action<bool>,
     /// The triggers.
     select: [Action<bool>; 2],
     /// The grips' buttons, which are the laser's right button.
     squeeze: [Action<bool>; 2],
-    /// Vive trackpad clicks, which a Vive trackpad needs held to scroll.
+    /// Vive trackpad clicks, which a Vive trackpad needs held to scroll. The right one jumps.
     pad_click: [Action<bool>; 2],
     hands: [Path; 2],
     vive: Path,
@@ -322,6 +329,12 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
         menu: set
             .create_action("menu", "Menu", &[])
             .expect("valid action"),
+        back: set
+            .create_action("back", "Back", &[])
+            .expect("valid action"),
+        jump: set
+            .create_action("jump", "Jump", &[])
+            .expect("valid action"),
         select: [
             ("left_select", "Left select"),
             ("right_select", "Right select"),
@@ -347,42 +360,46 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
 
 fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSuggestActionBinding>) {
     // Vive wands have trackpads where the others have thumbsticks. Index has no menu button, so
-    // B opens the panel there. Triggers bind to their value, which the runtime thresholds for a
+    // the left B opens the panel there. Triggers bind to their value, which the runtime thresholds for a
     // bool action, since Touch controllers have no trigger click. Holding an Index controller
     // already gives its squeeze a value, so there it's bound to the force.
-    for (profile, stick, menu, squeeze) in [
+    for (profile, stick, menu, back, jump, squeeze) in [
         (
             TOUCH,
             "thumbstick",
-            "/user/hand/left/input/menu/click",
+            "left/input/menu",
+            "b",
+            Some("a"),
             "value",
         ),
-        (
-            INDEX,
-            "thumbstick",
-            "/user/hand/right/input/b/click",
-            "force",
-        ),
+        (INDEX, "thumbstick", "left/input/b", "b", Some("a"), "force"),
         (
             MOTION,
             "thumbstick",
-            "/user/hand/left/input/menu/click",
+            "left/input/menu",
+            "menu",
+            Some("thumbstick"),
             "click",
         ),
-        (
-            VIVE,
-            "trackpad",
-            "/user/hand/left/input/menu/click",
-            "click",
-        ),
+        (VIVE, "trackpad", "left/input/menu", "menu", None, "click"),
     ] {
         let mut paths = vec![
-            (actions.menu.as_raw(), menu.to_string()),
+            (actions.menu.as_raw(), format!("/user/hand/{menu}/click")),
+            (
+                actions.back.as_raw(),
+                format!("/user/hand/right/input/{back}/click"),
+            ),
             (
                 actions.right_aim.as_raw(),
                 "/user/hand/right/input/aim/pose".into(),
             ),
         ];
+        if let Some(jump) = jump {
+            paths.push((
+                actions.jump.as_raw(),
+                format!("/user/hand/right/input/{jump}/click"),
+            ));
+        }
         for (hand, side) in ["left", "right"].into_iter().enumerate() {
             paths.push((
                 actions.select[hand].as_raw(),
@@ -433,9 +450,11 @@ fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSugges
 fn follow_player(
     root: Single<Entity, With<XrTrackingRoot>>,
     player: Single<Entity, With<Player>>,
+    toasts: Single<Entity, With<ToastQuad>>,
     mut commands: Commands,
 ) {
     commands.entity(*player).add_child(*root);
+    commands.entity(*root).add_child(*toasts);
 }
 
 fn start(
@@ -883,6 +902,57 @@ fn walk(
     let forward = flat(*aim.forward()).normalize_or_zero();
     let right = Vec3::new(-forward.z, 0.0, forward.x);
     player.wish((forward * y + right * x).clamp_length_max(1.0));
+}
+
+/// How far from a Vive trackpad's middle a click still jumps, from 0 to 1.
+const PAD_MIDDLE: f32 = 0.5;
+
+fn press(
+    actions: Res<Actions>,
+    session: Res<OxrSession>,
+    laser: Res<Laser>,
+    loading: Res<Loading>,
+    mut player: Single<&mut Player>,
+    mut back: MessageWriter<GoBack>,
+) {
+    if pressed(&actions.back, &session) {
+        back.write(GoBack);
+    }
+    let scrolls = laser.on_panel && laser.hand == 1;
+    let in_middle = || {
+        let pad = actions.turn.state(&session, Path::NULL);
+        pad.is_ok_and(|pad| {
+            let Vector2f { x, y } = pad.current_state;
+            Vec2::new(x, y).length() < PAD_MIDDLE
+        })
+    };
+    let on_pad = !scrolls && pressed(&actions.pad_click[1], &session) && in_middle();
+    if !loading.0 && (on_pad || pressed(&actions.jump, &session)) {
+        player.jump();
+    }
+}
+
+/// Says which button opens the menu, once the player is in a Place with a controller on.
+fn remind(
+    focused: Res<Focused>,
+    loading: Res<Loading>,
+    status: Res<Status>,
+    panel: Res<Panel>,
+    controllers: Query<(&Grip, &Controller)>,
+    mut said: Local<bool>,
+    mut toasts: MessageWriter<Toast>,
+) {
+    if *said || !focused.0 || loading.0 || status.current.is_none() {
+        return;
+    }
+    let left = controllers.iter().find(|(grip, _)| grip.0 == 0);
+    let Some(button) = left.and_then(|(_, controller)| controller.menu_button()) else {
+        return;
+    };
+    *said = true;
+    if !panel.shows_menu() {
+        toasts.write(Toast::OpenPanel(button));
+    }
 }
 
 /// Whether a bool action went down since the last sync.

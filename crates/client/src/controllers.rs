@@ -1,6 +1,7 @@
 use bevy::asset::{AssetPath, embedded_asset, embedded_path};
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
+use place::Text;
 
 use crate::loading::Loading;
 use crate::reach::Reaches;
@@ -51,6 +52,15 @@ impl Controller {
             _ => return Controller(None),
         };
         Controller(Some(if hand == 0 { left } else { right }))
+    }
+
+    /// The name of the button on the left one that opens the menu, once it's on.
+    pub fn menu_button(&self) -> Option<Text> {
+        self.0?;
+        Some(match *self == Controller::new(INDEX, 0) {
+            true => Text::left_b,
+            false => Text::menu_button,
+        })
     }
 }
 

@@ -57,6 +57,8 @@ texts! {
     key_taken,
     what_enter_does,
     window_modes,
+    menu_button,
+    left_b,
     flying_locked,
     reset_page,
     reset_page_sure,
