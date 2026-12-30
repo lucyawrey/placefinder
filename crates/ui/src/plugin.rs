@@ -13,7 +13,7 @@ use bevy::picking::pointer::{PointerButton, PointerId};
 use bevy::prelude::*;
 use bevy::text::{
     EditableText, EditableTextSystems, FontSize, FontSource, FontWeight, LineBreak, LineHeight,
-    TextCursorStyle, TextEdit,
+    TextCursorStyle, TextEdit, TextLayoutInfo,
 };
 use bevy::ui::{Checked, InteractionDisabled, OverrideClip, Pressed, UiSystems};
 use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
@@ -72,8 +72,7 @@ impl Plugin for UiPlugin {
             .add_systems(PostUpdate, select_from_end.before(EditableTextSystems))
             .add_systems(
                 PostUpdate,
-                (selection::drag, selection::highlight)
-                    .chain()
+                (show_caret, (selection::drag, selection::highlight).chain())
                     .after(UiSystems::PostLayout),
             )
             .add_observer(selection::press)
@@ -131,6 +130,18 @@ fn select_from_end(mut inputs: Query<&mut EditableText, With<SelectAllOnFocus>>)
         if let Some(at) = all {
             let backward = [TextEdit::TextEnd(false), TextEdit::TextStart(true)];
             input.pending_edits.splice(at..=at, backward);
+        }
+    }
+}
+
+/// Bevy scrolls to the caret as an input gets the focus, at the width it had until then. One that got
+/// wider with the focus would keep that offset, with the caret left of what shows.
+fn show_caret(mut inputs: Query<(&mut EditableText, &TextLayoutInfo)>) {
+    for (mut input, layout) in &mut inputs {
+        if let Some((_, caret)) = layout.cursor
+            && caret.min.x < input.viewport.offset.x
+        {
+            input.viewport.offset.x = caret.min.x.max(0.0);
         }
     }
 }
