@@ -89,6 +89,8 @@ duplicate_element_id = "Invalid UI file. Duplicate id '{id}'."
 unknown_element = "[There's no element or component named '{name}'. A component is a file named {name}.cmlx beside the page]"
 component_without_script = "[The component {name}'s file needs a <Script> at its start, holding its class]"
 component_holds_itself = "[The component {name} holds itself, directly or through another component]"
+component_in_default = "[A parameter of the component {name} has a default value that makes a component, which isn't allowed]"
+too_many_components = "[The page uses more than {most} components]"
 too_many_elements = "[The page has more than {most} elements, counting the ones inside its components]"
 scene_without_scene = "Invalid scene file. No scene found in {scene}."
 

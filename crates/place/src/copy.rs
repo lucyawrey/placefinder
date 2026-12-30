@@ -69,6 +69,8 @@ texts! {
     unknown_element,
     component_without_script,
     component_holds_itself,
+    component_in_default,
+    too_many_components,
     too_many_elements,
     scene_without_scene,
     back,

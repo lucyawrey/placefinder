@@ -169,13 +169,11 @@ fn a_components_file_holds_a_script_and_no_code() {
     let own_name = ("A".to_string(), ROW.to_string());
     let color = component("Color", "", "<Box/>");
     let unclosed = ("A".to_string(), "<Script>class A: Element {".to_string());
-    let holds_own = component("A", "let inside: Element[] = [A()]", "<Box>{inside}</Box>");
     for (component, error) in [
         (code, "code_in_component"),
         (own_name, "bad_component"),
         (color, "duplicate_name"),
         (unclosed, "unclosed_tag"),
-        (holds_own, "stack_overflow"),
     ] {
         let page = format!("<{}/>", component.0);
         let file = format!("ui/{}.cmlx:", component.0);
@@ -183,6 +181,41 @@ fn a_components_file_holds_a_script_and_no_code() {
             ReadError::Invalid(e) => assert!(e.contains(error) && e.contains(&file), "{e}"),
             other => panic!("{error}: {other:?}"),
         }
+    }
+}
+
+#[test]
+fn a_default_that_makes_a_component_is_refused() {
+    for default in ["[A()]", "[Box(children=[B()])]", "[ui.B()]"] {
+        let script = format!("let inside: Element[] = {default}");
+        let a = component("A", &script, "<Box><B/></Box>");
+        let b = component("B", "", "<Box/>");
+        assert_eq!(
+            refused("<A/>", &[a, b]),
+            ReadError::ComponentInDefault("A".into()),
+            "{default}"
+        );
+    }
+}
+
+#[test]
+fn a_page_has_a_limit_on_the_components_it_uses() {
+    let next = |name: &str| {
+        let i: usize = name[1..].parse().unwrap();
+        Ok(component(name, "", &format!("<Box><C{}/></Box>", i + 1)).1)
+    };
+    assert_eq!(
+        read_with("page.cml", "<C0/>", next).err(),
+        Some(ReadError::TooManyComponents(1_000))
+    );
+}
+
+#[test]
+fn a_number_out_of_range_says_where_it_is() {
+    let page = "<Box><Text>a</Text><Box><Text color=Rgb(300, 0, 0)>b</Text></Box></Box>";
+    match refused(page, &[]) {
+        ReadError::Invalid(e) => assert!(e.starts_with("children[1].children[0].color"), "{e}"),
+        other => panic!("{other:?}"),
     }
 }
 

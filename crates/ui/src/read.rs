@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use check_core::Files;
-use check_core::ast::{Arg, DataFile, Expr, ExprKind};
+use check_core::ast::{DataFile, Expr, ExprKind};
 use check_core::diag::Severity;
 use check_serde::Data;
 use serde::Deserialize;
@@ -19,6 +19,9 @@ const PACKAGE: &str = "namespace ui";
 /// puts a list of elements in counts as one too, so nested components can't repeat empty lists
 /// without end.
 const MOST_ELEMENTS: usize = 10_000;
+/// The most component files a page can use, so a server that names a new one in each can't keep it
+/// loading forever.
+const MOST_COMPONENTS: usize = 1_000;
 
 #[derive(Debug, PartialEq)]
 pub enum ReadError {
@@ -37,6 +40,10 @@ pub enum ReadError {
     NoScript(String),
     /// A component that holds itself, directly or through others.
     HoldsItself(String),
+    /// A component with a parameter whose default value makes a component.
+    ComponentInDefault(String),
+    /// More components than the number it gives.
+    TooManyComponents(usize),
     /// More elements than the number it gives, once components are filled in.
     TooManyElements(usize),
 }
@@ -60,10 +67,14 @@ pub fn read_with(
     ]));
     let (page, _) = parse(path, text);
     let mut names = component_tags(text, &page.value);
+    let mut classes = Vec::new();
     while let Some(name) = names.pop() {
         let file = format!("{name}.cmlx");
         if files.0.contains_key(&file) {
             continue;
+        }
+        if classes.len() == MOST_COMPONENTS {
+            return Err(ReadError::TooManyComponents(MOST_COMPONENTS));
         }
         let text = component(&name)?;
         let (parsed, is_broken) = parse(&file, &text);
@@ -73,6 +84,19 @@ pub fn read_with(
         }
         names.extend(component_tags(&text, &parsed.value));
         files.0.insert(file, text);
+        classes.push(parsed.component);
+    }
+    // Check makes the defaults before the elements are counted, so ones that make components with
+    // such defaults themselves could fill the memory.
+    for class in classes.iter().flatten() {
+        let defaults = class
+            .fields
+            .iter()
+            .filter_map(|field| field.default.as_ref());
+        if (defaults.flat_map(calls)).any(|(made, _)| files.0.contains_key(&format!("{made}.cmlx")))
+        {
+            return Err(ReadError::ComponentInDefault(class.name.clone()));
+        }
     }
     let (page, components) =
         check_serde::data_and_components(&files, folder, "ui", path, text, "ui.Element")
@@ -121,30 +145,36 @@ fn parse(path: &str, text: &str) -> (DataFile, bool) {
 
 /// The names of the tags that aren't built in.
 fn component_tags(text: &str, value: &Expr) -> Vec<String> {
-    let in_args = |args: &[Arg]| -> Vec<String> {
-        args.iter()
-            .flat_map(|arg| component_tags(text, &arg.value))
-            .collect()
-    };
-    match &value.kind {
+    calls(value)
+        .into_iter()
+        // Attributes hold calls too, such as `Px(4.0)`.
+        .filter(|(name, start)| text[*start..].starts_with('<') && kind(name).is_none())
+        .map(|(name, _)| name.into())
+        .collect()
+}
+
+/// The names of the classes and variants a value is made with, and where in the file each is.
+fn calls(value: &Expr) -> Vec<(&str, usize)> {
+    let start = value.span.start;
+    let (name, inside): (_, Vec<&Expr>) = match &value.kind {
         ExprKind::Call(called, args) => {
-            let mut names = in_args(args);
-            // Attributes hold calls too, such as `Px(4.0)`.
-            if let ExprKind::Name(name) = &called.kind
-                && text[value.span.start..].starts_with('<')
-                && kind(name).is_none()
-            {
-                names.push(name.clone());
-            }
-            names
+            let name = match &called.kind {
+                ExprKind::Name(name) => Some(name),
+                _ => None,
+            };
+            (name, args.iter().map(|arg| &arg.value).collect())
         }
-        ExprKind::Method(_, _, args) | ExprKind::Record(args) => in_args(args),
-        ExprKind::List(items) | ExprKind::FieldTag(items) => items
-            .iter()
-            .flat_map(|item| component_tags(text, item))
-            .collect(),
-        _ => Vec::new(),
-    }
+        ExprKind::Method(_, name, args) => {
+            (Some(name), args.iter().map(|arg| &arg.value).collect())
+        }
+        ExprKind::Record(args) => (None, args.iter().map(|arg| &arg.value).collect()),
+        ExprKind::List(items) | ExprKind::FieldTag(items) => (None, items.iter().collect()),
+        _ => (None, Vec::new()),
+    };
+    name.map(|name| (name.as_str(), start))
+        .into_iter()
+        .chain(inside.into_iter().flat_map(calls))
+        .collect()
 }
 
 fn kind(name: &str) -> Option<Kind> {
@@ -250,7 +280,7 @@ impl<'a> Builder<'a> {
             field_names: Some(field_names),
             fields: values,
         })
-        .map_err(|e| ReadError::Invalid(format!("{name}: {e}")))?;
+        .map_err(|e| ReadError::Invalid(format!("{}{e}", self.path_to_next(parent))))?;
         element.kind = kind(name).expect("every element in `ui.check` is a `Kind`");
         let id = match (&mut self.tree, parent) {
             (Some(tree), Some(parent)) => tree.append(parent, element),
@@ -271,6 +301,20 @@ impl<'a> Builder<'a> {
             Some(children) => self.add(Some(id), children, user),
             None => Ok(()),
         }
+    }
+
+    /// Where the next child of `parent` is on the page, such as `children[2].children[0].`.
+    fn path_to_next(&self, parent: Option<Id>) -> String {
+        let (Some(tree), Some(mut at)) = (&self.tree, parent) else {
+            return String::new();
+        };
+        let mut path = format!("children[{}].", tree.children(at).len());
+        while let Some(above) = tree.parent(at) {
+            // `at` is still its parent's last child, as elements are added in order.
+            path.insert_str(0, &format!("children[{}].", tree.children(above).len() - 1));
+            at = above;
+        }
+        path
     }
 
     /// Notes a use of a component written in the file of `user`, and gives its number.

@@ -397,8 +397,9 @@ fn load(address: &Address) -> Loaded {
             FetchError::NotFound(_) => ReadError::UnknownTag(name.into()),
             e => ReadError::Invalid(e.to_string()),
         })?;
-        String::from_utf8(bytes)
-            .map_err(|_| ReadError::Invalid(place::Text::page_not_text.get().into()))
+        String::from_utf8(bytes).map_err(|_| {
+            ReadError::Invalid(format!("{name}.cmlx: {}", place::Text::page_not_text.get()))
+        })
     })
     .map_err(|e| match e {
         ReadError::Invalid(e) => e,
@@ -411,6 +412,12 @@ fn load(address: &Address) -> Loaded {
         ReadError::NoScript(name) => place::Text::component_without_script.fill(&[("name", &name)]),
         ReadError::HoldsItself(name) => {
             place::Text::component_holds_itself.fill(&[("name", &name)])
+        }
+        ReadError::ComponentInDefault(name) => {
+            place::Text::component_in_default.fill(&[("name", &name)])
+        }
+        ReadError::TooManyComponents(most) => {
+            place::Text::too_many_components.fill(&[("most", &most)])
         }
         ReadError::TooManyElements(most) => place::Text::too_many_elements.fill(&[("most", &most)]),
     })?;
