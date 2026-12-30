@@ -1,100 +1,144 @@
 //! What the agent's messages and file changes look like as text.
 
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
 /// How a piece of text looks.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Style {
     Plain,
     Bold,
     Code,
+    /// Goes to a Place.
+    Link(String),
 }
+
+pub type Spans = Vec<(Style, String)>;
 
 /// A part of a message that's drawn on its own.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
-    Paragraph(Vec<(Style, String)>),
-    /// A list's item, with its bullet or number.
-    Item(String, Vec<(Style, String)>),
+    Paragraph(Spans),
+    /// With its level, from 1 for the largest.
+    Heading(u8, Spans),
+    Quote(Spans),
+    /// Part of a list's item: how many lists that one is in, its bullet or number if this is its
+    /// start, and its text.
+    Item(usize, String, Spans),
     Code(String),
+    /// Rows of cells. The first has the columns' names.
+    Table(Vec<Vec<Spans>>),
+    Line,
 }
 
 const FENCE: &str = "```";
 
-/// Splits Markdown into paragraphs, list items and code. Any other formatting stays as it's written.
-pub fn blocks(text: &str) -> Vec<Block> {
+/// Splits Markdown into blocks. What can't be shown, such as italics, is plain text. While the message
+/// is `growing`, it leaves out a table that isn't one yet.
+pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
     let mut blocks = Vec::new();
-    // The lines of a paragraph or item so far, and the item's marker.
-    let mut open: Option<(Option<String>, String)> = None;
-    let close = |open: &mut Option<(Option<String>, String)>, blocks: &mut Vec<Block>| {
-        blocks.extend(open.take().map(|(marker, text)| match marker {
-            Some(marker) => Block::Item(marker, spans(&text)),
-            None => Block::Paragraph(spans(&text)),
-        }));
-    };
-    let mut lines = text.lines();
-    while let Some(line) = lines.next() {
-        let trimmed = line.trim();
-        if trimmed.starts_with(FENCE) {
-            close(&mut open, &mut blocks);
-            let code: Vec<&str> = (lines.by_ref())
-                .take_while(|line| !line.trim().starts_with(FENCE))
-                .collect();
-            blocks.push(Block::Code(code.join("\n")));
-        } else if trimmed.is_empty() {
-            close(&mut open, &mut blocks);
-        } else if let Some((marker, rest)) = item(trimmed) {
-            close(&mut open, &mut blocks);
-            open = Some((Some(marker), rest.into()));
-        } else if let Some((_, text)) = &mut open {
-            text.push('\n');
-            text.push_str(trimmed);
-        } else {
-            open = Some((None, trimmed.into()));
+    let mut spans: Spans = Vec::new();
+    // The next number of each list around, or `None` for bullets.
+    let mut lists: Vec<Option<u64>> = Vec::new();
+    let mut marker = String::new();
+    let mut code: Option<String> = None;
+    let mut rows: Vec<Vec<Spans>> = Vec::new();
+    let (mut bold, mut quotes) = (0, 0);
+    let mut link: Option<String> = None;
+    let options = Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    for event in Parser::new_ext(text, options) {
+        let ends_text = matches!(
+            &event,
+            Event::End(TagEnd::Paragraph | TagEnd::Item)
+                | Event::Start(Tag::List(_) | Tag::CodeBlock(_) | Tag::Paragraph)
+        );
+        if ends_text && !spans.is_empty() {
+            let spans = std::mem::take(&mut spans);
+            blocks.push(match lists.len() {
+                0 if quotes > 0 => Block::Quote(spans),
+                0 => Block::Paragraph(spans),
+                deep => Block::Item(deep, std::mem::take(&mut marker), spans),
+            });
+        }
+        match event {
+            Event::Text(text) => match (&mut code, &link) {
+                (Some(code), _) => code.push_str(&text),
+                (_, Some(to)) if to.starts_with("place://") => {
+                    add(&mut spans, Style::Link(to.clone()), &text);
+                }
+                _ if bold > 0 => add(&mut spans, Style::Bold, &text),
+                _ => add(&mut spans, Style::Plain, &text),
+            },
+            Event::Code(text) => add(&mut spans, Style::Code, &text),
+            Event::Html(text) | Event::InlineHtml(text) => add(&mut spans, Style::Plain, &text),
+            Event::SoftBreak | Event::HardBreak => add(&mut spans, Style::Plain, "\n"),
+            Event::TaskListMarker(done) => marker = if done { "[x]" } else { "[ ]" }.into(),
+            Event::Rule => blocks.push(Block::Line),
+            Event::Start(tag) => match tag {
+                Tag::Strong => bold += 1,
+                Tag::BlockQuote(_) => quotes += 1,
+                Tag::List(first) => lists.push(first),
+                Tag::Item => {
+                    marker = match lists.last_mut() {
+                        Some(Some(number)) => {
+                            *number += 1;
+                            format!("{}.", *number - 1)
+                        }
+                        _ => "•".into(),
+                    }
+                }
+                Tag::CodeBlock(_) => code = Some(String::new()),
+                Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+                    link = Some(dest_url.to_string());
+                }
+                Tag::TableHead | Tag::TableRow => rows.push(Vec::new()),
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Strong => bold -= 1,
+                TagEnd::BlockQuote(_) => quotes -= 1,
+                TagEnd::List(_) => _ = lists.pop(),
+                TagEnd::Heading(level) => {
+                    blocks.push(Block::Heading(level as u8, std::mem::take(&mut spans)));
+                }
+                TagEnd::HtmlBlock if !spans.is_empty() => {
+                    blocks.push(Block::Paragraph(std::mem::take(&mut spans)));
+                }
+                TagEnd::CodeBlock => {
+                    let code = code.take().unwrap_or_default();
+                    blocks.push(Block::Code(code.trim_end_matches('\n').into()));
+                }
+                // The app doesn't open other links, so their address can be copied.
+                TagEnd::Link | TagEnd::Image => {
+                    let to = link.take().unwrap_or_default();
+                    let said = spans.last().is_some_and(|(_, text)| text.ends_with(&*to));
+                    if !to.starts_with("place://") && !said {
+                        add(&mut spans, Style::Plain, &format!(" ({to})"));
+                    }
+                }
+                TagEnd::TableCell => {
+                    let row = rows.last_mut().expect("a cell is in a row");
+                    row.push(std::mem::take(&mut spans));
+                }
+                TagEnd::Table => blocks.push(Block::Table(std::mem::take(&mut rows))),
+                _ => {}
+            },
+            _ => {}
         }
     }
-    close(&mut open, &mut blocks);
+    let half_table =
+        |block: &Block| matches!(block, Block::Paragraph(spans) if spans[0].1.starts_with('|'));
+    if growing && blocks.last().is_some_and(half_table) {
+        blocks.pop();
+    }
     blocks
 }
 
-/// A list item's marker, as it's shown, and its text.
-fn item(line: &str) -> Option<(String, &str)> {
-    let (marker, rest) = line.split_once(' ')?;
-    if ["-", "*", "+"].contains(&marker) {
-        return Some(("•".into(), rest));
+/// Adds text to what comes before it if it looks the same.
+fn add(spans: &mut Spans, style: Style, text: &str) {
+    match spans.last_mut() {
+        Some((last, before)) if *last == style => before.push_str(text),
+        _ => spans.push((style, text.into())),
     }
-    let number = marker.strip_suffix('.')?;
-    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| (marker.into(), rest))
-}
-
-fn spans(mut text: &str) -> Vec<(Style, String)> {
-    let mut spans = Vec::new();
-    let mut plain = String::new();
-    while let Some(at) = text.find(['`', '*']) {
-        let (before, rest) = text.split_at(at);
-        plain.push_str(before);
-        let (mark, style) = match rest.starts_with('`') {
-            true => ("`", Style::Code),
-            false => ("**", Style::Bold),
-        };
-        let marked = (rest.strip_prefix(mark))
-            .and_then(|rest| rest.split_once(mark))
-            .filter(|(inside, _)| !inside.is_empty());
-        if let Some((inside, after)) = marked {
-            if !plain.is_empty() {
-                spans.push((Style::Plain, std::mem::take(&mut plain)));
-            }
-            spans.push((style, inside.into()));
-            text = after;
-        } else {
-            plain.push_str(&rest[..1]);
-            text = &rest[1..];
-        }
-    }
-    plain.push_str(text);
-    if !plain.is_empty() {
-        spans.push((Style::Plain, plain));
-    }
-    spans
 }
 
 /// What a tool's output says, without the code fence around it.
@@ -123,36 +167,79 @@ pub fn changed<'a>(old: &'a str, new: &'a str) -> (Vec<&'a str>, Vec<&'a str>) {
 mod tests {
     use super::*;
 
-    fn plain(text: &str) -> Vec<(Style, String)> {
+    fn plain(text: &str) -> Spans {
         vec![(Style::Plain, text.into())]
+    }
+
+    fn item(depth: usize, marker: &str, text: &str) -> Block {
+        Block::Item(depth, marker.into(), plain(text))
     }
 
     #[test]
     fn splits_paragraphs_lists_and_code() {
-        let text = "One\ntwo.\n\n- a\n- b\n1. c\n\n```rust\nlet x;\n\n- y\n```\nEnd";
-        let bullet = |text| Block::Item("•".into(), plain(text));
+        let text = "One\ntwo.\n\n- a\n- b\n   1. c\n   2. d\n\n      more\n- [x] e\n\n```rust\nlet x;\n\n- y\n```\nEnd";
         assert_eq!(
-            blocks(text),
+            blocks(text, false),
             [
                 Block::Paragraph(plain("One\ntwo.")),
-                bullet("a"),
-                bullet("b"),
-                Block::Item("1.".into(), plain("c")),
+                item(1, "•", "a"),
+                item(1, "•", "b"),
+                item(2, "1.", "c"),
+                item(2, "2.", "d"),
+                item(2, "", "more"),
+                item(1, "[x]", "e"),
                 Block::Code("let x;\n\n- y".into()),
                 Block::Paragraph(plain("End")),
             ]
         );
         // As it is while the rest is still being written.
-        assert_eq!(blocks("```\nlet"), [Block::Code("let".into())]);
+        assert_eq!(blocks("```\nlet", true), [Block::Code("let".into())]);
     }
 
     #[test]
-    fn marks_bold_and_code_and_leaves_the_rest() {
+    fn reads_headings_quotes_lines_and_tables() {
+        let text = "## Top\n> said\n\n---\n\n| a | b |\n|---|---|\n| 1 | |";
+        assert_eq!(
+            blocks(text, false),
+            [
+                Block::Heading(2, plain("Top")),
+                Block::Quote(plain("said")),
+                Block::Line,
+                Block::Table(vec![vec![plain("a"), plain("b")], vec![plain("1"), vec![]]]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_table_shows_once_its_a_table() {
+        let text = "Here:\n\n| a | b |\n|---|---|\n| 1 | 2 |";
+        let whole = "Here:\n\n| a | b |\n|---|---|".len();
+        for end in 0..=text.len() {
+            let shown = blocks(&text[..end], true);
+            let table = matches!(shown.last(), Some(Block::Table(_)));
+            assert!(end < whole || table, "{shown:?}");
+            assert!(table || shown.len() <= 1, "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn marks_bold_code_and_links_to_places_and_leaves_the_rest() {
+        let spans = |text| match &blocks(text, false)[..] {
+            [Block::Paragraph(spans)] => spans.clone(),
+            blocks => panic!("{blocks:?}"),
+        };
         let bold = (Style::Bold, "b".to_string());
         let code = (Style::Code, "**c**".to_string());
         let space = || (Style::Plain, " ".to_string());
-        assert_eq!(spans("**b** `**c**`"), [bold, space(), code]);
-        for text in ["2 * 3 * 4", "an `open", "**open", "# é*"] {
+        let link = |to: &str| (Style::Link(to.into()), "x".to_string());
+        assert_eq!(
+            spans("**b** `**c**` [x](place://a)"),
+            [bold, space(), code, space(), link("place://a")]
+        );
+        assert_eq!(spans("[x](https://a.b)"), plain("x (https://a.b)"));
+        assert_eq!(spans("<https://a.b>"), plain("https://a.b"));
+        assert_eq!(spans("*a* <b>"), plain("a <b>"));
+        for text in ["2 * 3 * 4", "an `open", "**open"] {
             assert_eq!(spans(text), plain(text));
         }
     }

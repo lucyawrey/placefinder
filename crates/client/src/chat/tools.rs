@@ -47,17 +47,9 @@ pub fn all() -> [String; 2] {
     [WINDOW, TEST].map(|name| format!("mcp__{name}"))
 }
 
-/// A step's title without the name of the server its tool is from.
+/// A step's title with only the short name of the server its tool is from.
 pub fn title(title: &str) -> &str {
-    [WINDOW, TEST]
-        .iter()
-        .find_map(|name| {
-            title
-                .strip_prefix("mcp__")?
-                .strip_prefix(name)?
-                .strip_prefix("__")
-        })
-        .unwrap_or(title)
+    title.strip_prefix("placefinder_").unwrap_or(title)
 }
 
 /// A tool the agent wants to use, until the chat says whether it may. Dropping it refuses.

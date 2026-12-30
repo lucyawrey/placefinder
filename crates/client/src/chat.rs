@@ -43,7 +43,7 @@ use crate::toasts::{self, Toast, Toasts};
 use crate::top_bar::Pieces;
 use crate::window_mode::{self, Buttons, IsImmersive, show_on};
 use connection::{Approval, Begin, Chat, Said};
-use message::{Block, Style};
+use message::{Block, Spans, Style};
 use saved::{Chats, Saved};
 use tools::Act;
 
@@ -103,7 +103,7 @@ const LONGEST_FOLDER: usize = 40;
 const LONGEST_ROW: usize = 13;
 const LONGEST_TITLE: usize = 40;
 /// How many characters of the current step fit beside what the agent is doing.
-const LONGEST_NOW: usize = 48;
+const LONGEST_NOW: usize = 42;
 /// How long each dot is lit while the agent works, in milliseconds.
 const DOT: u128 = 400;
 /// How long the person has to have typed nothing for the agent to close the chat, in seconds.
@@ -182,6 +182,8 @@ struct Row {
 /// A conversation.
 struct Talk {
     rows: Id,
+    /// What waits for an answer, below what the agent goes on to do meanwhile.
+    asking: Id,
     /// What the person said while the agent's message was still growing, below it until it ends.
     later: Id,
     waiting: Vec<String>,
@@ -488,6 +490,7 @@ impl Panel {
         if left != at {
             tree.update(self.talks[left].rows, |e| e.hidden = true);
             tree.update(self.talks[left].later, |e| e.hidden = true);
+            tree.update(self.talks[left].asking, |e| e.hidden = true);
             if !self.talks[left].talked {
                 let left = self.take(tree, left);
                 self.ending.end(left.chat);
@@ -497,6 +500,8 @@ impl Panel {
         change(tree, rows, |e| e.hidden = false);
         let (later, none) = (self.later, self.waiting.is_empty());
         change(tree, later, |e| e.hidden = none);
+        let (asking, none) = (self.asking, self.cards.is_empty());
+        change(tree, asking, |e| e.hidden = none);
         // Goes to its newest message.
         (self.following, self.furthest) = (true, -1.0);
     }
@@ -506,6 +511,7 @@ impl Panel {
         let talk = self.talks.remove(at);
         tree.remove(talk.rows);
         tree.remove(talk.later);
+        tree.remove(talk.asking);
         if at < self.at {
             self.at -= 1;
         }
@@ -535,6 +541,7 @@ impl Talk {
         };
         Talk {
             rows: tree.append(messages, holder(false)),
+            asking: tree.append(messages, holder(true)),
             later: tree.append(messages, holder(true)),
             waiting: Vec::new(),
             adding: 0,
@@ -652,6 +659,7 @@ impl Talk {
         for card in self.cards.drain(..) {
             tree.remove(card.id);
         }
+        change(tree, self.asking, |e| e.hidden = true);
     }
 
     fn hear(&mut self, tree: &mut Tree, said: Said) {
@@ -814,7 +822,7 @@ impl Talk {
 
     /// Gives a message its copy buttons.
     fn finish(&mut self, tree: &mut Tree, mut message: Message) {
-        message.draw(tree);
+        message.draw(tree, false);
         if message.blocks.is_empty() {
             return tree.remove(message.holder);
         }
@@ -876,11 +884,7 @@ impl Talk {
         );
         tree.append(row, room(4.0, 0.0));
         let title = tree.append(row, Element::new(Kind::Text));
-        let grow = Element {
-            grow: true,
-            ..Element::new(Kind::Box)
-        };
-        tree.append(row, grow);
+        tree.append(row, growing());
         let note = tree.append(row, Element::new(Kind::Text));
         let failed = tree.append(row, Element::new(Kind::Box));
         tree.append(failed, icon(IconName::TriangleAlert, Token::Danger));
@@ -950,6 +954,24 @@ impl Talk {
         self.add_card(tree, what, vec![(None, line)], &options, asks);
     }
 
+    /// Lets go what asked the same question.
+    fn let_go_others(&mut self, tree: &mut Tree) {
+        for card in std::mem::take(&mut self.cards) {
+            match card.asks.into_inner().expect("nothing locks it") {
+                Asks::Act(act) => {
+                    tree.remove(card.id);
+                    self.let_go(act);
+                }
+                asks => self.cards.push(Card {
+                    asks: Mutex::new(asks),
+                    ..card
+                }),
+            }
+        }
+        let none = self.cards.is_empty();
+        change(tree, self.asking, |e| e.hidden = none);
+    }
+
     fn let_go(&mut self, act: Act) {
         match act.in_window {
             true => self.acts.push(act),
@@ -969,7 +991,7 @@ impl Talk {
         self.unseen = true;
         self.news = Some(Toast::AgentAsks);
         let id = tree.append(
-            self.rows,
+            self.asking,
             Element {
                 padding: Some(Space::L),
                 gap: Some(Space::M),
@@ -1067,12 +1089,15 @@ impl Talk {
         }) {
             let card = self.cards.remove(at);
             tree.remove(card.id);
+            let none = self.cards.is_empty();
+            change(tree, self.asking, |e| e.hidden = none);
             let yes = option.0.as_ref() == format!("{:?}", PermissionOptionKind::AllowOnce);
             match card.asks.into_inner().expect("nothing locks it") {
                 Asks::Agent(approval) => approval.answer(option),
                 Asks::Act(act) if yes => {
                     self.may_act = true;
                     self.let_go(act);
+                    self.let_go_others(tree);
                 }
                 Asks::Site(act, site) if yes => {
                     self.sites.push(site);
@@ -1105,8 +1130,8 @@ impl Talk {
 
 impl Message {
     /// Draws the blocks that changed, which are the last ones while it grows.
-    fn draw(&mut self, tree: &mut Tree) {
-        let blocks = message::blocks(&self.text);
+    fn draw(&mut self, tree: &mut Tree, growing: bool) {
+        let blocks = message::blocks(&self.text, growing);
         let same = (self.blocks.iter().zip(&blocks))
             .take_while(|((drawn, _), block)| drawn == *block)
             .count();
@@ -1232,7 +1257,43 @@ fn append_lines(tree: &mut Tree, holder: Id, lines: Vec<(Option<Token>, String)>
 fn append_block(tree: &mut Tree, holder: Id, block: &Block) -> Id {
     match block {
         Block::Paragraph(spans) => append_spans(tree, holder, spans),
-        Block::Item(marker, spans) => {
+        Block::Heading(level, spans) => {
+            let id = append_spans(tree, holder, spans);
+            tree.update(id, |e| {
+                e.bold = Some(true);
+                e.font_size = (*level < 3).then_some(TextSize::L);
+            });
+            id
+        }
+        Block::Quote(spans) => {
+            let row = tree.append(
+                holder,
+                Element {
+                    gap: Some(Space::M),
+                    color: Some(Token::Muted),
+                    ..across()
+                },
+            );
+            let edge = Element {
+                width: Some(Length::Px(2.0)),
+                background: Some(Token::Line),
+                ..Element::new(Kind::Box)
+            };
+            tree.append(row, edge);
+            let rest = tree.append(row, growing());
+            append_spans(tree, rest, spans);
+            row
+        }
+        Block::Line => {
+            let line = Element {
+                height: Some(Length::Px(1.0)),
+                background: Some(Token::Line),
+                ..Element::new(Kind::Box)
+            };
+            tree.append(holder, line)
+        }
+        Block::Table(rows) => append_table(tree, holder, rows),
+        Block::Item(depth, marker, spans) => {
             let row = tree.append(
                 holder,
                 Element {
@@ -1240,22 +1301,17 @@ fn append_block(tree: &mut Tree, holder: Id, block: &Block) -> Id {
                     ..across()
                 },
             );
-            tree.append(row, room(4.0, 0.0));
+            tree.append(row, room(4.0 + 20.0 * (*depth - 1) as f32, 0.0));
             tree.append(
                 row,
                 Element {
                     text: marker.clone(),
+                    width: marker.is_empty().then_some(Length::Px(8.0)),
                     color: Some(Token::Muted),
                     ..Element::new(Kind::Text)
                 },
             );
-            let rest = tree.append(
-                row,
-                Element {
-                    grow: true,
-                    ..Element::new(Kind::Box)
-                },
-            );
+            let rest = tree.append(row, growing());
             append_spans(tree, rest, spans);
             row
         }
@@ -1283,9 +1339,65 @@ fn append_block(tree: &mut Tree, holder: Id, block: &Block) -> Id {
     }
 }
 
-fn append_spans(tree: &mut Tree, holder: Id, spans: &[(Style, String)]) -> Id {
+/// The fewest and most characters a column's share of the width goes by.
+const COLUMN: (usize, usize) = (6, 40);
+
+fn append_table(tree: &mut Tree, holder: Id, rows: &[Vec<Spans>]) -> Id {
+    let length = |cell: &Spans| {
+        cell.iter()
+            .map(|(_, text)| text.chars().count())
+            .sum::<usize>()
+    };
+    let mut widths = vec![0; rows.first().map_or(0, Vec::len)];
+    for row in rows {
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = length(cell).clamp(COLUMN.0, COLUMN.1).max(*width);
+        }
+    }
+    let all: usize = widths.iter().sum();
+    let table = tree.append(
+        holder,
+        Element {
+            border: Some(Space::Px(1.0)),
+            border_color: Some(Token::Line),
+            radius: Some(Space::Px(12.0)),
+            font_size: Some(TextSize::S),
+            ..Element::new(Kind::Box)
+        },
+    );
+    for (at, cells) in rows.iter().enumerate() {
+        if at > 0 {
+            append_block(tree, table, &Block::Line);
+        }
+        let row = tree.append(table, across());
+        for (cell, width) in cells.iter().zip(&widths) {
+            let holder = tree.append(
+                row,
+                Element {
+                    width: Some(Length::Percent(100.0 * *width as f32 / all as f32)),
+                    padding: Some(Space::S),
+                    bold: (at == 0).then_some(true),
+                    ..Element::new(Kind::Box)
+                },
+            );
+            append_spans(tree, holder, cell);
+        }
+    }
+    table
+}
+
+fn append_spans(tree: &mut Tree, holder: Id, spans: &Spans) -> Id {
     let text = tree.append(holder, words(""));
     for (style, words) in spans {
+        if let Style::Link(target) = style {
+            let link = Element {
+                text: words.clone(),
+                target: target.clone(),
+                ..Element::new(Kind::Link)
+            };
+            tree.append(text, link);
+            continue;
+        }
         tree.append(
             text,
             Element {
@@ -1329,6 +1441,14 @@ fn words(text: &str) -> Element {
 fn column() -> Element {
     Element {
         gap: Some(Space::S),
+        ..Element::new(Kind::Box)
+    }
+}
+
+/// A box that takes the room that's left.
+fn growing() -> Element {
+    Element {
+        grow: true,
         ..Element::new(Kind::Box)
     }
 }
@@ -1678,7 +1798,7 @@ fn listen(panel: Single<(&mut UiRoot, &mut Panel)>, mut chats: ResMut<Chats>, kn
         // Once for all the pieces that came in, since drawing takes longer the longer the message
         // is.
         if heard && let Some(message) = &mut talk.message {
-            message.draw(&mut ui.tree);
+            message.draw(&mut ui.tree, true);
         }
         if talk.talked
             && talk.unsaved
@@ -2129,7 +2249,7 @@ mod tests {
     /// Everything the rows say.
     fn said(app: &mut App) -> Vec<String> {
         let (_, ui, _, panel) = panel(app);
-        let mut ids = vec![panel.rows];
+        let mut ids = vec![panel.asking, panel.rows];
         let mut said = Vec::new();
         while let Some(id) = ids.pop() {
             said.push(ui.tree.element(id).text.clone());
