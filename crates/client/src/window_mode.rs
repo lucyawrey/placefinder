@@ -11,6 +11,7 @@ use crate::menu::{CloseMenu, MenuOpen, MenuPlugin};
 use crate::nav::{self, change, find, read, set_tooltips};
 use crate::places::Status;
 use crate::player::{Mode, Player};
+use crate::restart::SwitchVr;
 use crate::settings::{EnterOpens, Immersive, Saving};
 use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::green_islands;
@@ -59,7 +60,7 @@ impl IsImmersive<'_> {
     }
 }
 
-/// On a root with the chat's button, and the window's from `window_buttons.cml`.
+/// On a root with the buttons from `app_buttons.cml` and `window_buttons.cml`.
 #[derive(Component)]
 pub struct Buttons;
 
@@ -72,6 +73,8 @@ impl Buttons {
                 ("maximize", Text::maximize_window),
                 ("close", Text::close_window),
                 ("chat", Text::chat),
+                ("portals", Text::portals_or_go),
+                ("settings", Text::settings),
             ],
         );
         for id in ["chat", "chat_dot"] {
@@ -85,20 +88,12 @@ impl Buttons {
 }
 
 #[derive(Component)]
-struct Corner;
+pub struct Corner;
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("corner.cml", include_str!("corner.cml"));
     let buttons = Buttons::add(&mut tree);
-    set_tooltips(
-        &mut tree,
-        &[
-            ("menu", Text::menu),
-            ("portals", Text::portals_or_go),
-            ("settings", Text::settings),
-            ("mode", Text::browser_mode),
-        ],
-    );
+    set_tooltips(&mut tree, &[("menu", Text::menu)]);
     let pieces = Pieces(vec![find(&tree, "corner")]);
     commands.spawn((
         Name::new("Corner"),
@@ -210,17 +205,51 @@ pub fn is_fullscreen(window: &Window) -> bool {
 }
 
 fn show_buttons(
-    mut roots: Query<&mut UiRoot, With<Buttons>>,
+    mut roots: Query<(&mut UiRoot, Has<Corner>), With<Buttons>>,
     lights: Res<Lights>,
+    immersive: IsImmersive,
+    switch_vr: SwitchVr,
+    menu: Res<MenuOpen>,
+    sheet: Res<OpenSheet>,
+    enter: Res<EnterOpens>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let fullscreen = is_fullscreen(&window);
-    for mut ui in &mut roots {
+    for (mut ui, corner) in &mut roots {
+        // In a Place that leaves the mouse free, the corner has only the ways out.
+        let all = !corner || menu.0 || sheet.any();
         let tree = &mut ui.tree;
         let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
             let id = find(tree, id);
             change(tree, id, to);
         };
+        for id in ["portals", "settings"] {
+            set(id, &|e| e.hidden = !all);
+        }
+        set("mode", &|e| {
+            let text = match corner {
+                true => Text::browser_mode,
+                false => Text::immersive_mode,
+            };
+            e.tooltip = text.get().into();
+            // The window is always in browser mode in VR.
+            e.hidden = immersive.in_headset();
+        });
+        set("mode_icon", &|e| {
+            e.icon = Some(match corner {
+                true => IconName::SquareChevronDown,
+                false => IconName::SquareChevronUp,
+            });
+        });
+        set("switch_vr", &|e| {
+            let text = match switch_vr.leaves() {
+                true => Text::restart_on_desktop,
+                false => Text::restart_in_vr,
+            };
+            e.tooltip = text.get().into();
+            e.hidden = !all || !switch_vr.shows();
+        });
+        set("switch_vr_icon", &|e| e.icon = Some(switch_vr.icon()));
         set("window_buttons_space", &|e| e.hidden = !lights.0);
         set("fullscreen", &|e| {
             e.tooltip = fullscreen_text(fullscreen).get().into();
@@ -228,6 +257,8 @@ fn show_buttons(
         set("fullscreen_icon", &|e| {
             e.icon = Some(fullscreen_icon(fullscreen));
         });
+        show_on(tree, "settings", sheet.is(Sheet::Settings));
+        show_on(tree, "portals", enter.0);
     }
 }
 
@@ -252,7 +283,6 @@ fn show(
     immersive: IsImmersive,
     menu: Res<MenuOpen>,
     sheet: Res<OpenSheet>,
-    enter: Res<EnterOpens>,
     status: Res<Status>,
 ) {
     let (mut ui, mut node) = corner.into_inner();
@@ -273,14 +303,9 @@ fn show(
         e.hidden = !screen && status.captures_mouse();
     });
     set("menu", &|e| e.hidden = screen);
-    for id in ["portals", "settings"] {
-        set(id, &|e| e.hidden = !screen);
-    }
     // Beside the system's own buttons on macOS, unless it's in the top bar's place.
     let beside_lights = cfg!(target_os = "macos") && !screen;
     set("lights_room", &|e| e.hidden = !beside_lights);
-    show_on(tree, "settings", sheet.is(Sheet::Settings));
-    show_on(tree, "portals", enter.0);
     let justify = match beside_lights && !status.captures_mouse() {
         true => JustifyContent::Start,
         false => JustifyContent::End,
@@ -293,6 +318,7 @@ fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::headset::Connected;
     use crate::menu::tests::{escape, exploring};
     use crate::places::tests::{example, travel};
     use crate::top_bar::TopBar;
@@ -334,6 +360,19 @@ mod tests {
         assert_eq!(shown::<Corner>(&mut app, "corner"), (true, true));
         assert_eq!(shown::<Corner>(&mut app, "settings"), (true, false));
         assert_eq!(shown::<Corner>(&mut app, "menu"), (true, true));
+    }
+
+    #[test]
+    fn the_top_right_has_the_same_buttons_in_both_modes() {
+        let mut app = exploring(true);
+        app.insert_resource(Connected(true));
+        escape(&mut app);
+        app.update();
+        for id in ["settings", "chat", "portals", "mode", "switch_vr"] {
+            let in_bar = shown::<TopBar>(&mut app, id).1;
+            assert_eq!(shown::<Corner>(&mut app, id).1, in_bar, "{id}");
+            assert!(in_bar || id == "chat", "{id}");
+        }
     }
 
     #[test]

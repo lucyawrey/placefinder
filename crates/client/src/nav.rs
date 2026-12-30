@@ -170,6 +170,7 @@ pub fn read(path: &str, text: &str) -> Tree {
     let text = [
         ("{steps}", include_str!("steps.cml")),
         ("{address}", include_str!("address.cml")),
+        ("{app_buttons}", include_str!("app_buttons.cml")),
         ("{window_buttons}", include_str!("window_buttons.cml")),
         ("{choices}", include_str!("choices.cml")),
     ]

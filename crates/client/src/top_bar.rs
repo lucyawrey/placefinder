@@ -6,15 +6,15 @@ use place::Text;
 use ui::{Drawn, Element, IconName, Id, Kind, Tree, UiRoot};
 
 use crate::frame::edge;
-use crate::nav::{Nav, NavPlugin, change, find, read, set_tooltips};
+use crate::nav::{Nav, NavPlugin, change, find, read};
 use crate::player::{Mode, Player};
 use crate::recents::Shelves;
 use crate::restart::SwitchVr;
-use crate::settings::{ChatOn, EnterOpens};
-use crate::sheets::{OpenSheet, Sheet};
+use crate::settings::ChatOn;
+use crate::sheets::OpenSheet;
 use crate::theme::{ThemeFonts, green_islands};
 use crate::vr_ui::PanelMenu;
-use crate::window_mode::{Buttons, IsImmersive, WindowModePlugin, show_on};
+use crate::window_mode::{Buttons, IsImmersive, WindowModePlugin};
 
 /// The floating bar over the Place, drawn by the UI system from `top_bar.cml`.
 pub struct TopBarPlugin;
@@ -54,7 +54,7 @@ pub struct TopBar;
 pub const ADDRESS_WIDTH: f32 = 560.0;
 const BESIDE_ADDRESS: f32 = 436.0;
 const BADGE: f32 = 90.0;
-const BUTTON: f32 = 32.0;
+pub const BUTTON: f32 = 32.0;
 /// A Place's card under the address, in logical pixels.
 const CARD: f32 = 104.0;
 /// How much narrower the shelves are than the address they drop down from, in logical pixels.
@@ -64,14 +64,6 @@ fn spawn(mut commands: Commands) {
     let mut tree = read("top_bar.cml", include_str!("top_bar.cml"));
     let nav = Nav::add(&mut tree, "recent_cards", CARD, true, true, 50);
     let buttons = Buttons::add(&mut tree);
-    set_tooltips(
-        &mut tree,
-        &[
-            ("portals", Text::portals_or_go),
-            ("settings", Text::settings),
-            ("mode", Text::immersive_mode),
-        ],
-    );
     let pieces = [
         "left",
         "middle",
@@ -112,8 +104,7 @@ fn show(
     immersive: IsImmersive,
     switch_vr: SwitchVr,
     player: Option<Single<&Player>>,
-    sheet: Res<OpenSheet>,
-    (enter, chat_on): (Res<EnterOpens>, Res<ChatOn>),
+    chat_on: Res<ChatOn>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let (mut ui, mut node, mut shelves) = bar.into_inner();
@@ -160,19 +151,6 @@ fn show(
     set("flying_text", &|e| {
         e.text = if noclip { "Noclip" } else { "Flying" }.into();
     });
-    // The window is always in browser mode in VR.
-    set("mode", &|e| e.hidden = immersive.in_headset());
-    set("switch_vr", &|e| {
-        let text = match switch_vr.leaves() {
-            true => Text::restart_on_desktop,
-            false => Text::restart_in_vr,
-        };
-        e.tooltip = text.get().into();
-        e.hidden = !switch_vr.shows();
-    });
-    set("switch_vr_icon", &|e| e.icon = Some(switch_vr.icon()));
-    show_on(tree, "settings", sheet.is(Sheet::Settings));
-    show_on(tree, "portals", enter.0);
 }
 
 /// Moves text and icons down by the screen pixels that rounding leaves them too high by, which shows

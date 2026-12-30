@@ -21,7 +21,7 @@ use crate::settings::{
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
-use crate::top_bar::TopBar;
+use crate::window_mode::Buttons;
 
 /// The settings, on a sheet over the dimmed Place, drawn by the UI system from
 /// `settings_screen.cml`.
@@ -262,7 +262,7 @@ fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
 /// Starts the app again in VR or on the desktop when asked, where the player is.
 fn restart(
     mut events: MessageReader<Event>,
-    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<TopBar>, With<Menu>)>>,
+    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<Buttons>, With<Menu>)>>,
     status: Res<Status>,
     last: Res<LastPlace>,
     restart: Res<Restart>,
@@ -796,7 +796,8 @@ mod tests {
     use crate::history::HistoryPlugin;
     use crate::places::tests::{add_walking, app_with, example, tap, travel};
     use crate::sheets::SheetsPlugin;
-    use crate::top_bar::TopBarPlugin;
+    use crate::top_bar::{TopBar, TopBarPlugin};
+    use crate::window_mode::Corner;
 
     fn opened(place: &str) -> App {
         let mut app = app_with(|app| {
@@ -904,7 +905,7 @@ mod tests {
                 assert_eq!(hidden, vr.is_none(), "{headset:?}");
             }
             let Some(vr) = vr else { continue };
-            for send_on in [send_on::<TopBar>, send_on::<Menu>] {
+            for send_on in [send_on::<TopBar>, send_on::<Corner>, send_on::<Menu>] {
                 send_on(&mut app, "switch_vr", EventKind::Activate);
                 assert_eq!(
                     crate::parse(restart.try_recv().unwrap()),

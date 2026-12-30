@@ -11,9 +11,10 @@ use crate::nav::{Nav, change, find, read};
 use crate::places::{Arrived, Status};
 use crate::recents::Shelves;
 use crate::restart::SwitchVr;
+use crate::settings::ChatOn;
 use crate::sheets::{OpenSheet, dim};
 use crate::theme::green_islands;
-use crate::top_bar::{ADDRESS_WIDTH, BOTTOM, Over, Pieces};
+use crate::top_bar::{self, ADDRESS_WIDTH, BOTTOM, Over, Pieces};
 use crate::window_mode::{self, IsImmersive, fullscreen_icon, fullscreen_text, is_fullscreen};
 
 /// The menu that Escape opens over the dimmed Place in immersive mode, drawn by the UI system
@@ -25,6 +26,7 @@ impl Plugin for MenuPlugin {
         app.add_message::<CloseMenu>()
             .add_message::<Capture>()
             .init_resource::<MenuOpen>()
+            .init_resource::<ChatOn>()
             .init_resource::<Loading>()
             .add_systems(Startup, spawn)
             .add_systems(
@@ -67,8 +69,9 @@ const AROUND_SHELVES: f32 = 34.0;
 /// The least height of a window with room for both shelves, and for one, in logical pixels.
 const ROOM_FOR_SHELVES: f32 = 610.0;
 const ROOM_FOR_SHELF: f32 = 430.0;
-/// The room the window's buttons take from the window's right edge, in logical pixels.
-const WINDOW_BUTTONS: f32 = 260.0;
+/// The room the buttons at the top right take from the window's right edge, in logical pixels,
+/// without those for the chat and VR.
+const TOP_RIGHT: f32 = 260.0;
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("menu.cml", include_str!("menu.cml"));
@@ -191,6 +194,7 @@ fn show(
     menu: Res<MenuOpen>,
     sheet: Res<OpenSheet>,
     switch_vr: SwitchVr,
+    chat_on: Res<ChatOn>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let (mut ui, mut node, mut background, mut shelves) = screen.into_inner();
@@ -210,7 +214,9 @@ fn show(
     };
     let address = (window.width() - BESIDE_ADDRESS).clamp(0.0, ADDRESS_WIDTH);
     let width = address + BESIDE_IN_PIECE;
-    let under_buttons = window.width() < width + 2.0 * WINDOW_BUTTONS;
+    let more = usize::from(switch_vr.shows()) + usize::from(chat_on.0);
+    let top_right = TOP_RIGHT + more as f32 * top_bar::BUTTON;
+    let under_buttons = window.width() < width + 2.0 * top_right;
     let height = window.height() - if under_buttons { 2.0 * BOTTOM } else { 0.0 };
     set("menu_cards", &|e| {
         e.width = Some(ui::Length::Px(width));
