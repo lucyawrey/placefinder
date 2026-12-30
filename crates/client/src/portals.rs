@@ -41,7 +41,7 @@ impl Plugin for PortalsPlugin {
     }
 }
 
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub struct Portal {
     pub name: Option<String>,
     /// Relative to the Place the Portal is in.

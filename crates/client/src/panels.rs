@@ -1,6 +1,7 @@
 use bevy::asset::uuid::Uuid;
 use bevy::camera::{ImageRenderTarget, NormalizedRenderTarget, RenderTarget};
 use bevy::ecs::query::QueryFilter;
+use bevy::ecs::system::SystemParam;
 use bevy::input::mouse::MouseScrollUnit;
 use bevy::input::touch::TouchPhase;
 use bevy::picking::hover::HoverMap;
@@ -206,6 +207,38 @@ impl Panel {
         self.release(pointer);
         self.point(None, pointer);
         self.open = false;
+    }
+}
+
+/// What shows on the panel's image, most of which can be clear.
+#[derive(SystemParam)]
+pub struct Showing<'w, 's> {
+    nodes: Query<
+        'w,
+        's,
+        (
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+            &'static BackgroundColor,
+            &'static InheritedVisibility,
+            &'static ComputedUiTargetCamera,
+            Option<&'static CalculatedClip>,
+        ),
+    >,
+}
+
+impl Showing<'_, '_> {
+    /// Whether anything with a background is at `pixel`.
+    pub fn at(&self, panel: &Panel, pixel: Vec2) -> bool {
+        self.nodes
+            .iter()
+            .any(|(node, at, background, visible, camera, clip)| {
+                camera.get() == Some(panel.camera)
+                    && visible.get()
+                    && !background.0.is_fully_transparent()
+                    && node.contains_point(*at, pixel)
+                    && clip.is_none_or(|clip| clip.contains_point(pixel))
+            })
     }
 }
 

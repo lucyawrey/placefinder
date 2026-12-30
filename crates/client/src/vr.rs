@@ -1,8 +1,10 @@
+use bevy::input_focus::InputFocus;
 use bevy::picking::pointer::{PointerButton, PointerInput};
 use bevy::prelude::*;
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::view::{ColorGrading, ExtractedView};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp};
+use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy_mod_openxr::action_binding::{OxrSendActionBindings, OxrSuggestActionBinding};
 use bevy_mod_openxr::action_set_attaching::OxrAttachActionSet;
 use bevy_mod_openxr::action_set_syncing::{OxrActionSetSyncSet, OxrSyncActionSet};
@@ -35,7 +37,7 @@ use crate::portals::{LastEye, Looks, Portal, Pose};
 use crate::settings::{PanelSizes, Seated, SmoothTurning, VrMovement};
 use crate::sky;
 use crate::steady::Steady;
-use crate::teleport::{self, Aimer, Goal, Painter};
+use crate::teleport::{self, Aimer, Goal, Painter, Verdict};
 use crate::toasts::Toast;
 use crate::views::{self, Exit, View, Viewer};
 use crate::vr_toasts::{self, ToastQuad};
@@ -96,6 +98,7 @@ impl Plugin for VrPlugin {
                         summon,
                         resize_panel.run_if(resource_changed::<PanelSizes>),
                         scroll,
+                        note_arrival,
                         (teleport, turn).chain().run_if(not(loading)),
                         walk,
                         press,
@@ -121,7 +124,7 @@ impl Plugin for VrPlugin {
                 Update,
                 (
                     (
-                        show_arc.before(views::update_views),
+                        show_arc.after(Showing).before(views::update_views),
                         fade.after(views::update_views),
                     ),
                     (hold_controllers, remind).chain(),
@@ -699,15 +702,17 @@ fn room_world() -> motor::World {
 fn recenter(
     mut recenter: ResMut<Recenter>,
     seated: Res<Seated>,
+    mut lifted: Local<bool>,
     mut room: ResMut<Room>,
     head: Single<(&Transform, &OxrSpaceLocationFlags), With<Head>>,
     mut player: Single<(&mut Transform, &mut Player), Without<Head>>,
 ) {
     let (head, flags) = *head;
-    let asked = recenter.0 || seated.is_changed();
+    let asked = recenter.0 || seated.0 != *lifted;
     if !asked || !flags.pos_valid() || !flags.rot_valid() {
         return;
     }
+    *lifted = seated.0;
     room.lift = if seated.0 {
         EYE - head.translation.y
     } else {
@@ -889,40 +894,51 @@ fn turn(
     head: Single<&Transform, With<Head>>,
     mut player: Single<(&mut Transform, &mut Player), Without<Head>>,
 ) {
-    if laser.on_panel && laser.hand == 1 || aiming.0 == Some(1) {
-        return;
-    }
     let Ok(stick) = actions.turn.state(&session, Path::NULL) else {
         return;
     };
-    let x = stick.current_state.x;
-    if smooth.0 {
-        let push = (x.abs() - RELEASE) / (1.0 - RELEASE);
-        if push > 0.0 && !rests(&actions, &session, 1) {
-            let angle = SMOOTH * push * x.signum() * time.delta_secs();
-            let (transform, player) = &mut *player;
-            player.turn(transform, -angle);
-            // Both, so what's drawn between ticks carries on.
-            let Room { previous, now, .. } = &mut *room;
-            for offset in [previous, now] {
-                *offset = turned(*offset, flat(head.translation), angle);
-            }
-        }
+    let busy = laser.on_panel && laser.hand == 1
+        || aiming.0 == Some(1)
+        || smooth.0 && rests(&actions, &session, 1);
+    let seconds = smooth.0.then(|| time.delta_secs());
+    let angle = turn_by(&mut armed.0, stick.current_state.x, busy, seconds);
+    if angle == 0.0 {
         return;
     }
-    if x.abs() < RELEASE {
-        armed.0 = true;
-    }
-    if !armed.0 || x.abs() < PUSH {
-        return;
-    }
-    armed.0 = false;
     let (transform, player) = &mut *player;
-    let angle = SNAP * x.signum();
-    let yaw = player.yaw() - angle;
-    player.face(transform, yaw);
-    room.now = turned(room.now, flat(head.translation), angle);
-    room.previous = room.now;
+    let head = flat(head.translation);
+    let Room { previous, now, .. } = &mut *room;
+    *now = turned(*now, head, angle);
+    if smooth.0 {
+        player.turn(transform, -angle);
+        // Both, so what's drawn between ticks carries on.
+        *previous = turned(*previous, head, angle);
+    } else {
+        let yaw = player.yaw() - angle;
+        player.face(transform, yaw);
+        *previous = *now;
+    }
+}
+
+/// How far a stick pushed `x` to the side turns the player: smoothly over `seconds`, or else in
+/// steps, one each time it comes from the middle. While the stick is `busy` it turns nothing.
+fn turn_by(armed: &mut bool, x: f32, busy: bool, seconds: Option<f32>) -> f32 {
+    if x.abs() < RELEASE {
+        *armed = true;
+        return 0.0;
+    }
+    if busy {
+        return 0.0;
+    }
+    if let Some(seconds) = seconds {
+        let push = (x.abs() - RELEASE) / (1.0 - RELEASE);
+        return SMOOTH * push * x.signum() * seconds;
+    }
+    if !*armed || x.abs() < PUSH {
+        return 0.0;
+    }
+    *armed = false;
+    SNAP * x.signum()
 }
 
 /// The room's offset after the player turns by `angle`, which keeps the head where it was: the
@@ -989,6 +1005,46 @@ fn forward(stick: Vec2) -> bool {
     stick.y > PUSH && stick.x.abs() < stick.y / 2.0
 }
 
+/// Whether a hand's stick starts aiming. The right one doesn't on its way back from a snap turn.
+fn starts(hand: usize, stick: Vec2, armed: bool) -> bool {
+    forward(stick) && (hand == 0 || armed)
+}
+
+/// Starts aiming once `hand`'s stick is pushed forward, and stops once it's let go, which it
+/// returns.
+fn lets_go(aiming: &mut Option<usize>, hand: usize, stick: Vec2, armed: bool) -> bool {
+    if aiming.is_none() {
+        *aiming = starts(hand, stick, armed).then_some(hand);
+        return false;
+    }
+    let let_go = stick.length() <= RELEASE;
+    if let_go {
+        *aiming = None;
+    }
+    let_go
+}
+
+/// Stops aiming on arrival, and says why someone who only teleports walks in a strict Place, once
+/// they can see it.
+fn note_arrival(
+    mut arrived: MessageReader<Arrived>,
+    loading: Res<Loading>,
+    status: Res<Status>,
+    scheme: Res<VrMovement>,
+    mut aiming: ResMut<Aiming>,
+    mut due: Local<bool>,
+    mut toasts: MessageWriter<Toast>,
+) {
+    if arrived.read().count() > 0 {
+        aiming.0 = None;
+        *due = true;
+    }
+    if !loading.0 && std::mem::take(&mut *due) && strict(&status) && *scheme == VrMovement::Teleport
+    {
+        toasts.write(Toast::TeleportingLocked);
+    }
+}
+
 /// Aims while the stick is pushed forward, and teleports once it's let go.
 fn teleport(
     (actions, session): (Res<Actions>, Res<OxrSession>),
@@ -1002,7 +1058,6 @@ fn teleport(
     root: Single<&Transform, With<XrTrackingRoot>>,
     mut aiming: ResMut<Aiming>,
     mut refused: Local<bool>,
-    mut arrived: MessageReader<Arrived>,
     mut room: ResMut<Room>,
     mut last: ResMut<LastEye>,
     mut player: Single<
@@ -1012,12 +1067,6 @@ fn teleport(
     (mut toasts, mut travel): (MessageWriter<Toast>, MessageWriter<Travel>),
 ) {
     let strict = strict(&status);
-    if arrived.read().count() > 0 {
-        aiming.0 = None;
-        if strict && *scheme == VrMovement::Teleport {
-            toasts.write(Toast::TeleportingLocked);
-        }
-    }
     let (transform, player) = &mut *player;
     let hand = teleport_hand(*scheme, player.mode(), strict)
         .filter(|hand| !(laser.on_panel && laser.hand == *hand));
@@ -1033,22 +1082,17 @@ fn teleport(
     if rests(&actions, &session, hand) {
         stick = Vec2::ZERO;
     }
-    let pushed = forward(stick) && (hand == 0 || armed.0);
     if strict {
+        let pushed = starts(hand, stick, armed.0);
         if pushed && !*refused {
             toasts.write(Toast::TeleportingLocked);
         }
         *refused = pushed || (*refused && stick.length() > RELEASE);
         return;
     }
-    if aiming.0.is_none() {
-        aiming.0 = pushed.then_some(hand);
+    if !lets_go(&mut aiming.0, hand, stick, armed.0) {
         return;
     }
-    if stick.length() > RELEASE {
-        return;
-    }
-    aiming.0 = None;
     let Some((_, aim)) = aims.iter().find(|(aim, _)| aim.0 == hand) else {
         return;
     };
@@ -1077,6 +1121,14 @@ fn teleport(
 /// How often what's reached by walking is worked out again while aiming, in seconds.
 const RETHINK: f32 = 0.1;
 
+/// Whether the teleport being aimed is allowed, which is worked out beside the frames.
+#[derive(Default)]
+struct Thinking {
+    asked: f32,
+    task: Option<Task<bool>>,
+    allowed: Option<bool>,
+}
+
 fn show_arc(
     aiming: Res<Aiming>,
     time: Res<Time<Real>>,
@@ -1086,12 +1138,12 @@ fn show_arc(
     root: Single<&Transform, With<XrTrackingRoot>>,
     player: Single<(&Transform, &Player)>,
     mut painter: Painter,
-    mut thought: Local<Option<(f32, bool)>>,
+    mut thinking: Local<Thinking>,
 ) {
     painter.clear();
     let aim = aims.iter().find(|(aim, _)| Some(aim.0) == aiming.0);
     let Some((_, aim)) = aim else {
-        *thought = None;
+        *thinking = default();
         return;
     };
     let (transform, player) = *player;
@@ -1099,15 +1151,26 @@ fn show_arc(
     let eye = room.transform_point(head.translation);
     let arc = aimer.aim(player, eye, &room.mul_transform(*aim));
     let now = time.elapsed_secs();
-    let allowed = match *thought {
-        Some((at, allowed)) if now - at < RETHINK => allowed,
-        _ => {
-            let allowed = aimer.allows(player, &arc);
-            *thought = Some((now, allowed));
-            allowed
+    let Thinking {
+        asked,
+        task,
+        allowed,
+    } = &mut *thinking;
+    if let Some(answer) = task.as_mut().and_then(|task| block_on(poll_once(task))) {
+        (*task, *allowed) = (None, Some(answer));
+    }
+    if task.is_none() && (allowed.is_none() || now - *asked >= RETHINK) {
+        *asked = now;
+        match aimer.judge(player, &arc) {
+            Verdict::Known(answer) => *allowed = Some(answer),
+            Verdict::Walk(walk) => {
+                *task = Some(AsyncComputeTaskPool::get().spawn(async move { walk() }));
+            }
         }
-    };
-    painter.draw(&arc, allowed);
+    }
+    if let Some(allowed) = *allowed {
+        painter.draw(&arc, allowed);
+    }
 }
 
 fn press(
@@ -1239,6 +1302,8 @@ fn point(
     mut laser: ResMut<Laser>,
     mut panel: ResMut<Panel>,
     mut pointer: MessageWriter<PointerInput>,
+    showing: panels::Showing,
+    mut focus: ResMut<InputFocus>,
     collision: Res<Collision>,
     player: Single<&Transform, With<Player>>,
     root: Single<&Transform, With<XrTrackingRoot>>,
@@ -1270,7 +1335,9 @@ fn point(
             hit = quads
                 .get(panel.quad)
                 .ok()
-                .and_then(|quad| panels::hit(quad, aim.translation, *aim.forward()));
+                .and_then(|quad| panels::hit(quad, aim.translation, *aim.forward()))
+                // A drag goes on past the edge of what it began on.
+                .filter(|(pixel, _)| panel.pressed().is_some() || showing.at(&panel, *pixel));
             if let Some((_, distance)) = hit {
                 reach = distance;
             } else if let Collision::Built(world) = &*collision {
@@ -1302,6 +1369,10 @@ fn point(
     let (select, squeeze) = (&actions.select[laser.hand], &actions.squeeze[laser.hand]);
     if pressed(select, &session) {
         panel.press(PointerButton::Primary, &mut pointer);
+        if panel.open && !laser.on_panel {
+            // As a click beside it does in the window, this closes a right-click menu.
+            focus.clear();
+        }
     } else if pressed(squeeze, &session) {
         panel.press(PointerButton::Secondary, &mut pointer);
     } else if !held(
@@ -1377,6 +1448,45 @@ mod tests {
     /// Where the head is from the feet, in the world, for a player's yaw and room offset.
     fn head_from_feet(yaw: f32, room: Vec3, head: Vec3) -> Vec3 {
         Quat::from_rotation_y(yaw) * (room + head)
+    }
+
+    #[test]
+    fn a_stick_back_in_the_middle_teleports_again_after_a_snap_turn() {
+        let ahead = Vec2::new(0.0, 0.9);
+        let (mut armed, mut aiming) = (true, None);
+        assert_eq!(turn_by(&mut armed, 0.9, false, None), SNAP);
+        assert_eq!(turn_by(&mut armed, 0.9, false, None), 0.0);
+        lets_go(&mut aiming, 1, ahead, armed);
+        assert_eq!(aiming, None, "rolled forward from the turn");
+        // On the menu's panel, where smooth turning is then picked.
+        assert_eq!(turn_by(&mut armed, 0.0, true, None), 0.0);
+        assert_eq!(turn_by(&mut armed, 0.9, true, Some(0.1)), 0.0);
+        assert!(turn_by(&mut armed, -0.9, false, Some(0.1)) < 0.0);
+        assert!(!lets_go(&mut aiming, 1, ahead, armed));
+        assert_eq!(aiming, Some(1));
+        assert!(!lets_go(&mut aiming, 1, ahead / 2.0, armed));
+        assert!(lets_go(&mut aiming, 1, Vec2::ZERO, armed));
+        assert_eq!(aiming, None);
+    }
+
+    #[test]
+    fn a_strict_place_says_why_teleporting_is_off_once_its_loading_screen_is_gone() {
+        use crate::places::tests::{app_with, to_the_meadow, travel};
+        let mut app = app_with(|app| {
+            app.add_message::<Toast>()
+                .init_resource::<Aiming>()
+                .insert_resource(VrMovement::Teleport)
+                .insert_resource(Loading(true))
+                .add_systems(Update, note_arrival);
+        });
+        let strict = to_the_meadow("strict-toast", "movement = (lock = Strict)", "");
+        travel(&mut app, &strict);
+        (0..5).for_each(|_| app.update());
+        let told = |app: &App| !app.world().resource::<Messages<Toast>>().is_empty();
+        assert!(!told(&app));
+        app.insert_resource(Loading(false));
+        app.update();
+        assert!(told(&app));
     }
 
     #[test]

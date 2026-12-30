@@ -272,11 +272,8 @@ fn show_menu(
     let mode = player.map_or(Mode::Walking, |player| player.mode());
     show_on(&mut ui.tree, "fly", mode != Mode::Walking);
     show_on(&mut ui.tree, "noclip", mode == Mode::Noclip);
-    // The menu is centered, so as much room beside it keeps the flying button under the laser.
-    for id in ["noclip", "beside_menu"] {
-        let id = find(&ui.tree, id);
-        change(&mut ui.tree, id, |e| e.hidden = mode == Mode::Walking);
-    }
+    let room = find(&ui.tree, "noclip_room");
+    change(&mut ui.tree, room, |e| e.hidden = mode == Mode::Walking);
     let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked());
     let fly = find(&ui.tree, "fly");
     change(&mut ui.tree, fly, |e| {
@@ -410,6 +407,14 @@ mod tests {
         assert!(shown::<PanelMenu>(&mut app));
         press::<PanelMenu>(&mut app, "settings");
         assert!(app.world().resource::<OpenSheet>().any() && on_panel::<SettingsScreen>(&mut app));
+        let mut screens = app
+            .world_mut()
+            .query_filtered::<&UiRoot, With<SettingsScreen>>();
+        let tree = &screens.single(app.world()).unwrap().tree;
+        assert!(
+            !tree.element(find(tree, "vr")).hidden,
+            "the VR page is first"
+        );
         assert!(!shown::<PanelMenu>(&mut app));
         press::<SettingsScreen>(&mut app, "done");
         assert!(shown::<PanelMenu>(&mut app));
@@ -558,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_has_noclip_while_flying_and_its_flying_button_stays_put() {
+    fn the_menu_has_noclip_below_it_while_flying_and_its_flying_button_stays_put() {
         let mut app = in_headset("");
         let look = |app: &mut App| {
             let mut menus = app
@@ -567,7 +572,7 @@ mod tests {
             let (ui, drawn) = menus.single(app.world()).unwrap();
             let fly = drawn.entity(find(&ui.tree, "fly")).unwrap();
             let at = (app.world().get::<UiGlobalTransform>(fly).unwrap()).translation;
-            let hidden = ui.tree.element(find(&ui.tree, "noclip")).hidden;
+            let hidden = ui.tree.element(find(&ui.tree, "noclip_room")).hidden;
             let mut players = app.world_mut().query::<&Player>();
             let mode = players.single(app.world());
             (at, hidden, mode.unwrap().mode())
@@ -583,6 +588,84 @@ mod tests {
         press::<PanelMenu>(&mut app, "noclip");
         press::<PanelMenu>(&mut app, "fly");
         assert_eq!(look(&mut app), (at, true, Mode::Walking));
+    }
+
+    #[test]
+    fn the_laser_is_only_on_the_panel_where_something_shows() {
+        let mut app = in_headset("");
+        // With both its shelves, the menu is as tall as it gets.
+        travel(&mut app, &example("meadow"));
+        travel(&mut app, &example(""));
+        app.world_mut().resource_mut::<Panel>().open = true;
+        for n in 0..12 {
+            let address = place::Address::parse(&format!("place://a.com/{n}")).unwrap();
+            let mut bookmarks = app.world_mut().resource_mut::<Bookmarks>();
+            bookmarks.add(&address, "A bookmark");
+        }
+        (0..3).for_each(|_| app.update());
+        let on = |app: &mut App, pixel: Vec2| {
+            let on = move |showing: panels::Showing, panel: Res<Panel>| showing.at(&panel, pixel);
+            app.world_mut().run_system_once(on).unwrap()
+        };
+        let middle = |app: &mut App, id: &str| {
+            let mut menus = app
+                .world_mut()
+                .query_filtered::<(&UiRoot, &Drawn), With<PanelMenu>>();
+            let (ui, drawn) = menus.single(app.world()).unwrap();
+            let entity = drawn.entity(find(&ui.tree, id)).unwrap();
+            (app.world().get::<UiGlobalTransform>(entity).unwrap()).translation
+        };
+        let fly = middle(&mut app, "fly");
+        assert!(on(&mut app, fly));
+        assert!(!on(&mut app, Vec2::splat(5.0)));
+        press::<PanelMenu>(&mut app, "fly");
+        let noclip = middle(&mut app, "noclip");
+        assert!(
+            (noclip.x - fly.x).abs() <= 1.0 && noclip.y > fly.y,
+            "{noclip} {fly}"
+        );
+        let mut menus = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn), With<PanelMenu>>();
+        let (ui, drawn) = menus.single(app.world()).unwrap();
+        let room = drawn.entity(find(&ui.tree, "noclip_room")).unwrap();
+        let height = app.world().get::<ComputedNode>(room).unwrap().size().y;
+        let bottom = noclip.y + height / 2.0;
+        assert!(
+            height > 40.0 && bottom < panels::PIXELS.y as f32,
+            "{bottom}"
+        );
+        assert!(on(&mut app, noclip));
+        press::<PanelMenu>(&mut app, "fly");
+        assert!(!on(&mut app, noclip));
+    }
+
+    #[test]
+    fn the_laser_passes_settings_scrolled_out_of_view() {
+        let mut app = in_headset("");
+        press::<PanelMenu>(&mut app, "settings");
+        let mut screens = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn), With<SettingsScreen>>();
+        let (ui, drawn) = screens.single(app.world()).unwrap();
+        let [pages, sheet] = [
+            drawn.scrolled(find(&ui.tree, "pages")),
+            drawn.entity(find(&ui.tree, "sheet")),
+        ]
+        .map(|entity| {
+            let (at, node) = (
+                app.world().get::<UiGlobalTransform>(entity.unwrap()),
+                app.world().get::<ComputedNode>(entity.unwrap()),
+            );
+            Rect::from_center_size(at.unwrap().translation, node.unwrap().size())
+        });
+        let mut on = |y: f32| {
+            let pixel = Vec2::new(pages.center().x, y);
+            let on = move |showing: panels::Showing, panel: Res<Panel>| showing.at(&panel, pixel);
+            app.world_mut().run_system_once(on).unwrap()
+        };
+        assert!(on(sheet.max.y - 5.0));
+        assert!(!on(sheet.max.y + 20.0));
     }
 
     #[test]
