@@ -3,11 +3,13 @@
     <Box/>
     <Box grow=true>
       <Text id="title" bold=true heading=H2/>
-      <Text id="folder" color=Muted font=Mono font_size=S/>
+      <Box id="folder" pressable=true focusable=true quiet=true radius=Px(4.0) align=Start><Text id="folder_path" color=Muted font=Mono font_size=S/></Box>
+      <TextInput id="folder_input" select_all_on_focus=true width=Fill background=Background border=Px(1.0) radius=Px(16.0) font=Mono font_size=S/>
     </Box>
     <Box id="new" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=Plus font_size=Px(18.0)/></Box>
     <Box id="close_chat" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=X font_size=Px(18.0)/></Box>
   </Box>
+  <Box id="folder_note" direction=Horizontal gap=S><Box/><Box grow=true><Text id="folder_note_text" font_size=S/></Box></Box>
   <Box id="messages" grow=true scroll=Vertical direction=Horizontal gap=S>
     <Box id="rows" grow=true gap=S/>
     <Box/>

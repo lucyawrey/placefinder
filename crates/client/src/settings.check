@@ -32,4 +32,5 @@ class Settings(
   immersive_key: String? = None
   fullscreen_key: String? = None
   chat_key: String? = None
+  chat_folder: String? = None
 )

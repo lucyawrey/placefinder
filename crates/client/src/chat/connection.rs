@@ -188,6 +188,11 @@ async fn connect(
         .await
 }
 
+/// What the agent is told besides its own instructions.
+const GUIDE: &str = "You are the agent built into Placefinder, a browser for 3D Places. A Place \
+    is a folder with a `place.con` file. Unless you're told otherwise, make each new Place in a \
+    new folder of its own, directly in your working directory.";
+
 async fn converse(
     to: &ConnectionTo<Agent>,
     folder: PathBuf,
@@ -200,7 +205,10 @@ async fn converse(
         .await?;
     // Without this, Claude Code runs the commands that settings in the folder name, and a Place's
     // folder may be someone else's.
-    let options = json!({ "claudeCode": { "options": { "settingSources": ["user"] } } });
+    let options = json!({
+        "claudeCode": { "options": { "settingSources": ["user"] } },
+        "systemPrompt": { "append": GUIDE },
+    });
     let session = to
         .send_request(NewSessionRequest::new(folder).meta(options.as_object().cloned()))
         .block_task()

@@ -47,6 +47,7 @@ struct File {
     immersive_key: Option<String>,
     fullscreen_key: Option<String>,
     chat_key: Option<String>,
+    chat_folder: Option<PathBuf>,
 }
 
 /// The address the Home button goes to.
@@ -127,6 +128,8 @@ pub struct Settings {
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
     pub look_speed: LookSpeed,
+    #[cfg_attr(not(feature = "agent-chat"), expect(dead_code))]
+    pub chat_folder: Option<PathBuf>,
     pub saving: Saving,
 }
 
@@ -360,6 +363,7 @@ fn from_file(file: File, path: &Path) -> Settings {
         vr: file.vr,
         immersive: Immersive(file.immersive),
         vr_preview: VrPreview(file.vr_preview),
+        chat_folder: file.chat_folder,
         saving: Saving::default(),
         look_speed: LookSpeed(length("look_speed", file.look_speed, 1.0)),
         keybinds: keybinds(
