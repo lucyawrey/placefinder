@@ -72,10 +72,11 @@ impl Plugin for UiPlugin {
             .add_systems(PostUpdate, select_from_end.before(EditableTextSystems))
             .add_systems(
                 PostUpdate,
-                selection::highlight.after(UiSystems::PostLayout),
+                (selection::drag, selection::highlight)
+                    .chain()
+                    .after(UiSystems::PostLayout),
             )
             .add_observer(selection::press)
-            .add_observer(selection::drag)
             .add_observer(selection::copy)
             .add_observer(note_press)
             .add_observer(undo_press)

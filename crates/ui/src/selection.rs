@@ -7,12 +7,12 @@ use bevy::clipboard::Clipboard;
 use bevy::ecs::system::SystemParam;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input_focus::FocusedInput;
-use bevy::picking::pointer::PointerButton;
+use bevy::picking::pointer::{PointerButton, PointerId, PointerLocation, PointerPressState};
 use bevy::prelude::*;
 use bevy::text::{
     ComputedTextBlock, EditableText, TextCursorStyle, TextLayoutInfo, TextReadWriteMode,
 };
-use bevy::ui_widgets::Button as Pressable;
+use bevy::ui_widgets::{Button as Pressable, ScrollArea};
 
 use crate::element::Kind;
 use crate::plugin::{Drawn, Draws, UiRoot};
@@ -25,9 +25,26 @@ pub(crate) struct Selection(Option<Selected>);
 struct Selected {
     /// The selectable element it's in.
     area: Entity,
-    /// Where the press was and where it was dragged to: a text, and a byte in its words.
-    from: (Entity, usize),
-    to: (Entity, usize),
+    /// What was pressed, and what it was dragged to.
+    from: Piece,
+    to: Piece,
+    /// Whether it grows by whole words, after a double-click.
+    words: bool,
+    /// The pointer that's still dragging it.
+    pointer: Option<PointerId>,
+}
+
+/// A text and the bytes of a word in it, or of no more than a place between two characters.
+type Piece = (Entity, Range<usize>);
+
+/// How far a drag past the edge scrolls each second, for each pixel it's past it.
+const SCROLL: f32 = 8.0;
+
+struct Character {
+    bytes: Range<usize>,
+    place: Rect,
+    starts_word: bool,
+    ends_line: bool,
 }
 
 #[derive(SystemParam)]
@@ -73,34 +90,36 @@ impl Texts<'_, '_> {
             .collect()
     }
 
-    /// The text nearest to a pointer, and the place in its words.
-    fn at(&self, area: Entity, pointer: Vec2) -> Option<(Entity, usize)> {
+    /// The word nearest to a pointer, or only the nearest place between two characters.
+    fn at(&self, area: Entity, pointer: Vec2, word: bool) -> Option<Piece> {
         let near = |text: Entity| {
-            let (block, node, transform, target) = self.laid_out.get(text).ok()?;
+            let (_, node, transform, target) = self.laid_out.get(text).ok()?;
             let point = pointer * target.scale_factor() / self.scale.0;
             let point = transform.try_inverse()?.transform_point2(point);
             let content = node.content_box();
             let away = (point - point.clamp(content.min, content.max)).abs();
-            Some((away, text, byte_at(block, point - content.min)))
+            Some((away, text, point - content.min))
         };
-        (self.within(area).into_iter().filter_map(near))
-            .min_by(|(a, ..), (b, ..)| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)))
-            .map(|(_, text, byte)| (text, byte))
+        let (_, text, point) = (self.within(area).into_iter().filter_map(near))
+            .min_by(|(a, ..), (b, ..)| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)))?;
+        let (block, ..) = self.laid_out.get(text).ok()?;
+        Some((text, bytes_at(block, point, word)))
     }
 
     /// Which part of each text is selected, in reading order.
     fn selected(&self, selection: &Selection) -> Vec<(Entity, Range<usize>)> {
-        let Some(Selected { area, from, to }) = &selection.0 else {
+        let Some(Selected { area, from, to, .. }) = &selection.0 else {
             return Vec::new();
         };
         let texts = self.within(*area);
-        let place = |(text, byte): (Entity, usize)| {
-            Some((texts.iter().position(|&other| other == text)?, byte))
+        let place = |(text, bytes): &Piece| {
+            let at = texts.iter().position(|other| other == text)?;
+            Some(((at, bytes.start), (at, bytes.end)))
         };
-        let (Some(from), Some(to)) = (place(*from), place(*to)) else {
+        let (Some(from), Some(to)) = (place(from), place(to)) else {
             return Vec::new();
         };
-        let (first, last) = (from.min(to), from.max(to));
+        let (first, last) = (from.0.min(to.0), from.1.max(to.1));
         (first.0..=last.0)
             .map(|at| {
                 let start = if at == first.0 { first.1 } else { 0 };
@@ -151,8 +170,8 @@ fn collect(tree: &Tree, id: Id, texts: &mut Vec<Id>) {
     }
 }
 
-/// The bytes each character takes, where it is, and whether it ends the line, line by line.
-fn characters(block: &ComputedTextBlock) -> Vec<Vec<(Range<usize>, Rect, bool)>> {
+/// A text's characters, line by line.
+fn characters(block: &ComputedTextBlock) -> Vec<Vec<Character>> {
     (block.buffer().lines())
         .map(|line| {
             let metrics = line.metrics();
@@ -160,11 +179,14 @@ fn characters(block: &ComputedTextBlock) -> Vec<Vec<(Range<usize>, Rect, bool)>>
             let mut characters = Vec::new();
             for run in line.runs() {
                 for cluster in run.visual_clusters() {
-                    let start = x;
+                    let left = x;
                     x += cluster.advance();
-                    let place =
-                        Rect::new(start, metrics.block_min_coord, x, metrics.block_max_coord);
-                    characters.push((cluster.text_range(), place, cluster.is_hard_line_break()));
+                    characters.push(Character {
+                        bytes: cluster.text_range(),
+                        place: Rect::new(left, metrics.block_min_coord, x, metrics.block_max_coord),
+                        starts_word: cluster.is_word_boundary(),
+                        ends_line: cluster.is_hard_line_break(),
+                    });
                 }
             }
             characters
@@ -172,27 +194,36 @@ fn characters(block: &ComputedTextBlock) -> Vec<Vec<(Range<usize>, Rect, bool)>>
         .collect()
 }
 
-/// The byte nearest to a point in a text.
-fn byte_at(block: &ComputedTextBlock, point: Vec2) -> usize {
+/// The bytes of the word nearest to a point in a text, or the place between two characters.
+fn bytes_at(block: &ComputedTextBlock, point: Vec2, word: bool) -> Range<usize> {
     let lines = characters(block);
     let line = (lines.iter())
-        .take_while(|line| {
-            line.first()
-                .is_some_and(|(_, place, _)| place.min.y <= point.y)
-        })
+        .take_while(|line| (line.first()).is_some_and(|c| c.place.min.y <= point.y))
         .last()
         .or(lines.first());
-    let mut byte = 0;
-    for (at, (bytes, place, ends)) in line.into_iter().flatten().enumerate() {
-        if at == 0 {
-            byte = bytes.start;
-        }
-        if *ends || point.x < place.center().x {
-            break;
-        }
-        byte = bytes.end;
+    let Some(first) = line.and_then(|line| line.first()) else {
+        return 0..0;
+    };
+    let on = || line.into_iter().flatten().take_while(|c| !c.ends_line);
+    if !word {
+        let byte = (on().take_while(|c| c.place.center().x <= point.x).last())
+            .map_or(first.bytes.start, |c| c.bytes.end);
+        return byte..byte;
     }
-    byte
+    let byte = (on().find(|c| point.x < c.place.max.x))
+        .or(on().last())
+        .map_or(first.bytes.start, |c| c.bytes.start);
+    let all = || lines.iter().flatten();
+    let edges = || {
+        all()
+            .filter(|c| c.starts_word || c.ends_line)
+            .map(|c| c.bytes.start)
+    };
+    let start = edges().filter(|&edge| edge <= byte).max().unwrap_or(0);
+    let end = (edges().filter(|&edge| edge > byte).min())
+        .or(all().map(|c| c.bytes.end).max())
+        .unwrap_or(start);
+    start..end
 }
 
 /// Where a part of a text is, with one box for each line.
@@ -200,8 +231,8 @@ fn boxes(block: &ComputedTextBlock, part: &Range<usize>) -> Vec<Rect> {
     (characters(block).into_iter())
         .filter_map(|line| {
             (line.into_iter())
-                .filter(|(bytes, ..)| bytes.start >= part.start && bytes.end <= part.end)
-                .map(|(_, place, _)| place)
+                .filter(|c| c.bytes.start >= part.start && c.bytes.end <= part.end)
+                .map(|c| c.place)
                 .reduce(|a, b| a.union(b))
         })
         .collect()
@@ -222,23 +253,67 @@ pub(crate) fn press(
         .chain(parents.iter_ancestors(press.entity))
         .take_while(|&entity| !pressable.contains(entity))
         .find(|&entity| texts.selectable(entity));
+    let words = press.count > 1;
     selection.0 = area.and_then(|area| {
-        let from = texts.at(area, press.pointer.position)?;
+        let from = texts.at(area, press.pointer.position, words)?;
         Some(Selected {
             area,
+            to: from.clone(),
             from,
-            to: from,
+            words,
+            pointer: Some(press.pointer.id),
         })
     });
 }
 
-pub(crate) fn drag(drag: On<PointerDrag>, texts: Texts, mut selection: ResMut<Selection>) {
-    if drag.button == PointerButton::Primary
-        && let Some(selected) = &mut selection.0
-        && selected.area == drag.entity
-        && let Some(to) = texts.at(selected.area, drag.pointer.position)
+/// Selects up to where the pointer is, and scrolls while it's past the edge of what scrolls. It asks
+/// for the pointer each frame, since a drag's events end when what was pressed is redrawn.
+pub(crate) fn drag(
+    texts: Texts,
+    pointers: Query<(&PointerId, &PointerLocation, &PointerPressState)>,
+    parents: Query<&ChildOf>,
+    mut scrolled: Query<
+        (
+            &mut ScrollPosition,
+            &ComputedNode,
+            &UiGlobalTransform,
+            &ComputedUiRenderTargetInfo,
+        ),
+        With<ScrollArea>,
+    >,
+    time: Res<Time>,
+    mut selection: ResMut<Selection>,
+) {
+    let Some((selected, id)) = (selection.0.as_mut()).and_then(|s| s.pointer.map(|id| (s, id)))
+    else {
+        return;
+    };
+    let pointer = pointers.iter().find(|(other, ..)| **other == id);
+    let Some((location, state)) = pointer.and_then(|(_, at, state)| Some((at.location()?, state)))
+    else {
+        selected.pointer = None;
+        return;
+    };
+    let mut at = location.position;
+    let area = (parents.iter_ancestors(selected.area)).find(|&e| scrolled.contains(e));
+    if let Some((mut scroll, node, transform, target)) = area.and_then(|e| scrolled.get_mut(e).ok())
     {
+        let scale = target.scale_factor() / texts.scale.0;
+        let shown = Rect::from_center_size(transform.translation / scale, node.size() / scale);
+        // Not what's scrolled out of view.
+        at = at.clamp(shown.min, shown.max);
+        let past = location.position.y - at.y;
+        if past != 0.0 {
+            let furthest = (node.content_size().y - node.size().y) * node.inverse_scale_factor();
+            let to = scroll.y + past * SCROLL * time.delta_secs();
+            scroll.y = to.clamp(0.0, furthest.max(0.0));
+        }
+    }
+    if let Some(to) = texts.at(selected.area, at, selected.words) {
         selected.to = to;
+    }
+    if !state.is_primary_pressed() {
+        selected.pointer = None;
     }
 }
 
@@ -311,30 +386,26 @@ pub(crate) fn highlight(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy::camera::NormalizedRenderTarget;
     use bevy::ecs::system::RunSystemOnce;
-    use bevy::picking::backend::HitData;
-    use bevy::picking::events::Pointer;
-    use bevy::picking::pointer::{Location, PointerId};
+    use bevy::picking::pointer::{Location, PointerAction, PointerInput};
     use bevy::render::RenderPlugin;
     use bevy::render::settings::WgpuSettings;
+    use bevy::time::TimeUpdateStrategy;
     use bevy::window::{PrimaryWindow, WindowRef};
     use bevy::winit::WinitPlugin;
 
     use super::*;
-    use crate::element::{Direction, Element};
+    use crate::read::read;
     use crate::theme::Theme;
 
-    fn text(words: &str) -> Element {
-        Element {
-            text: words.into(),
-            ..Element::new(Kind::Text)
-        }
-    }
+    const PRESS: PointerAction = PointerAction::Press(PointerButton::Primary);
+    const RELEASE: PointerAction = PointerAction::Release(PointerButton::Primary);
 
-    /// Two lines, a list item beside its bullet, a button, and a last line, with the entities that
-    /// draw the first and the last.
-    fn page() -> (App, Entity, Entity) {
+    /// Shows a page, with the entities that draw its texts `first` and `last`.
+    fn page(source: &str) -> (App, Entity, Entity) {
         let mut app = App::new();
         app.add_plugins((
             DefaultPlugins
@@ -352,102 +423,80 @@ mod tests {
                 .disable::<bevy::gilrs::GilrsPlugin>()
                 .disable::<bevy::log::LogPlugin>(),
             crate::UiPlugin,
-        ));
+        ))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+            20,
+        )));
         app.finish();
         app.cleanup();
         app.world_mut().spawn(Camera2d);
-        let mut tree = Tree::new(Element {
-            selectable: true,
-            ..Element::new(Kind::Box)
-        });
-        let top = tree.root();
-        let first = tree.append(top, text("one "));
-        tree.append(
-            first,
-            Element {
-                text: "twö\nthree".into(),
-                bold: Some(true),
-                ..Element::new(Kind::Span)
-            },
-        );
-        let row = tree.append(
-            top,
-            Element {
-                direction: Some(Direction::Horizontal),
-                ..Element::new(Kind::Box)
-            },
-        );
-        tree.append(row, text("•"));
-        tree.append(row, text("item"));
-        let button = tree.append(
-            top,
-            Element {
-                pressable: true,
-                ..Element::new(Kind::Box)
-            },
-        );
-        tree.append(button, text("button"));
-        let last = tree.append(top, text("last"));
-        let root = app.world_mut().spawn((
-            Node {
-                width: percent(100),
-                ..default()
-            },
-            UiRoot {
-                tree,
-                theme: Theme::default(),
-                assets: String::new(),
-                tab_group: 0,
-                see_through: false,
-            },
-        ));
-        let root = root.id();
+        let tree = read("page.cml", source).unwrap();
+        let [first, last] = ["first", "last"].map(|id| tree.find(id).unwrap());
+        let node = Node {
+            width: percent(100),
+            ..default()
+        };
+        let ui = UiRoot {
+            tree,
+            theme: Theme::default(),
+            assets: String::new(),
+            tab_group: 0,
+            see_through: false,
+        };
+        let root = app.world_mut().spawn((node, ui)).id();
         (0..4).for_each(|_| app.update());
         let drawn = app.world().get::<Drawn>(root).unwrap();
         let (first, last) = (drawn.entity(first).unwrap(), drawn.entity(last).unwrap());
         (app, first, last)
     }
 
-    /// A point just inside a text's first or last line, at its left or far past its right end.
-    fn point(app: &App, text: Entity, right: bool, bottom: bool) -> Vec2 {
+    fn lines() -> (App, Entity, Entity) {
+        page(
+            "<Box selectable=true>
+  <Text id=\"first\"><Span text=\"one \"/><Span bold=true>twö</Span><Break/><Span>three</Span></Text>
+  <Box direction=Horizontal><Text>•</Text><Text>item</Text></Box>
+  <Box pressable=true><Text>button</Text></Box>
+  <Text id=\"last\">last</Text>
+</Box>",
+        )
+    }
+
+    /// A point just inside a text's first or last line, from its left side or its right.
+    fn point(app: &App, text: Entity, x: f32, bottom: bool) -> Vec2 {
         let node = app.world().get::<ComputedNode>(text).unwrap();
         let center = app.world().get::<UiGlobalTransform>(text).unwrap();
         let half = node.size() / 2.0;
         center.translation
             + vec2(
-                if right { half.x + 500.0 } else { -half.x },
+                if x < 0.0 { half.x + x } else { x - half.x },
                 if bottom { half.y - 2.0 } else { 2.0 - half.y },
             )
     }
 
-    /// Drags from a point in `text` to another, and says what copying takes.
-    fn select(app: &mut App, text: Entity, from: Vec2, to: Vec2) -> String {
+    fn point_at(app: &mut App, position: Vec2, actions: &[PointerAction]) {
         let mut windows = app
             .world_mut()
             .query_filtered::<Entity, With<PrimaryWindow>>();
         let window = windows.single(app.world()).unwrap();
         let target = WindowRef::Primary.normalize(Some(window)).unwrap();
-        let pointer = |position| {
-            let target = NormalizedRenderTarget::Window(target);
-            Pointer::new(PointerId::Mouse, Location { target, position })
-        };
-        app.world_mut().trigger(PointerPress {
-            entity: text,
-            pointer: pointer(from),
-            button: PointerButton::Primary,
-            hit: HitData::new(window, 0.0, None, None),
-            count: 1,
-        });
-        app.world_mut().trigger(PointerDrag {
-            entity: text,
-            pointer: pointer(to),
-            button: PointerButton::Primary,
-            distance: to - from,
-            delta: to - from,
-        });
-        app.update();
+        let target = NormalizedRenderTarget::Window(target);
+        let location = Location { target, position };
+        for action in [&[PointerAction::Move { delta: Vec2::ONE }], actions].concat() {
+            let input = PointerInput::new(PointerId::Mouse, location.clone(), action);
+            app.world_mut().write_message(input);
+            app.update();
+        }
+    }
+
+    fn copied(app: &mut App) -> String {
         let copied = |texts: Texts, selection: Res<Selection>| texts.copied(&selection);
         app.world_mut().run_system_once(copied).unwrap()
+    }
+
+    fn select(app: &mut App, from: Vec2, to: Vec2) -> String {
+        point_at(app, from, &[PRESS]);
+        point_at(app, to, &[RELEASE]);
+        copied(app)
     }
 
     fn marked(app: &App, text: Entity) -> usize {
@@ -457,25 +506,61 @@ mod tests {
 
     #[test]
     fn dragging_selects_text_across_elements_but_not_in_buttons() {
-        let (mut app, first, last) = page();
+        let (mut app, first, last) = lines();
         let (start, end) = (
-            point(&app, first, false, false),
-            point(&app, last, true, true),
+            point(&app, first, 1.0, false),
+            point(&app, last, -1.0, true),
         );
         let all = "one twö\nthree\n• item\nlast";
-        assert_eq!(select(&mut app, first, start, end), all);
+        assert_eq!(select(&mut app, start, end), all);
         assert_eq!((marked(&app, first), marked(&app, last)), (2, 1));
-        assert_eq!(select(&mut app, last, end, start), all, "backwards");
+        assert_eq!(select(&mut app, end, start), all, "backwards");
     }
 
     #[test]
     fn a_line_is_selected_without_its_line_break_and_a_click_selects_nothing() {
-        let (mut app, first, _) = page();
-        let start = point(&app, first, false, false);
-        let line_end = point(&app, first, true, false);
-        assert_eq!(select(&mut app, first, start, line_end), "one twö");
+        let (mut app, first, _) = lines();
+        let (start, end) = (
+            point(&app, first, 1.0, false),
+            point(&app, first, -1.0, false),
+        );
+        assert_eq!(select(&mut app, start, end), "one twö");
         assert_eq!(marked(&app, first), 1);
-        assert_eq!(select(&mut app, first, start, start), "");
+        assert_eq!(select(&mut app, end, end), "");
         assert_eq!(marked(&app, first), 0);
+    }
+
+    #[test]
+    fn a_double_click_selects_a_word_and_dragging_on_adds_whole_words() {
+        let (mut app, first, last) = lines();
+        let word = point(&app, first, 12.0, false);
+        point_at(&mut app, word, &[PRESS, RELEASE, PRESS]);
+        assert_eq!(copied(&mut app), "one");
+        let below = point(&app, last, 2.0, true);
+        point_at(&mut app, below, &[RELEASE]);
+        assert_eq!(copied(&mut app), "one twö\nthree\n• item\nlast");
+        let past_the_end = point(&app, first, -1.0, false);
+        point_at(&mut app, past_the_end, &[PRESS, RELEASE, PRESS]);
+        assert_eq!(copied(&mut app), "twö");
+    }
+
+    #[test]
+    fn holding_a_drag_past_the_edge_scrolls_until_its_let_go() {
+        let rows: String = (0..40).map(|n| format!("<Text>row {n}</Text>")).collect();
+        let (mut app, first, last) = page(&format!(
+            "<Box height=Px(100.0) scroll=Vertical><Box selectable=true><Text id=\"first\">top</Text>{rows}<Text id=\"last\">end</Text></Box></Box>"
+        ));
+        let start = point(&app, first, 1.0, false);
+        point_at(&mut app, start, &[PRESS]);
+        point_at(&mut app, vec2(200.0, 200.0), &[]);
+        let some = copied(&mut app);
+        (0..10).for_each(|_| app.update());
+        let more = copied(&mut app);
+        assert!(more.len() > some.len() && !more.ends_with("end"), "{more}");
+        point_at(&mut app, vec2(200.0, 200.0), &[RELEASE]);
+        let let_go = copied(&mut app);
+        (0..10).for_each(|_| app.update());
+        assert_eq!(copied(&mut app), let_go);
+        assert_eq!(marked(&app, last), 0);
     }
 }

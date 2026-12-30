@@ -83,7 +83,7 @@ pub struct Element {
     pub lines: u32,
     /// Breaks a `Text`'s words that are too long for a line.
     pub break_words: bool,
-    /// Lets the text inside be selected with the mouse and copied, except in pressable elements.
+    /// Lets the text inside a `Box` be selected with the mouse and copied, except in what's pressable.
     pub selectable: bool,
     /// Fills a pressable element only while it's hovered or pressed.
     pub quiet: bool,

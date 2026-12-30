@@ -129,6 +129,7 @@ class Box: Element {
   let grow: Bool = false
   let pressable: Bool = false
   let focusable: Bool = false
+  let selectable: Bool = false
   let quiet: Bool = false
   let disabled: Bool = false
   let tooltip: String = ""

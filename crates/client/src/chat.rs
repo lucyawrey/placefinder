@@ -184,12 +184,10 @@ fn spawn(mut commands: Commands) {
             ("close_chat", Text::close_chat),
         ],
     );
-    let rows = find(&tree, "rows");
-    tree.update(rows, |e| e.selectable = true);
     let mode = find(&tree, "agent_mode");
     tree.update(mode, |e| e.icon = Some(IconName::ChevronDown));
     let panel = Panel {
-        rows,
+        rows: find(&tree, "rows"),
         chat: None,
         folder: PathBuf::new(),
         chosen: None,
