@@ -1255,6 +1255,7 @@ fn follow(
 mod tests {
     use std::time::{Duration, Instant};
 
+    use bevy::ecs::system::RunSystemOnce;
     use bevy::input::keyboard::Key;
     use bevy::input_focus::tab_navigation::NavAction;
     use bevy::ui_widgets::{MenuAction, MenuEvent};
@@ -1265,7 +1266,7 @@ mod tests {
     use crate::menu::MenuOpen;
     use crate::menu::tests::{escape, exploring_with};
     use crate::places::tests::{example, press_and_release, tap, travel};
-    use crate::top_bar::TopBar;
+    use crate::top_bar::{BOTTOM, Over, TopBar};
 
     /// An app in a Place that captures the mouse, with the chat just opened by its key.
     fn chatting(immersive: bool) -> App {
@@ -1430,6 +1431,21 @@ mod tests {
         });
         app.update();
         assert!(!state(&mut app).1);
+    }
+
+    #[test]
+    fn messages_scrolled_out_of_view_dont_stop_the_bar_from_moving_the_window() {
+        let mut app = chatting(false);
+        for _ in 0..12 {
+            say(&mut app, "hello");
+            run_until(&mut app, |panel| !panel.working);
+        }
+        (0..3).for_each(|_| app.update());
+        let blocked = |window: Single<&Window>, over: Over| {
+            // Between the bar's pieces, over the copy buttons.
+            (0..BOTTOM as u32).any(|y| over.control(&window, Vec2::new(233.0, y as f32)))
+        };
+        assert!(!app.world_mut().run_system_once(blocked).unwrap());
     }
 
     #[test]

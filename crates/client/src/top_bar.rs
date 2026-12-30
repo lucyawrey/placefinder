@@ -1,6 +1,6 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy::ui::UiGlobalTransform;
+use bevy::ui::{CalculatedClip, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use place::Text;
 use ui::{Drawn, Element, IconName, Id, Kind, Tree, UiRoot};
@@ -231,7 +231,15 @@ pub struct Over<'w, 's> {
     // One with a camera of its own is on the headset's panel.
     roots:
         Query<'w, 's, (&'static UiRoot, &'static Drawn, &'static Pieces), Without<UiTargetCamera>>,
-    nodes: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform)>,
+    nodes: Query<
+        'w,
+        's,
+        (
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+            Option<&'static CalculatedClip>,
+        ),
+    >,
 }
 
 impl Over<'_, '_> {
@@ -269,6 +277,9 @@ impl Over<'_, '_> {
         drawn
             .entity(id)
             .and_then(|e| self.nodes.get(e).ok())
-            .is_some_and(|(node, transform)| node.contains_point(*transform, point))
+            .is_some_and(|(node, transform, clip)| {
+                node.contains_point(*transform, point)
+                    && clip.is_none_or(|clip| clip.contains_point(point))
+            })
     }
 }
