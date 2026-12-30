@@ -24,7 +24,7 @@ use std::f32::consts::PI;
 use std::sync::Arc;
 use ui::{Event, EventKind, UiRoot};
 
-use crate::controllers::{Controller, ControllersPlugin, INDEX, MOTION, TOUCH, VIVE};
+use crate::controllers::{Controller, ControllersPlugin, INDEX, MOTION, Names, TOUCH, VIVE};
 use crate::loading::{Loading, loading};
 use crate::panels::{self, Panel};
 use crate::places::{Arrived, Status, Travel};
@@ -1151,9 +1151,9 @@ fn remind(
     if !pushed && !actions.select.iter().any(|s| pressed(s, &session)) {
         return;
     }
-    if let Some(button) = controllers.iter().find_map(Controller::menu_button) {
+    if let Some(profile) = controllers.iter().find_map(Controller::profile) {
         *said = true;
-        toasts.write(Toast::OpenPanel(button));
+        toasts.write(Toast::OpenPanel(Names::new(profile).menu));
     }
 }
 
