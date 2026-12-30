@@ -1,3 +1,4 @@
+use bevy::input_focus::InputFocus;
 use bevy::picking::pointer::{PointerButton, PointerInput};
 use bevy::prelude::*;
 use bevy::render::sync_world::RenderEntity;
@@ -1239,6 +1240,8 @@ fn point(
     mut laser: ResMut<Laser>,
     mut panel: ResMut<Panel>,
     mut pointer: MessageWriter<PointerInput>,
+    showing: panels::Showing,
+    mut focus: ResMut<InputFocus>,
     collision: Res<Collision>,
     player: Single<&Transform, With<Player>>,
     root: Single<&Transform, With<XrTrackingRoot>>,
@@ -1270,7 +1273,9 @@ fn point(
             hit = quads
                 .get(panel.quad)
                 .ok()
-                .and_then(|quad| panels::hit(quad, aim.translation, *aim.forward()));
+                .and_then(|quad| panels::hit(quad, aim.translation, *aim.forward()))
+                // A drag goes on past the edge of what it began on.
+                .filter(|(pixel, _)| panel.pressed().is_some() || showing.at(&panel, *pixel));
             if let Some((_, distance)) = hit {
                 reach = distance;
             } else if let Collision::Built(world) = &*collision {
@@ -1302,6 +1307,10 @@ fn point(
     let (select, squeeze) = (&actions.select[laser.hand], &actions.squeeze[laser.hand]);
     if pressed(select, &session) {
         panel.press(PointerButton::Primary, &mut pointer);
+        if panel.open && !laser.on_panel {
+            // As a click beside it does in the window, this closes a right-click menu.
+            focus.clear();
+        }
     } else if pressed(squeeze, &session) {
         panel.press(PointerButton::Secondary, &mut pointer);
     } else if !held(
