@@ -898,7 +898,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn count<C: Component>(app: &mut App) -> usize {
+    pub(crate) fn count<C: Component>(app: &mut App) -> usize {
         app.world_mut().query::<&C>().iter(app.world()).count()
     }
 
@@ -1373,7 +1373,7 @@ pub(crate) mod tests {
 
     /// Runs `ticks` ticks of the player's movement, one a frame, once there's ground to walk on.
     /// Returns where their feet were after each.
-    fn ticks(app: &mut App, ticks: usize) -> Vec<Vec3> {
+    pub(crate) fn ticks(app: &mut App, ticks: usize) -> Vec<Vec3> {
         run_until_solid(app);
         let tick = Time::<Fixed>::default().timestep();
         app.insert_resource(TimeUpdateStrategy::ManualDuration(tick));
@@ -1399,7 +1399,7 @@ pub(crate) mod tests {
 
     #[test]
     fn players_move_by_the_rules_of_the_place_theyre_in() {
-        let museum = ruled("museum", "speed = 1.5, jump_height = 0.0, locked = true");
+        let museum = ruled("museum", "speed = 1.5, jump_height = 0.0, lock = Locked");
         let mut app = walking_app();
         let near = |a: f32, b: f32| (a - b).abs() < 0.05;
         assert!(near(walks(&mut app, &museum), 1.5));
@@ -1412,14 +1412,14 @@ pub(crate) mod tests {
         assert_eq!(app.world().resource::<Movement>().0.speed, 4.0);
     }
 
-    fn player(app: &mut App) -> (Mode, Vec3) {
+    pub(crate) fn player(app: &mut App) -> (Mode, Vec3) {
         let mut player = app.world_mut().query::<&Player>();
         let player = player.single(app.world()).unwrap();
         (player.mode(), player.feet())
     }
 
     /// Puts the player's feet at `feet` in `mode`.
-    fn put(app: &mut App, feet: Vec3, mode: Mode) {
+    pub(crate) fn put(app: &mut App, feet: Vec3, mode: Mode) {
         let mut players = app.world_mut().query::<(&mut Transform, &mut Player)>();
         players.single_mut(app.world_mut()).unwrap().1.fly(false);
         match mode {
@@ -1537,7 +1537,7 @@ pub(crate) mod tests {
     #[test]
     fn nobody_flies_in_a_locked_place() {
         let mut app = walking_app();
-        travel(&mut app, &ruled("no-flying", "locked = true"));
+        travel(&mut app, &ruled("no-flying", "lock = Locked"));
         ticks(&mut app, 1);
         for key in [KeyCode::KeyF, KeyCode::KeyV] {
             tap(&mut app, key);
@@ -1578,7 +1578,7 @@ pub(crate) mod tests {
         assert_eq!(open, (Mode::Noclip, 1.9));
         let in_headset = through("fly-headset", "", "", Mode::Noclip, 0.9, true);
         assert_eq!(in_headset, open);
-        let locked = "capture_mouse = true\nmovement = (locked = true)";
+        let locked = "capture_mouse = true\nmovement = (lock = Locked)";
         // Under the floor, only a named Portal could let someone in.
         for (name, place, end) in [
             ("fly-locked", locked, ""),

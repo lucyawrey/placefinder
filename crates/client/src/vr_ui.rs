@@ -271,7 +271,7 @@ fn show_menu(
     show_on(&mut ui.tree, "portals", enter.0);
     let flies = player.is_some_and(|player| player.mode() != Mode::Walking);
     show_on(&mut ui.tree, "flying", flies);
-    let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked);
+    let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked());
     let flying = find(&ui.tree, "flying");
     change(&mut ui.tree, flying, |e| {
         e.disabled = locked;
@@ -331,6 +331,8 @@ mod tests {
     use bevy::window::{CursorGrabMode, CursorOptions};
     use bevy_mod_xr::session::XrState;
     use ui::Drawn;
+
+    use place::Lock;
 
     use super::*;
     use crate::bookmarks::Bookmarks;
@@ -542,7 +544,7 @@ mod tests {
         press::<PanelMenu>(&mut app, "flying");
         assert_eq!(mode(&mut app), Mode::Walking);
         let mut status = app.world_mut().resource_mut::<Status>();
-        status.current.as_mut().unwrap().manifest.movement.locked = true;
+        status.current.as_mut().unwrap().manifest.movement.lock = Lock::Locked;
         app.update();
         let mut menus = app.world_mut().query_filtered::<&UiRoot, With<PanelMenu>>();
         let tree = &menus.single(app.world()).unwrap().tree;

@@ -35,6 +35,7 @@ pub enum Toast {
     /// Opening the headset's menu, with the button it names.
     OpenPanel(&'static str),
     MovementLocked,
+    TeleportingLocked,
 }
 
 impl Toast {
@@ -42,6 +43,7 @@ impl Toast {
         match self {
             Toast::OpenMenu | Toast::OpenPanel(_) => Text::menu_hint,
             Toast::MovementLocked => Text::flying_locked,
+            Toast::TeleportingLocked => Text::teleporting_locked,
         }
     }
 
@@ -50,7 +52,7 @@ impl Toast {
         match self {
             Toast::OpenMenu => Some("Esc"),
             Toast::OpenPanel(button) => Some(button),
-            Toast::MovementLocked => None,
+            Toast::MovementLocked | Toast::TeleportingLocked => None,
         }
     }
 }
@@ -135,7 +137,7 @@ pub fn show(
             Toast::OpenPanel(_) => {
                 !immersive.in_headset() || panel.is_some_and(|panel| panel.shows_menu())
             }
-            Toast::MovementLocked => false,
+            Toast::MovementLocked | Toast::TeleportingLocked => false,
         };
         if done || *left <= 0.0 {
             *showing = None;
@@ -179,6 +181,8 @@ mod tests {
 
     use bevy::time::TimeUpdateStrategy;
 
+    use place::Lock;
+
     use super::*;
     use crate::menu::tests::{escape, exploring};
     use crate::places::Status;
@@ -211,7 +215,7 @@ mod tests {
         assert_eq!(shown(&mut app), None);
         let mut status = app.world_mut().resource_mut::<Status>();
         let current = status.current.as_mut().unwrap();
-        current.manifest.movement.locked = true;
+        current.manifest.movement.lock = Lock::Locked;
         tap(&mut app, KeyCode::KeyV);
         assert_eq!(shown(&mut app).as_deref(), Some(Text::flying_locked.get()));
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs(6)));

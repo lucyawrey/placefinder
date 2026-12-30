@@ -156,7 +156,7 @@ fn answer(
                 ignore_lock,
             } => {
                 let breaks_rules = position.is_some() || fly == Some(true);
-                if breaks_rules && current.manifest.movement.locked && !ignore_lock {
+                if breaks_rules && current.manifest.movement.locked() && !ignore_lock {
                     _ = reply.send(Err(Text::mcp_locked.get().into()));
                     continue;
                 }
@@ -496,7 +496,7 @@ mod tests {
     #[test]
     fn a_locked_place_keeps_the_player_unless_the_lock_is_ignored() {
         let (mut app, port) = mcp_app();
-        load(&mut app, port, &ruled("mcp-locked", "locked = true"));
+        load(&mut app, port, &ruled("mcp-locked", "lock = Locked"));
         let start = player(&mut app);
         let to =
             |ignore| json!({ "position": [1, 0, 1], "look_at": [5, 1, 1], "ignore_lock": ignore });

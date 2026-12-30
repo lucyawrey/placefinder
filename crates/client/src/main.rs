@@ -39,6 +39,7 @@ mod steady;
 mod suggestions;
 mod theme;
 mod toasts;
+mod teleport;
 mod top_bar;
 mod views;
 mod vr;
@@ -155,6 +156,7 @@ fn main() {
     app.insert_resource(settings.enter);
     app.insert_resource(settings.immersive);
     app.insert_resource(settings.vr_preview);
+    app.insert_resource(settings.vr_movement);
     app.insert_resource(settings.smooth_turning);
     let mut last = last_place::LastPlace::read(settings.start_at_last_place);
     let target = match address {

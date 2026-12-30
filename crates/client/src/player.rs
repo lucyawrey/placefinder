@@ -261,7 +261,7 @@ struct SceneSpawned;
 
 /// On a Place's root: its collision world, kept while it's loaded.
 #[derive(Component)]
-pub struct Solids(Arc<motor::World>);
+pub struct Solids(pub Arc<motor::World>);
 
 #[derive(Component)]
 pub struct Eye;
@@ -324,7 +324,7 @@ fn place_on_arrival(
     movement.0 = rules(&arrived.manifest.movement);
     let (transform, player) = &mut *player;
     // Without the mouse captured or a headset, no control could stop it.
-    let locked = arrived.manifest.movement.locked;
+    let locked = arrived.manifest.movement.locked();
     let steers = arrived.manifest.capture_mouse || session_running(headset);
     let flies_on = arrived.crossing.is_some() && steers && !locked;
     let lands = player.mode != Mode::Walking && !flies_on;
@@ -364,12 +364,16 @@ fn place_on_arrival(
         pose.feet.y = pose.feet.y.clamp(foot, foot + movement.0.jump_height);
         pose.velocity.y = pose.velocity.y.min(0.0);
     }
+    let landing = arrived.crossing.and_then(|c| c.landing);
+    if let Some(landing) = landing {
+        pose.feet = landing;
+    }
     // Drawn partway through a tick, which a crossing carries on with.
     let turn = Quat::from_rotation_y(pose.yaw - player.yaw);
     let tick = [player.previous, player.state.feet].map(|at| turn * (at - transform.translation));
     player.arrive(transform, &pose, arrival(None, None).feet);
     if let Ok(Solids(world)) = solids.get(arrived.root) {
-        if arrived.crossing.is_some() && !lands {
+        if arrived.crossing.is_some() && !lands && landing.is_none() {
             player.previous += tick[0];
             player.state.feet += tick[1];
         }
@@ -379,7 +383,7 @@ fn place_on_arrival(
 }
 
 /// The usual settings, with a Place's own values in place of them.
-fn rules(own: &manifest::Movement) -> Settings {
+pub fn rules(own: &manifest::Movement) -> Settings {
     let usual = Settings::default();
     let or = |own: Option<f64>, usual| own.map_or(usual, |v| v as f32);
     Settings {
@@ -574,7 +578,7 @@ fn read_input(
         let locked = status
             .current
             .as_ref()
-            .is_some_and(|c| c.manifest.movement.locked);
+            .is_some_and(|c| c.manifest.movement.locked());
         if locked && (pressed.just(Action::Fly) || pressed.just(Action::Noclip)) {
             toasts.write(Toast::MovementLocked);
         }

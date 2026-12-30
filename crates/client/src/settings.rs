@@ -22,6 +22,7 @@ struct File {
     vr: bool,
     immersive: bool,
     vr_preview: bool,
+    vr_movement: VrMovement,
     smooth_turning: bool,
     portal_load_distance: Option<f32>,
     opened_portal_distance: Option<f32>,
@@ -86,6 +87,25 @@ impl Immersive {
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct VrPreview(pub bool);
 
+/// What the sticks do in VR, besides turning.
+#[derive(Resource, Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+pub enum VrMovement {
+    Walk,
+    /// With the left stick, in place of walking.
+    Teleport,
+    /// The left stick walks, and the right one teleports.
+    #[default]
+    Both,
+}
+
+impl VrMovement {
+    pub const ALL: [(&str, VrMovement); 3] = [
+        ("Walk", VrMovement::Walk),
+        ("Teleport", VrMovement::Teleport),
+        ("Both", VrMovement::Both),
+    ];
+}
+
 /// Whether the stick turns the player smoothly in VR, not in steps.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct SmoothTurning(pub bool);
@@ -127,6 +147,7 @@ pub struct Settings {
     pub vr: bool,
     pub immersive: Immersive,
     pub vr_preview: VrPreview,
+    pub vr_movement: VrMovement,
     pub smooth_turning: SmoothTurning,
     pub portals: PortalDistances,
     pub panels: PanelSizes,
@@ -152,6 +173,11 @@ impl Saving {
 
     pub fn flag(&mut self, field: &str, value: bool) {
         self.save(field, &value.to_string());
+    }
+
+    /// One of an enum's values.
+    pub fn choice(&mut self, field: &str, value: &str) {
+        self.save(field, value);
     }
 
     /// Keeps one decimal.
@@ -365,6 +391,7 @@ fn from_file(file: File, path: &Path) -> Settings {
         vr: file.vr,
         immersive: Immersive(file.immersive),
         vr_preview: VrPreview(file.vr_preview),
+        vr_movement: file.vr_movement,
         smooth_turning: SmoothTurning(file.smooth_turning),
         saving: Saving::default(),
         look_speed: LookSpeed(length("look_speed", file.look_speed, 1.0)),
@@ -544,6 +571,18 @@ mod tests {
             ),
             "// Mine\nfly_key = \"G\"\n  home = \"C:\\\\a\" // work\nmenu_panel_width = 0.9"
         );
+    }
+
+    #[test]
+    fn how_to_move_in_vr_is_saved_and_read_back() {
+        let mut saving = settings_from("vr-movement", None).saving;
+        assert_eq!(settings_from("vr-both", None).vr_movement, VrMovement::Both);
+        for (name, movement) in VrMovement::ALL {
+            saving.choice("vr_movement", name);
+            assert_eq!(saving.problem, None);
+            let read = read_from(saving.path.as_ref().unwrap());
+            assert_eq!(read.vr_movement, movement);
+        }
     }
 
     #[test]

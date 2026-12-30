@@ -73,8 +73,25 @@ pub struct Movement {
     pub gravity: Option<f64>,
     /// Metres.
     pub jump_height: Option<f64>,
+    pub lock: Lock,
+}
+
+impl Movement {
     /// Whether the client keeps visitors to these rules, and from moving in other ways.
-    pub locked: bool,
+    pub fn locked(&self) -> bool {
+        self.lock != Lock::Open
+    }
+}
+
+/// How closely the client keeps visitors to a Place's `Movement`.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub enum Lock {
+    #[default]
+    Open,
+    /// No flying, and teleporting only to where walking and jumping lead.
+    Locked,
+    /// `Locked`, with no teleporting.
+    Strict,
 }
 
 /// What a Portal is from behind.

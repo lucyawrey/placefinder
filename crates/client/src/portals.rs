@@ -132,6 +132,8 @@ pub struct Crossing {
     pub out: Option<Transform>,
     /// The Portal, if its destination showed through it.
     pub seen_through: Option<Entity>,
+    /// Where the feet land in the destination, for a teleport through the Portal.
+    pub landing: Option<Vec3>,
 }
 
 /// Where and how the player stands on arrival.
@@ -748,6 +750,37 @@ fn hold_off(
     }
 }
 
+fn into(portal: &Portal, crossing: Crossing) -> Travel {
+    Travel {
+        from_portal: true,
+        crossing: Some(Crossing {
+            out: portal.out,
+            ..crossing
+        }),
+        ..Travel::to(portal.target.clone())
+    }
+}
+
+/// A teleport through a Portal from `from`'s side: to `landing`, or as if stepping in at `point`.
+pub fn teleport(
+    portal: &Portal,
+    at: &Transform,
+    [from, point]: [Vec3; 2],
+    yaw: f32,
+    landing: Option<Vec3>,
+) -> Travel {
+    let mut crossing = crossing(at, portal.half_size, point, yaw, Vec3::ZERO);
+    crossing.offset.y = -portal.half_size.y;
+    crossing.offset.z = BARELY * -side(at, from);
+    into(
+        portal,
+        Crossing {
+            landing,
+            ..crossing
+        },
+    )
+}
+
 fn enter(
     loading: Res<Loading>,
     gates: Gates,
@@ -788,15 +821,8 @@ fn enter(
             let mut crossing = crossing(&entrance, portal.half_size, feet, yaw, velocity);
             // Rounding mustn't leave an eye that barely crossed on the side it came from.
             crossing.offset.z = crossing.offset.z.abs().max(BARELY) * -side(&entrance, last);
-            travel.write(Travel {
-                from_portal: true,
-                crossing: Some(Crossing {
-                    out: portal.out,
-                    seen_through: (gate == Gate::Open).then_some(entity),
-                    ..crossing
-                }),
-                ..Travel::to(portal.target.clone())
-            });
+            crossing.seen_through = (gate == Gate::Open).then_some(entity);
+            travel.write(into(portal, crossing));
         }
     }
 }

@@ -23,6 +23,12 @@ enum LoadDistance {
   Unlimited
 }
 
+enum Lock {
+  Open
+  Locked
+  Strict
+}
+
 class Portal(
   target: String
   center: (Float, Float, Float)
@@ -45,7 +51,7 @@ class Movement(
   speed: Float? = None
   gravity: Float? = None
   jump_height: Float? = None
-  locked: Bool = false
+  lock: Lock = Lock.Open
 )
 
 class Place(

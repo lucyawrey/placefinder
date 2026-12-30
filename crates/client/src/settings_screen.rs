@@ -15,7 +15,7 @@ use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
     EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances, Saving, SmoothTurning,
-    VrPreview,
+    VrMovement, VrPreview,
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
@@ -34,6 +34,7 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<PortalDistances>()
             .init_resource::<Keybinds>()
             .init_resource::<VrPreview>()
+            .init_resource::<VrMovement>()
             .init_resource::<SmoothTurning>()
             .init_resource::<LookSpeed>()
             .init_resource::<MenuOpen>()
@@ -96,6 +97,10 @@ fn read() -> Tree {
     for (id, text) in [
         ("mode_name", Text::window_modes),
         ("enter_name", Text::what_enter_does),
+        ("moving_name", Text::how_you_move),
+        ("move_walk", Text::move_walk),
+        ("move_teleport", Text::move_teleport),
+        ("move_both", Text::move_both),
         ("turning_name", Text::how_you_turn),
         ("turn_steps", Text::turn_in_steps),
         ("turn_smooth", Text::turn_smoothly),
@@ -245,9 +250,10 @@ fn act(
     mut home: ResMut<Home>,
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
-    (mut immersive, mut preview, mut smooth, mut look, mut binds): (
+    (mut immersive, mut preview, mut moving, mut smooth, mut look, mut binds): (
         ResMut<Immersive>,
         ResMut<VrPreview>,
+        ResMut<VrMovement>,
         ResMut<SmoothTurning>,
         ResMut<LookSpeed>,
         ResMut<Keybinds>,
@@ -277,6 +283,15 @@ fn act(
             EventKind::Change(Value::Bool(on)) => {
                 last.turn(*on);
                 saving.flag(id, *on);
+            }
+            EventKind::Change(value) if id == "moving" => {
+                let chosen = VrMovement::ALL
+                    .iter()
+                    .find(|(name, _)| *name == value.text());
+                if let Some((name, chosen)) = chosen {
+                    *moving = *chosen;
+                    saving.choice("vr_movement", name);
+                }
             }
             EventKind::Change(value) if id == "turning" => {
                 smooth.0 = value.text() == "smooth";
@@ -363,9 +378,11 @@ fn act(
             _ => {
                 preview.0 = false;
                 panels.menu = PanelSizes::default().menu;
+                *moving = VrMovement::default();
                 smooth.0 = false;
                 fields.extend([
                     "vr_preview",
+                    "vr_movement",
                     "smooth_turning",
                     "menu_panel_width",
                     "menu_panel_distance",
@@ -409,7 +426,12 @@ fn show(
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
-    (preview, smooth, look): (Res<VrPreview>, Res<SmoothTurning>, Res<LookSpeed>),
+    (preview, moving, smooth, look): (
+        Res<VrPreview>,
+        Res<VrMovement>,
+        Res<SmoothTurning>,
+        Res<LookSpeed>,
+    ),
     distances: Res<PortalDistances>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
@@ -471,7 +493,7 @@ fn show(
         });
     }
 
-    let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked);
+    let locked = (status.current.as_ref()).is_some_and(|c| c.manifest.movement.locked());
     let mode = player.mode();
     let in_vr = in_vr(headset.as_ref().map(Res::clone));
     let in_headset = session_running(headset);
@@ -526,6 +548,10 @@ fn show(
     }
     set("start_at_last_place", &|e| e.checked = last.on);
     set("vr_preview", &|e| e.checked = preview.0);
+    set("moving", &|e| {
+        let name = (VrMovement::ALL.iter()).find(|(_, m)| m == &*moving);
+        e.value = Value::Text(name.unwrap().0.into());
+    });
     set("turning", &|e| {
         let how = if smooth.0 { "smooth" } else { "steps" };
         e.value = Value::Text(how.into());
