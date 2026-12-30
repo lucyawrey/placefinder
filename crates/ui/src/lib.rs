@@ -6,6 +6,7 @@ mod params;
 mod plugin;
 mod read;
 mod screen;
+mod selection;
 mod theme;
 mod tree;
 

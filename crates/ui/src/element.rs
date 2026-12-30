@@ -83,6 +83,8 @@ pub struct Element {
     pub lines: u32,
     /// Breaks a `Text`'s words that are too long for a line.
     pub break_words: bool,
+    /// Lets the text inside be selected with the mouse and copied, except in pressable elements.
+    pub selectable: bool,
     /// Fills a pressable element only while it's hovered or pressed.
     pub quiet: bool,
     /// Shown when it's hovered for a moment, and its accessible name if it has no words.
@@ -94,7 +96,7 @@ pub struct Element {
     pub grow: bool,
     /// Shows a `Select`'s items side by side instead of in a list that opens.
     pub row: bool,
-    /// An `Icon`'s, or one before an `Item`'s text in a `row`.
+    /// An `Icon`'s, one before an `Item`'s text in a `row`, or one after a `Select`'s text.
     pub icon: Option<IconName>,
     pub heading: Option<Heading>,
     pub pressable: bool,

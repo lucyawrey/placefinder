@@ -28,6 +28,7 @@ use crate::element::{
     self, Align, Direction, Element, Justify, Kind, Length, Position, Scroll, Space, Value,
 };
 use crate::icon;
+use crate::selection::{self, Selection};
 use crate::theme::Theme;
 use crate::tree::{Id, Tree};
 
@@ -46,6 +47,8 @@ impl Plugin for UiPlugin {
             .add_message::<Event>()
             .init_resource::<LastPress>()
             .init_resource::<Dragged>()
+            .init_resource::<Selection>()
+            .init_resource::<UiScale>()
             .add_systems(Startup, icon::load)
             .add_systems(
                 PostUpdate,
@@ -67,6 +70,13 @@ impl Plugin for UiPlugin {
                     .before(VisibilitySystems::VisibilityPropagate),
             )
             .add_systems(PostUpdate, select_from_end.before(EditableTextSystems))
+            .add_systems(
+                PostUpdate,
+                selection::highlight.after(UiSystems::PostLayout),
+            )
+            .add_observer(selection::press)
+            .add_observer(selection::drag)
+            .add_observer(selection::copy)
             .add_observer(note_press)
             .add_observer(undo_press)
             .add_observer(right_click)
@@ -298,6 +308,7 @@ impl Shape {
             Shape::Select => {
                 let label = part(Node::default());
                 let popup = part(Node::default());
+                let icon = part(hidden());
                 let below = |side| PopoverPlacement {
                     side,
                     align: PopoverAlign::Start,
@@ -313,7 +324,7 @@ impl Shape {
                         window_margin: theme.space(Space::S),
                     },
                 ));
-                vec![label, popup]
+                vec![label, popup, icon]
             }
         }
     }
@@ -845,23 +856,9 @@ fn draw_parts(
             ));
         }
         Shape::Choice => {
-            let glyph = element.icon.map(|i| i.glyph());
-            let icon = match glyph {
-                Some(_) => Node::default(),
-                None => hidden(),
-            };
-            let (font, color) = words;
-            commands.entity(drawing.parts[0]).insert((
-                icon,
-                Text::new(glyph.unwrap_or_default()),
-                TextFont {
-                    font: FontSource::family(icon::FAMILY),
-                    weight: FontWeight::NORMAL,
-                    ..font.clone()
-                },
-                *color,
-                LineHeight::RelativeToFont(1.0),
-            ));
+            commands
+                .entity(drawing.parts[0])
+                .insert(icon_part(element, words));
             commands
                 .entity(drawing.parts[1])
                 .insert((Text::new(element.text.clone()), words.clone()));
@@ -870,6 +867,9 @@ fn draw_parts(
             commands
                 .entity(drawing.parts[0])
                 .insert((Text::new(chosen_text(tree, id)), words.clone()));
+            commands
+                .entity(drawing.parts[2])
+                .insert(icon_part(element, words));
             commands.entity(drawing.parts[1]).insert((
                 Node {
                     position_type: PositionType::Absolute,
@@ -889,6 +889,22 @@ fn draw_parts(
         }
         Shape::Plain | Shape::Scroll(_) => {}
     }
+}
+
+/// The icon beside an element's text.
+fn icon_part(element: &Element, (font, color): &(TextFont, TextColor)) -> impl Bundle {
+    let glyph = element.icon.map(|i| i.glyph());
+    (
+        glyph.map_or(hidden(), |_| Node::default()),
+        Text::new(glyph.unwrap_or_default()),
+        TextFont {
+            font: FontSource::family(icon::FAMILY),
+            weight: FontWeight::NORMAL,
+            ..font.clone()
+        },
+        *color,
+        LineHeight::RelativeToFont(1.0),
+    )
 }
 
 fn hidden() -> Node {
@@ -1044,6 +1060,9 @@ fn node(element: &Element, theme: &Theme) -> Node {
         Kind::Toggle if element.text.is_empty() => (Direction::Horizontal, None, Align::Center),
         Kind::Toggle => (Direction::Horizontal, Some(Space::S), Align::Center),
         Kind::Select if element.row => (Direction::Horizontal, None, Align::Stretch),
+        Kind::Select if element.icon.is_some() => {
+            (Direction::Horizontal, Some(Space::Xs), Align::Center)
+        }
         _ => (Direction::Vertical, None, Align::Stretch),
     };
     let default_radius = match element.kind {

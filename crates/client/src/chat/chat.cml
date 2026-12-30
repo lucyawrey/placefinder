@@ -21,10 +21,7 @@
       <TextInput id="text" lines=6 background=Clear radius=Px(12.0)/>
     </Box>
     <Box direction=Horizontal align=Center justify=Between>
-      <Box>
-        <Box id="mode_arrow" position=Absolute right=Px(8.0) top=Px(9.0)><Icon icon=ChevronDown color=Muted font_size=Px(14.0)/></Box>
-        <Select id="agent_mode" width=Px(168.0) background=Clear color=Muted font_size=S/>
-      </Box>
+      <Select id="agent_mode" background=Clear color=Muted font_size=S/>
       <Box id="send" pressable=true focusable=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center>
         <Box id="send_arrow"><Icon icon=ArrowUp font_size=Px(18.0)/></Box>
         <Box id="stop_square" width=Px(10.0) height=Px(10.0) background=Foreground radius=Px(2.0)/>

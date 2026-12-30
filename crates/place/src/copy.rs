@@ -155,6 +155,7 @@ texts! {
     send_message,
     stop_agent,
     copy_message,
+    copy_code,
     asks_command,
     asks_file,
     asks_tool,

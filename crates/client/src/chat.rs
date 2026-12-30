@@ -184,8 +184,12 @@ fn spawn(mut commands: Commands) {
             ("close_chat", Text::close_chat),
         ],
     );
+    let rows = find(&tree, "rows");
+    tree.update(rows, |e| e.selectable = true);
+    let mode = find(&tree, "agent_mode");
+    tree.update(mode, |e| e.icon = Some(IconName::ChevronDown));
     let panel = Panel {
-        rows: find(&tree, "rows"),
+        rows,
         chat: None,
         folder: PathBuf::new(),
         chosen: None,
@@ -481,14 +485,24 @@ impl Panel {
         if message.blocks.is_empty() {
             return tree.remove(message.holder);
         }
+        for (block, id) in &message.blocks {
+            if let Block::Code(code) = block {
+                let corner = tree.children(*id)[1];
+                self.add_copy(tree, corner, code.clone(), Text::copy_code);
+            }
+        }
         let row = tree.append(message.holder, across());
+        self.add_copy(tree, row, message.text, Text::copy_message);
+    }
+
+    fn add_copy(&mut self, tree: &mut Tree, holder: Id, copied: String, tooltip: Text) {
         let copy = tree.append(
-            row,
+            holder,
             Element {
                 pressable: true,
                 focusable: true,
                 quiet: true,
-                tooltip: Text::copy_message.get().into(),
+                tooltip: tooltip.get().into(),
                 width: Some(Length::Px(32.0)),
                 height: Some(Length::Px(32.0)),
                 radius: Some(Space::Px(16.0)),
@@ -498,7 +512,7 @@ impl Panel {
             },
         );
         tree.append(copy, icon(IconName::Copy, Token::Muted));
-        self.copies.insert(copy, (message.text, None));
+        self.copies.insert(copy, (copied, None));
     }
 
     fn add_step(&mut self, tree: &mut Tree, call: ToolCall) {
@@ -856,8 +870,24 @@ fn append_block(tree: &mut Tree, holder: Id, block: &Block) -> Id {
             row
         }
         Block::Code(code) => {
-            let id = tree.append(holder, code_box());
-            tree.append(id, words(code));
+            let id = tree.append(
+                holder,
+                Element {
+                    direction: Some(Direction::Horizontal),
+                    ..code_box()
+                },
+            );
+            let code = Element {
+                grow: true,
+                ..words(code)
+            };
+            tree.append(id, code);
+            // For its copy button, which is taller than a line but doesn't make the box taller.
+            let corner = Element {
+                justify: Some(Justify::Center),
+                ..room(32.0, 19.0)
+            };
+            tree.append(id, corner);
             id
         }
     }
@@ -1217,7 +1247,6 @@ fn show(
         e.hidden = !modes;
         e.value = Value::Text(panel.mode.clone());
     });
-    set("mode_arrow", &|e| e.hidden = !modes);
     let working = panel.working;
     let ready = (panel.chat.is_some() || !panel.talked) && !blank;
     set("send", &|e| {
