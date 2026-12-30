@@ -155,10 +155,7 @@ fn main() {
     app.insert_resource(settings.portals);
     app.insert_resource(settings.keybinds);
     app.insert_resource(settings.look_speed);
-    #[cfg(feature = "agent-chat")]
-    if let Some(folder) = settings.chat_folder {
-        app.insert_resource(chat::ChatFolder(folder));
-    }
+    app.insert_resource(settings.chat_folder);
     app.insert_resource(settings.saving);
     app.insert_resource(settings.enter);
     app.insert_resource(settings.immersive);

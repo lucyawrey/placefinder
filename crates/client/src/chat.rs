@@ -28,11 +28,11 @@ use crate::menu::{self, MenuOpen};
 use crate::mouse_capture::{ChatOpen, grab_cursor};
 use crate::nav::{change, find, read, set_tooltips};
 use crate::places::Status;
-use crate::settings::Saving;
+use crate::settings::{ChatFolder, shown_folder, typed_folder};
 use crate::sheets::{self, OpenSheet};
 use crate::suggestions::short;
 use crate::theme::green_islands;
-use crate::toasts::{self, Toast};
+use crate::toasts::{self, Toast, Toasts};
 use crate::top_bar::{HEIGHT, Pieces};
 use crate::window_mode::{self, Buttons, IsImmersive, show_on};
 use connection::{Approval, Chat, Said};
@@ -45,26 +45,16 @@ impl Plugin for ChatPlugin {
         app.init_resource::<Agent>()
             .init_resource::<ChatFolder>()
             .init_resource::<ChatOpen>()
-            .add_systems(Startup, spawn)
+            .add_systems(Startup, (spawn, spawn_box))
             .add_systems(
                 Update,
-                (act, close, listen, show, follow)
+                (act, close, listen, show, show_box, follow)
                     .chain()
                     .after(window_mode::act)
                     .before(menu::keep)
                     .before(grab_cursor)
                     .before(toasts::show),
             );
-    }
-}
-
-/// The folder that holds the person's own Places.
-#[derive(Resource)]
-pub struct ChatFolder(pub PathBuf);
-
-impl Default for ChatFolder {
-    fn default() -> Self {
-        ChatFolder(home().join("Placefinder"))
     }
 }
 
@@ -239,31 +229,95 @@ fn folder(status: &Status, own: &Path) -> PathBuf {
         .unwrap_or_else(|| own.into())
 }
 
-fn home() -> PathBuf {
-    std::env::home_dir().unwrap_or_default()
+/// On the box that stands for the chat while it's closed in browser mode.
+#[derive(Component)]
+struct ChatBox;
+
+/// How far the box and the help messages over it are from the window's bottom, in logical pixels.
+const BOX_BOTTOM: f32 = 24.0;
+const OVER_BOX: f32 = BOX_BOTTOM + 44.0 + 12.0;
+
+fn spawn_box(mut commands: Commands) {
+    let tree = read("box.cml", include_str!("chat/box.cml"));
+    commands.spawn((
+        Name::new("Chat box"),
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: px(BOX_BOTTOM),
+            width: percent(100),
+            justify_content: JustifyContent::Center,
+            display: Display::None,
+            ..default()
+        },
+        // Over the page, and under the menu and the sheets.
+        GlobalZIndex(1),
+        ZIndex(-1),
+        Pickable::IGNORE,
+        Pieces(vec![tree.root()]),
+        UiRoot {
+            tree,
+            theme: green_islands(),
+            assets: String::new(),
+            tab_group: 0,
+            see_through: true,
+        },
+        ChatBox,
+    ));
 }
 
-/// The folder a typed path means: `~` is the home folder, and nothing is the default.
-fn typed_folder(text: &str) -> Option<PathBuf> {
-    let default = ChatFolder::default().0;
-    let text = text.trim();
-    let path = match text.strip_prefix('~') {
-        _ if text.is_empty() => return Some(default),
-        Some("") => home(),
-        Some(rest) if rest.starts_with(std::path::is_separator) => home().join(&rest[1..]),
-        _ => text.into(),
+fn show_box(
+    chat_box: Single<(&mut UiRoot, &mut Node), (With<ChatBox>, Without<Toasts>)>,
+    mut toasts: Query<&mut Node, With<Toasts>>,
+    panel: Single<&Panel>,
+    open: Res<ChatOpen>,
+    immersive: IsImmersive,
+) {
+    let (mut ui, mut node) = chat_box.into_inner();
+    let shown = panel.boxed(&open, &immersive);
+    let display = if shown { Display::Flex } else { Display::None };
+    if node.display != display {
+        node.display = display;
+        for mut toasts in &mut toasts {
+            toasts.padding.bottom = match shown {
+                true => px(OVER_BOX),
+                false => Toasts::node().padding.bottom,
+            };
+        }
+    }
+    let news = panel.unseen || !panel.cards.is_empty();
+    let text = match () {
+        () if !panel.cards.is_empty() => Text::agent_asks,
+        () if panel.working => Text::agent_works,
+        () if panel.unseen => Text::agent_done,
+        () => Text::chat_hint,
     };
-    (path.is_absolute() && (path.is_dir() || path == default)).then_some(path)
+    let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
+        let id = find(&ui.tree, id);
+        change(&mut ui.tree, id, to);
+    };
+    set("box", &|e| {
+        e.border_color = Some(if news { Token::Accent } else { Token::Line });
+    });
+    set("box_icon", &|e| e.color = news.then_some(Token::Accent));
+    set("box_text", &|e| {
+        e.text = text.get().into();
+        e.color = (!news).then_some(Token::Muted);
+    });
 }
 
 impl Panel {
+    /// Whether the box stands for the chat.
+    fn boxed(&self, open: &ChatOpen, immersive: &IsImmersive) -> bool {
+        self.talked && !open.0 && !immersive.on() && !immersive.in_headset()
+    }
+
     /// Where the next conversation works.
     fn next_folder(&self, status: &Status, own: &ChatFolder) -> PathBuf {
         (self.chosen.clone()).unwrap_or_else(|| folder(status, &own.0))
     }
 
-    /// Ends the conversation and starts another.
-    fn start(&mut self, tree: &mut Tree, agent: &Agent, folder: PathBuf) {
+    /// Ends the conversation. The next one's agent starts once something is typed.
+    fn clear(&mut self, tree: &mut Tree, folder: PathBuf) {
         self.ending.end(self.chat.take());
         for row in tree.children(self.rows).to_vec() {
             tree.remove(row);
@@ -274,6 +328,10 @@ impl Panel {
         self.cards.clear();
         self.copies.clear();
         self.folder = folder;
+    }
+
+    fn start(&mut self, tree: &mut Tree, agent: &Agent, folder: PathBuf) {
+        self.clear(tree, folder);
         if let Err(e) = std::fs::create_dir_all(&self.folder) {
             let error = Text::agent_failed.fill(&[("error", &e)]);
             return self.problem(tree, error);
@@ -889,15 +947,14 @@ struct Around<'w> {
 /// Does what's pressed or typed asks for.
 fn act(
     mut events: MessageReader<Event>,
-    bars: Query<&UiRoot, (With<Buttons>, Without<Panel>)>,
+    bars: Query<&UiRoot, (Or<(With<Buttons>, With<ChatBox>)>, Without<Panel>)>,
     panel: Single<(Entity, &mut UiRoot, &Drawn, &mut Panel)>,
     agent: Res<Agent>,
     status: Res<Status>,
     time: Res<Time<Real>>,
     mut clipboard: ResMut<Clipboard>,
     mut inputs: Query<&mut EditableText>,
-    mut own: ResMut<ChatFolder>,
-    mut saving: ResMut<Saving>,
+    own: Res<ChatFolder>,
     mut around: Around,
 ) {
     let (root, mut ui, drawn, mut panel) = panel.into_inner();
@@ -905,7 +962,8 @@ fn act(
     for event in events.read() {
         if let Ok(bar) = bars.get(event.root) {
             let pressed = event.kind == EventKind::Activate;
-            if !pressed || bar.tree.element(event.element).id != "chat" {
+            let id = bar.tree.element(event.element).id.as_str();
+            if !pressed || !["chat", "box"].contains(&id) {
                 continue;
             }
             around.open.0 = !around.open.0;
@@ -914,10 +972,6 @@ fn act(
                 continue;
             }
             (around.sheet.0, around.menu.0) = (None, false);
-            if panel.chat.is_none() && !panel.talked {
-                let folder = panel.next_folder(&status, &own);
-                panel.start(&mut ui.tree, &agent, folder);
-            }
         } else if event.root != root || !ui.tree.contains(event.element) {
             continue;
         } else {
@@ -926,6 +980,14 @@ fn act(
             let mut typed = None;
             match (&event.kind, id.as_str()) {
                 (EventKind::Submit(text), "text") => typed = Some(text.clone()),
+                (EventKind::Change(Value::Text(text)), "text") => {
+                    let untouched = panel.chat.is_none() && tree.children(panel.rows).is_empty();
+                    if untouched && !text.trim().is_empty() {
+                        let folder = panel.next_folder(&status, &own);
+                        panel.start(tree, &agent, folder);
+                    }
+                    continue;
+                }
                 (EventKind::Change(Value::Text(mode)), "agent_mode") => {
                     panel.mode = mode.clone();
                     if let Some(chat) = &panel.chat {
@@ -939,7 +1001,7 @@ fn act(
                 }
                 (EventKind::Activate, "new" | "start_next") => {
                     let folder = panel.next_folder(&status, &own);
-                    panel.start(tree, &agent, folder);
+                    panel.clear(tree, folder);
                 }
                 (EventKind::Activate, "folder") => {
                     if let Some(input) = drawn.entity(find(tree, "folder_input")) {
@@ -952,14 +1014,9 @@ fn act(
                         panel.missing = Some(text.clone());
                         continue;
                     };
-                    match folder == ChatFolder::default().0 {
-                        true => saving.forget(&["chat_folder"]),
-                        false => saving.text("chat_folder", &folder.to_string_lossy()),
-                    }
-                    own.0 = folder.clone();
                     panel.chosen = Some(folder.clone());
                     if !panel.talked && panel.folder != folder {
-                        panel.start(tree, &agent, folder);
+                        panel.clear(tree, folder);
                     }
                 }
                 (EventKind::Activate, "close_chat") => {
@@ -976,7 +1033,8 @@ fn act(
             if let Some(typed) = typed {
                 // The player may have gone elsewhere since it opened.
                 let here = panel.next_folder(&status, &own);
-                if !panel.talked && panel.chat.is_some() && panel.folder != here {
+                let elsewhere = panel.chat.is_none() || panel.folder != here;
+                if !panel.talked && elsewhere && !typed.trim().is_empty() {
                     panel.start(tree, &agent, here);
                 }
                 if panel.send(tree, &typed) {
@@ -1039,7 +1097,9 @@ fn show(
     if shown {
         panel.unseen = !panel.cards.is_empty();
     }
-    if let Some(news) = panel.news.take().filter(|_| !shown) {
+    // The box says it itself.
+    let quiet = shown || panel.boxed(&open, &immersive);
+    if let Some(news) = panel.news.take().filter(|_| !quiet) {
         toasts.write(news);
     }
     for mut bar in &mut bars {
@@ -1080,11 +1140,11 @@ fn show(
     };
     set("title", &|e| e.hidden = editing);
     set("folder", &|e| e.hidden = editing);
-    set("folder_path", &|e| e.text = shown_folder(&folder));
+    set("folder_path", &|e| e.text = end_of(&folder));
     set("folder_input", &|e| {
         e.hidden = !editing;
         if !editing {
-            e.value = Value::Text(from_home(&folder));
+            e.value = Value::Text(shown_folder(&folder));
         }
         e.border_color = Some(match missing {
             true => Token::Danger,
@@ -1094,7 +1154,7 @@ fn show(
     let note = match &panel.chosen {
         _ if missing => Some(Text::chat_folder_missing.get().into()),
         Some(next) if panel.talked && *next != folder => {
-            Some(Text::chat_folder_next.fill(&[("folder", &shown_folder(next))]))
+            Some(Text::chat_folder_next.fill(&[("folder", &end_of(next))]))
         }
         _ => None,
     };
@@ -1114,7 +1174,7 @@ fn show(
     });
     set("mode_arrow", &|e| e.hidden = !modes);
     let working = panel.working;
-    let ready = panel.chat.is_some() && !blank;
+    let ready = (panel.chat.is_some() || !panel.talked) && !blank;
     set("send", &|e| {
         e.disabled = !working && !ready;
         e.background = Some(match ready && !working {
@@ -1131,18 +1191,9 @@ fn show(
     set("stop_square", &|e| e.hidden = !working);
 }
 
-/// The folder's path, from the home folder if it's in it.
-fn from_home(folder: &Path) -> String {
-    let path = match folder.strip_prefix(home()) {
-        Ok(inside) => Path::new("~").join(inside),
-        Err(_) => folder.into(),
-    };
-    path.display().to_string()
-}
-
 /// The end of the folder's path.
-fn shown_folder(folder: &Path) -> String {
-    let path = from_home(folder);
+fn end_of(folder: &Path) -> String {
+    let path = shown_folder(folder);
     let extra = path.chars().count().saturating_sub(LONGEST_FOLDER);
     match extra {
         0 => path,
@@ -1238,10 +1289,27 @@ mod tests {
 
     /// The help message that shows, if one does.
     fn toast(app: &mut App) -> Option<String> {
-        let mut roots = (app.world_mut()).query_filtered::<&UiRoot, With<toasts::Toasts>>();
+        let mut roots = (app.world_mut()).query_filtered::<&UiRoot, With<Toasts>>();
         let tree = &roots.single(app.world()).unwrap().tree;
         let text = tree.element(find(tree, "toast_text")).text.clone();
         (!tree.element(find(tree, "toast")).hidden).then_some(text)
+    }
+
+    /// What the box says, if it shows.
+    fn boxed(app: &mut App) -> Option<String> {
+        let mut boxes = (app.world_mut()).query_filtered::<(&UiRoot, &Node), With<ChatBox>>();
+        let (ui, node) = boxes.single(app.world()).unwrap();
+        let text = ui.tree.element(find(&ui.tree, "box_text")).text.clone();
+        (node.display != Display::None).then_some(text)
+    }
+
+    #[test]
+    fn a_new_conversation_starts_its_agent_once_something_is_typed() {
+        let mut app = chatting(false);
+        assert!(panel(&mut app).3.chat.is_none());
+        let input = find(&panel(&mut app).1.tree, "text");
+        send(&mut app, input, EventKind::Change(Value::Text("h".into())));
+        assert!(panel(&mut app).3.chat.is_some());
     }
 
     fn say(app: &mut App, text: &str) {
@@ -1324,25 +1392,36 @@ mod tests {
 
     #[test]
     fn the_agent_keeps_working_while_the_chat_is_closed_and_the_button_says_when_its_done() {
-        let mut app = chatting(false);
-        let (root, ui, ..) = panel(&mut app);
-        let (input, button) = (find(&ui.tree, "text"), find(&ui.tree, "close_chat"));
-        // In the same frame, so the agent can't finish before the chat closes.
-        app.world_mut().write_message(Event {
-            root,
-            element: input,
-            kind: EventKind::Submit("hello".into()),
-        });
-        send(&mut app, button, EventKind::Activate);
-        run_until(&mut app, |panel| !panel.working);
-        app.update();
-        assert!(app.should_exit().is_none());
-        assert!(dot(&mut app));
-        assert_eq!(toast(&mut app).as_deref(), Some(Text::agent_done.get()));
-        tap(&mut app, KeyCode::KeyG);
-        (0..2).for_each(|_| app.update());
-        assert!(!dot(&mut app));
-        assert_eq!(toast(&mut app), None);
+        for immersive in [false, true] {
+            let mut app = chatting(immersive);
+            let (root, ui, ..) = panel(&mut app);
+            let (input, button) = (find(&ui.tree, "text"), find(&ui.tree, "close_chat"));
+            // In the same frame, so the agent can't finish before the chat closes.
+            app.world_mut().write_message(Event {
+                root,
+                element: input,
+                kind: EventKind::Submit("hello".into()),
+            });
+            send(&mut app, button, EventKind::Activate);
+            run_until(&mut app, |panel| !panel.working);
+            app.update();
+            assert!(app.should_exit().is_none());
+            assert!(dot(&mut app));
+            let done = Some(Text::agent_done.get().to_owned());
+            let shown = (toast(&mut app), boxed(&mut app));
+            assert_eq!(
+                shown,
+                if immersive {
+                    (done, None)
+                } else {
+                    (None, done)
+                }
+            );
+            tap(&mut app, KeyCode::KeyG);
+            (0..2).for_each(|_| app.update());
+            assert!(!dot(&mut app));
+            assert_eq!((toast(&mut app), boxed(&mut app)), (None, None));
+        }
     }
 
     fn choose_folder(app: &mut App, path: &str) {
@@ -1381,7 +1460,7 @@ mod tests {
 
         choose_folder(&mut app, second.join("missing").to_str().unwrap());
         assert!(panel(&mut app).3.missing.is_some());
-        assert_eq!(app.world().resource::<ChatFolder>().0, *second);
+        assert_eq!(*app.world().resource::<ChatFolder>(), ChatFolder::default());
         for folder in &folders {
             std::fs::remove_dir(folder).unwrap();
         }

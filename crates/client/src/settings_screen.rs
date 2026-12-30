@@ -14,7 +14,8 @@ use crate::places::Status;
 use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
-    EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances, Saving, VrPreview,
+    ChatFolder, EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances, Saving,
+    VrPreview, shown_folder, typed_folder,
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
@@ -34,6 +35,7 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<Keybinds>()
             .init_resource::<VrPreview>()
             .init_resource::<LookSpeed>()
+            .init_resource::<ChatFolder>()
             .init_resource::<MenuOpen>()
             .add_message::<Fullscreen>()
             .add_systems(Startup, spawn)
@@ -74,6 +76,10 @@ pub struct SettingsScreen {
     editing: bool,
     /// What's wrong with the home address typed.
     bad_home: Option<String>,
+    /// Whether the chat's folder has focus.
+    editing_folder: bool,
+    /// Whether the folder typed isn't there.
+    bad_folder: bool,
 }
 
 /// The buttons that show and change keys: each action's first and second, and the id.
@@ -117,12 +123,15 @@ fn read() -> Tree {
         ("reload_label", Text::reload),
         ("fullscreen_label", Text::fullscreen),
         ("chat_label", Text::chat),
+        ("chat_folder_label", Text::default_chat_folder),
     ] {
         let id = find(&tree, id);
         tree.update(id, |e| e.text = text.get().into());
     }
-    let chat = find(&tree, "chat_row");
-    tree.update(chat, |e| e.hidden = !cfg!(feature = "agent-chat"));
+    for id in ["chat_row", "chat_folder_row"] {
+        let row = find(&tree, id);
+        tree.update(row, |e| e.hidden = !cfg!(feature = "agent-chat"));
+    }
     tree
 }
 
@@ -240,7 +249,7 @@ fn act(
     open: Res<OpenSheet>,
     mut focus: ResMut<InputFocus>,
     mut player: Single<&mut Player>,
-    mut home: ResMut<Home>,
+    (mut home, mut folder): (ResMut<Home>, ResMut<ChatFolder>),
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
     (mut immersive, mut preview, mut look, mut binds): (
@@ -256,6 +265,8 @@ fn act(
     let (root, ui, drawn, mut screen, list) = screen.into_inner();
     let typed_home = find(&ui.tree, "home");
     let mut new_home = None;
+    let typed_path = find(&ui.tree, "chat_folder");
+    let mut new_folder = None;
     let group = GROUPS[screen.group].0;
     screen.resetting =
         screen.resetting && drawn.entity(find(&ui.tree, &format!("reset_{group}"))) == focus.get();
@@ -279,6 +290,8 @@ fn act(
                 enter.turn(value.text() == "open", &mut saving);
             }
             EventKind::Change(_) if id == "home" => screen.bad_home = None,
+            EventKind::Change(_) if id == "chat_folder" => screen.bad_folder = false,
+            EventKind::Submit(text) if id == "chat_folder" => new_folder = Some(&**text),
             EventKind::Submit(text) => {
                 if list.picked().is_some() {
                     focus.clear();
@@ -338,7 +351,10 @@ fn act(
                 *home = Home::default();
                 *distances = PortalDistances::default();
                 screen.bad_home = None;
+                *folder = ChatFolder::default();
+                screen.bad_folder = false;
                 fields.extend([
+                    "chat_folder",
                     "immersive",
                     "start_at_last_place",
                     "enter_opens_portals",
@@ -378,6 +394,24 @@ fn act(
             Err(e) => screen.bad_home = Some(e.to_string()),
         }
     }
+    let editing_folder = drawn
+        .entity(typed_path)
+        .is_some_and(|e| focus.get() == Some(e));
+    if screen.editing_folder && !editing_folder {
+        new_folder = new_folder.or(Some(ui.tree.element(typed_path).value.text()));
+    }
+    screen.editing_folder = editing_folder;
+    if let Some(text) = new_folder {
+        let typed = typed_folder(text).map(ChatFolder);
+        screen.bad_folder = typed.is_none();
+        if let Some(typed) = typed.filter(|typed| *typed != *folder) {
+            match typed == ChatFolder::default() {
+                true => saving.forget(&["chat_folder"]),
+                false => saving.text("chat_folder", &typed.0.to_string_lossy()),
+            }
+            *folder = typed;
+        }
+    }
     if editing && !list.shown.is_empty() && keys.just_pressed(KeyCode::Escape) {
         // It only closes the list this time.
         keys.clear_just_pressed(KeyCode::Escape);
@@ -392,7 +426,7 @@ fn show(
     history: Res<History>,
     player: Single<&Player>,
     binds: Res<Keybinds>,
-    home: Res<Home>,
+    (home, folder): (Res<Home>, Res<ChatFolder>),
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
@@ -523,6 +557,11 @@ fn show(
             e.value = Value::Text(home.0.clone());
         }
     });
+    set("chat_folder", &|e| {
+        if !screen.editing_folder && !screen.bad_folder {
+            e.value = Value::Text(shown_folder(&folder.0));
+        }
+    });
     let typed = tree.element(find(tree, "home")).value.text();
     let offered = match screen.editing && typed == home.0 {
         true => homes(&status, &history, &home.0),
@@ -534,6 +573,7 @@ fn show(
         change(tree, id, to);
     };
     let (note, color) = match GROUPS[screen.group].0 {
+        "general" if screen.bad_folder => (Text::chat_folder_missing.get(), Token::Danger),
         "general" => (
             screen.bad_home.as_deref().unwrap_or_default(),
             Token::Danger,
@@ -824,6 +864,18 @@ mod tests {
         let (ui, drawn) = bars.single(app.world()).unwrap();
         let address = drawn.entity(find(&ui.tree, "address"));
         assert_eq!(app.world().resource::<InputFocus>().get(), address);
+    }
+
+    #[test]
+    fn a_chat_folder_that_isnt_there_isnt_kept() {
+        let mut app = opened("");
+        let folder = |app: &App| app.world().resource::<ChatFolder>().0.clone();
+        let here = std::env::current_dir().unwrap();
+        let typed = |path: &std::path::Path| EventKind::Submit(path.to_str().unwrap().into());
+        send(&mut app, "chat_folder", typed(&here));
+        assert_eq!(folder(&app), here);
+        send(&mut app, "chat_folder", typed(&here.join("missing")));
+        assert_eq!(folder(&app), here);
     }
 
     #[test]

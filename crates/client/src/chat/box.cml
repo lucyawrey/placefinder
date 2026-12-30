@@ -1,0 +1,5 @@
+<Box id="box" pressable=true focusable=true direction=Horizontal align=Center gap=S width=Px(380.0) height=Px(44.0) padding=Px(5.0) background=Surface border=Px(1.0) border_color=Line radius=Px(22.0) shadow=true>
+  <Box width=Px(3.0)/>
+  <Icon id="box_icon" icon=MessageSquare font_size=Px(18.0)/>
+  <Text id="box_text"/>
+</Box>

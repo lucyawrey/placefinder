@@ -50,6 +50,43 @@ struct File {
     chat_folder: Option<PathBuf>,
 }
 
+/// The folder that holds the person's own Places, where the agent chat works.
+#[derive(Resource, Debug, PartialEq)]
+pub struct ChatFolder(pub PathBuf);
+
+impl Default for ChatFolder {
+    fn default() -> Self {
+        ChatFolder(home_folder().join("Placefinder"))
+    }
+}
+
+fn home_folder() -> PathBuf {
+    std::env::home_dir().unwrap_or_default()
+}
+
+/// The folder a typed path means: `~` is the home folder, and nothing is `ChatFolder`'s default.
+/// `None` if it isn't there.
+pub fn typed_folder(text: &str) -> Option<PathBuf> {
+    let default = ChatFolder::default().0;
+    let text = text.trim();
+    let path = match text.strip_prefix('~') {
+        _ if text.is_empty() => return Some(default),
+        Some("") => home_folder(),
+        Some(rest) if rest.starts_with(std::path::is_separator) => home_folder().join(&rest[1..]),
+        _ => text.into(),
+    };
+    (path.is_absolute() && (path.is_dir() || path == default)).then_some(path)
+}
+
+/// The folder's path, from the home folder if it's in it.
+pub fn shown_folder(folder: &Path) -> String {
+    let path = match folder.strip_prefix(home_folder()) {
+        Ok(inside) => Path::new("~").join(inside),
+        Err(_) => folder.into(),
+    };
+    path.display().to_string()
+}
+
 /// The address the Home button goes to.
 #[derive(Resource)]
 pub struct Home(pub String);
@@ -128,8 +165,7 @@ pub struct Settings {
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
     pub look_speed: LookSpeed,
-    #[cfg_attr(not(feature = "agent-chat"), expect(dead_code))]
-    pub chat_folder: Option<PathBuf>,
+    pub chat_folder: ChatFolder,
     pub saving: Saving,
 }
 
@@ -363,7 +399,9 @@ fn from_file(file: File, path: &Path) -> Settings {
         vr: file.vr,
         immersive: Immersive(file.immersive),
         vr_preview: VrPreview(file.vr_preview),
-        chat_folder: file.chat_folder,
+        chat_folder: file
+            .chat_folder
+            .map_or_else(ChatFolder::default, ChatFolder),
         saving: Saving::default(),
         look_speed: LookSpeed(length("look_speed", file.look_speed, 1.0)),
         keybinds: keybinds(
