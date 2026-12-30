@@ -37,7 +37,8 @@ pub enum ReadError {
     NoScript(String),
     /// A component that holds itself, directly or through others.
     HoldsItself(String),
-    TooManyElements,
+    /// More elements than the number it gives, once components are filled in.
+    TooManyElements(usize),
 }
 
 /// Reads a `.cml` file, checked against `ui.check`, into a tree.
@@ -206,7 +207,7 @@ impl<'a> Builder<'a> {
                 .try_for_each(|item| self.add(parent, item, user));
         }
         self.elements_left =
-            (self.elements_left.checked_sub(1)).ok_or(ReadError::TooManyElements)?;
+            (self.elements_left.checked_sub(1)).ok_or(ReadError::TooManyElements(MOST_ELEMENTS))?;
         match value {
             Data::Param(name) => {
                 let (value, user) = self.uses[user].params[name.as_str()];

@@ -86,6 +86,10 @@ field_needs_scene = "Invalid manifest. {field} needs a scene."
 page_not_text = "Invalid UI file. File must be UTF-8."
 element_misplaced = "Invalid UI file. {element} can't go there."
 duplicate_element_id = "Invalid UI file. Duplicate id '{id}'."
+unknown_element = "[There's no element or component named '{name}'. A component is a file named {name}.cmlx beside the page]"
+component_without_script = "[The component {name}'s file needs a <Script> at its start, holding its class]"
+component_holds_itself = "[The component {name} holds itself, directly or through another component]"
+too_many_elements = "[The page has more than {most} elements, counting the ones inside its components]"
 scene_without_scene = "Invalid scene file. No scene found in {scene}."
 
 // Command line

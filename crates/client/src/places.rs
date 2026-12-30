@@ -7,8 +7,9 @@ use bevy::gltf::{Gltf, GltfLoaderSettings};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use bevy::world_serialization::WorldAssetRoot;
+use place::fetch::FetchError;
 use place::{Address, Base, Manifest};
-use ui::{FollowLink, Tree, UiRoot};
+use ui::{FollowLink, ReadError, Tree, UiRoot};
 
 use crate::player::{Player, Showing};
 use crate::portals::{Crossing, Portal};
@@ -390,13 +391,28 @@ fn load(address: &Address) -> Loaded {
     };
     let bytes = base.fetch(path).map_err(|e| e.to_string())?;
     let text = String::from_utf8(bytes).map_err(|_| place::Text::page_not_text.get())?;
-    let tree = ui::read(path, &text).map_err(|e| match e {
-        ui::ReadError::Invalid(e) => e,
-        ui::ReadError::Misplaced(kind) => {
+    let folder = path.rfind('/').map_or("", |end| &path[..=end]);
+    let tree = ui::read_with(path, &text, |name| {
+        let bytes = (base.fetch(&format!("{folder}{name}.cmlx"))).map_err(|e| match e {
+            FetchError::NotFound(_) => ReadError::UnknownTag(name.into()),
+            e => ReadError::Invalid(e.to_string()),
+        })?;
+        String::from_utf8(bytes)
+            .map_err(|_| ReadError::Invalid(place::Text::page_not_text.get().into()))
+    })
+    .map_err(|e| match e {
+        ReadError::Invalid(e) => e,
+        ReadError::Misplaced(kind) => {
             place::Text::element_misplaced.fill(&[("element", &format!("{kind:?}"))])
         }
-        ui::ReadError::OutsidePlace(src) => place::Text::file_outside_place.fill(&[("path", &src)]),
-        ui::ReadError::DuplicateId(id) => place::Text::duplicate_element_id.fill(&[("id", &id)]),
+        ReadError::OutsidePlace(src) => place::Text::file_outside_place.fill(&[("path", &src)]),
+        ReadError::DuplicateId(id) => place::Text::duplicate_element_id.fill(&[("id", &id)]),
+        ReadError::UnknownTag(name) => place::Text::unknown_element.fill(&[("name", &name)]),
+        ReadError::NoScript(name) => place::Text::component_without_script.fill(&[("name", &name)]),
+        ReadError::HoldsItself(name) => {
+            place::Text::component_holds_itself.fill(&[("name", &name)])
+        }
+        ReadError::TooManyElements(most) => place::Text::too_many_elements.fill(&[("most", &most)]),
     })?;
     Ok((base, manifest, Some(tree)))
 }
@@ -828,7 +844,9 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         for (file, text) in files {
-            std::fs::write(dir.join(file), text).unwrap();
+            let file = dir.join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
         }
         dir.display().to_string()
     }
@@ -914,7 +932,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_missing_or_invalid_ui_fails_like_a_missing_scene() {
-        let manifest = "version = \"0.4.0\"\nname = \"A\"\nui = \"page.cml\"";
+        let manifest = "version = \"0.5.0\"\nname = \"A\"\nui = \"page.cml\"";
         let failing = [
             temp_place("missing-ui", &[("place.con", manifest)]),
             temp_place(
@@ -923,6 +941,10 @@ pub(crate) mod tests {
                     ("place.con", manifest),
                     ("page.cml", "<Box colour=Accent/>"),
                 ],
+            ),
+            temp_place(
+                "missing-component",
+                &[("place.con", manifest), ("page.cml", "<Box><Card/></Box>")],
             ),
         ];
         let mut app = app();
@@ -935,8 +957,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_page_uses_the_components_in_its_folder() {
+        let manifest = "version = \"0.5.0\"\nname = \"A\"\nui = \"ui/page.cml\"";
+        let card = "<Script>class Card: Element { let title: String }</Script>\n\
+                    <Box><Title text={title}/></Box>";
+        let title =
+            "<Script>class Title: Element { let text: String }</Script>\n<Text>{text}</Text>";
+        let place = temp_place(
+            "components",
+            &[
+                ("place.con", manifest),
+                ("ui/page.cml", "<Card title=\"Hello\"/>"),
+                ("ui/Card.cmlx", card),
+                ("ui/Title.cmlx", title),
+            ],
+        );
+        let mut app = app();
+        travel(&mut app, &place);
+        assert_eq!(app.world().resource::<Status>().error, None);
+        let tree = &app
+            .world_mut()
+            .query::<&UiRoot>()
+            .single(app.world())
+            .unwrap()
+            .tree;
+        assert_eq!(tree.element(tree.children(tree.root())[0]).text, "Hello");
+    }
+
+    #[test]
     fn a_failed_load_keeps_the_current_place() {
-        let manifest = "version = \"0.4.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))";
+        let manifest = "version = \"0.5.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))";
         let failing = [
             temp_place("missing-scene", &[("place.con", manifest)]),
             temp_place("invalid", &[("place.con", "name = 3")]),
@@ -1084,7 +1134,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_closed_portal_shows_whether_its_destination_is_loading_failed_or_ui_only() {
-        let ui = "version = \"0.4.0\"\nname = \"A\"\nui = \"page.cml\"";
+        let ui = "version = \"0.5.0\"\nname = \"A\"\nui = \"page.cml\"";
         let ui = temp_place(
             "look-ui",
             &[("place.con", ui), ("page.cml", "<Text>A</Text>")],
@@ -1094,7 +1144,7 @@ pub(crate) mod tests {
             format!("(target = {target:?}, center = (0.0, 1.0, {z:?}), size = (1.0, 2.0))")
         };
         let from = format!(
-            "version = \"0.4.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{}, {}]",
+            "version = \"0.5.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{}, {}]",
             portal(&ui, -3.0),
             portal(&missing, 3.0)
         );
@@ -1252,7 +1302,7 @@ pub(crate) mod tests {
     pub(crate) fn to_the_meadow(name: &str, place: &str, portal: &str) -> String {
         let meadow = example("meadow");
         let manifest = format!(
-            "version = \"0.4.0\"\nname = \"A\"\nscene = \"scene.glb\"\n{place}\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [(target = {meadow:?}, center = (0.0, 1.0, -3.0), size = (1.5, 2.0){portal})]"
+            "version = \"0.5.0\"\nname = \"A\"\nscene = \"scene.glb\"\n{place}\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [(target = {meadow:?}, center = (0.0, 1.0, -3.0), size = (1.5, 2.0){portal})]"
         );
         let folder = temp_place(name, &[("place.con", &manifest)]);
         let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../places/meadow/scene.glb");

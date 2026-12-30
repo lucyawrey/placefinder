@@ -152,7 +152,7 @@ fn a_page_has_a_limit_on_its_elements_with_components_filled_in() {
     ] {
         assert_eq!(
             refused("<C39/>", &twice(tags)),
-            ReadError::TooManyElements,
+            ReadError::TooManyElements(10_000),
             "{tags}"
         );
     }
