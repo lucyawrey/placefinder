@@ -35,6 +35,8 @@ pub struct Aimed {
     /// In the Place through an open Portal, with that Place's root.
     beyond: Option<(Entity, Affine3A, Vec<Vec3>)>,
     pub goal: Option<Goal>,
+    /// Where the mark for landing shows, in the current Place, or in the one with that root.
+    spots: Vec<(Option<Entity>, Vec3)>,
 }
 
 impl Aimed {
@@ -50,6 +52,13 @@ type Stands<'a> = (Entity, &'a Portal, &'a Transform);
 enum Met<'a> {
     Solid,
     Portal(Stands<'a>),
+}
+
+/// Whether part of a mark at `feet` is on each side of `portal`'s opening.
+fn splits(portal: &Portal, at: &Transform, feet: Vec3) -> bool {
+    let feet = at.compute_affine().inverse().transform_point3(feet);
+    let reach = portal.half_size + SPOT_RADIUS;
+    feet.z.abs() < SPOT_RADIUS && feet.truncate().abs().cmple(reach).all()
 }
 
 /// Whether the player passes `portal`'s opening from this side without anything happening.
@@ -162,10 +171,30 @@ impl Aimer<'_, '_> {
             }
             points.push(point);
             let Met::Portal((entity, portal, at)) = met else {
-                aimed.goal = motor::stand(world, &settings, point).map(|feet| match through {
-                    Some(portal) => Goal::Through(portal, Some(feet)),
-                    None => Goal::Here(feet),
-                });
+                let Some(feet) = motor::stand(world, &settings, point) else {
+                    break;
+                };
+                // Each Place only shows on its own side of a Portal, so a mark across one is
+                // drawn in both.
+                if let (Some((entity, portal, at)), Some((root, way, _))) = (through, &aimed.beyond)
+                {
+                    aimed.goal = Some(Goal::Through(entity, Some(feet)));
+                    aimed.spots.push((Some(*root), feet));
+                    let here = way.inverse().transform_point3(feet);
+                    if splits(portal, at, here) {
+                        aimed.spots.push((None, here));
+                    }
+                } else {
+                    aimed.goal = Some(Goal::Here(feet));
+                    aimed.spots.push((None, feet));
+                    let split = portals
+                        .iter()
+                        .filter(|(_, portal, at)| splits(portal, at, feet));
+                    aimed.spots.extend(split.filter_map(|(_, portal, at)| {
+                        let (root, _, _, way) = self.beyond(current, portal, at, player.feet())?;
+                        Some((Some(root), way.transform_point3(feet)))
+                    }));
+                }
                 break;
             };
             let enters = portal.back == Back::Portal || portals::side(at, from) > 0.0;
@@ -179,7 +208,7 @@ impl Aimer<'_, '_> {
                 }
                 break;
             };
-            through = Some(entity);
+            through = Some((entity, portal, at));
             let on = (to - from).normalize_or_zero() * PAST;
             (from, to) = (way.transform_point3(point + on), way.transform_point3(to));
             velocity = way.transform_vector3(velocity);
@@ -357,13 +386,14 @@ impl Painter<'_, '_> {
                 }
             }
         }
-        let spot = match aimed.goal {
-            Some(Goal::Here(feet)) => Some((feet, 0)),
-            Some(Goal::Through(_, Some(feet))) => beyond.map(|(_, layer)| (feet, layer)),
-            _ => None,
-        };
-        if let Some((feet, layer)) = spot.filter(|_| allowed) {
-            add(&self.looks.spot, Transform::from_translation(feet), layer);
+        for (root, feet) in aimed.spots.iter().filter(|_| allowed) {
+            let layer = match root {
+                Some(root) => self.places.get(*root).map(|place| place.layer),
+                None => Ok(0),
+            };
+            if let Ok(layer) = layer {
+                add(&self.looks.spot, Transform::from_translation(*feet), layer);
+            }
         }
     }
 }
@@ -463,6 +493,37 @@ mod tests {
             points[0].distance(way.transform_point3(hand.translation))
         };
         assert!(app.world_mut().run_system_once(aim).unwrap() < 0.01);
+    }
+
+    #[test]
+    fn a_mark_across_a_portal_shows_in_both_places() {
+        let mut app = at_a_portal("teleport-mark", "", "");
+        // From far enough back to land in front of it, then ever closer, to land beyond it.
+        let mut seen = [false; 2];
+        for step in 0..40 {
+            let feet = Vec3::new(0.0, 0.0, 2.0 - step as f32 * 0.05);
+            ticks(&mut app, 1);
+            put(&mut app, feet, Mode::Walking);
+            ticks(&mut app, 2);
+            let aim = |aimer: Aimer, player: Single<&Player>| {
+                let hand = Transform::from_translation(player.feet() + Vec3::new(0.2, 1.3, -0.3))
+                    .with_rotation(Quat::from_rotation_x(0.2));
+                let aimed = aimer.aim(&player, player.feet() + Vec3::Y * 1.6, &hand);
+                (aimed.goal, aimed.spots)
+            };
+            let (goal, spots) = app.world_mut().run_system_once(aim).unwrap();
+            let here = spots.iter().find(|(root, _)| root.is_none());
+            let across = here.is_some_and(|(_, at)| (at.z + 3.0).abs() < SPOT_RADIUS);
+            assert_eq!(
+                spots.len(),
+                if across { 2 } else { 1 },
+                "{goal:?} {spots:?}"
+            );
+            if across {
+                seen[matches!(goal, Some(Goal::Through(..))) as usize] = true;
+            }
+        }
+        assert_eq!(seen, [true; 2]);
     }
 
     #[test]
