@@ -222,6 +222,7 @@ pub struct Showing<'w, 's> {
             &'static BackgroundColor,
             &'static InheritedVisibility,
             &'static ComputedUiTargetCamera,
+            Option<&'static CalculatedClip>,
         ),
     >,
 }
@@ -231,11 +232,12 @@ impl Showing<'_, '_> {
     pub fn at(&self, panel: &Panel, pixel: Vec2) -> bool {
         self.nodes
             .iter()
-            .any(|(node, at, background, visible, camera)| {
+            .any(|(node, at, background, visible, camera, clip)| {
                 camera.get() == Some(panel.camera)
                     && visible.get()
                     && !background.0.is_fully_transparent()
                     && node.contains_point(*at, pixel)
+                    && clip.is_none_or(|clip| clip.contains_point(pixel))
             })
     }
 }

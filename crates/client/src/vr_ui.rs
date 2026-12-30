@@ -641,6 +641,34 @@ mod tests {
     }
 
     #[test]
+    fn the_laser_passes_settings_scrolled_out_of_view() {
+        let mut app = in_headset("");
+        press::<PanelMenu>(&mut app, "settings");
+        let mut screens = app
+            .world_mut()
+            .query_filtered::<(&UiRoot, &Drawn), With<SettingsScreen>>();
+        let (ui, drawn) = screens.single(app.world()).unwrap();
+        let [pages, sheet] = [
+            drawn.scrolled(find(&ui.tree, "pages")),
+            drawn.entity(find(&ui.tree, "sheet")),
+        ]
+        .map(|entity| {
+            let (at, node) = (
+                app.world().get::<UiGlobalTransform>(entity.unwrap()),
+                app.world().get::<ComputedNode>(entity.unwrap()),
+            );
+            Rect::from_center_size(at.unwrap().translation, node.unwrap().size())
+        });
+        let mut on = |y: f32| {
+            let pixel = Vec2::new(pages.center().x, y);
+            let on = move |showing: panels::Showing, panel: Res<Panel>| showing.at(&panel, pixel);
+            app.world_mut().run_system_once(on).unwrap()
+        };
+        assert!(on(sheet.max.y - 5.0));
+        assert!(!on(sheet.max.y + 20.0));
+    }
+
+    #[test]
     fn going_back_closes_one_thing_at_a_time_and_then_goes_to_the_last_place() {
         let mut app = in_headset("");
         travel(&mut app, &example("meadow"));
