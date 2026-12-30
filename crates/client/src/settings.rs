@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use bevy::log::error;
+use bevy::log::{error, warn};
 use bevy::prelude::Resource;
 use check_core::modules::MemFiles;
 use place::Address;
@@ -327,8 +327,17 @@ fn defaults() -> File {
 }
 
 fn read_from(path: &Path) -> Settings {
-    let (file, problem) = match read_text(path).and_then(|text| parse(path, &text)) {
-        Ok(file) => (file, None),
+    let read = read_text(path).and_then(|text| Ok((parse(path, &text)?, text)));
+    let (file, problem) = match read {
+        Ok((file, text)) => {
+            for field in text.lines().filter_map(unknown) {
+                warn!(
+                    "{} has a setting this version doesn't: {field}",
+                    path.display()
+                );
+            }
+            (file, None)
+        }
         Err(e) => {
             error!("couldn't read {}: {e}", path.display());
             (defaults(), Some(e))
@@ -350,7 +359,27 @@ fn read_text(path: &Path) -> Result<String, String> {
     }
 }
 
+/// The setting a line sets, if this version doesn't have it. Another version may have saved it.
+fn unknown(line: &str) -> Option<&str> {
+    let (field, _) = line.split_once('=')?;
+    let field = field.trim();
+    let named = !field.is_empty() && field.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let known = || {
+        CLASS
+            .lines()
+            .any(|l| l.trim().split(':').next() == Some(field))
+    };
+    (named && !known()).then_some(field)
+}
+
+/// Reads the file without the settings `unknown` finds, whose lines stay as empty ones so errors
+/// name the right line.
 fn parse(path: &Path, text: &str) -> Result<File, String> {
+    let lines = text.lines().map(|line| match unknown(line) {
+        Some(_) => "",
+        None => line,
+    });
+    let text = lines.collect::<Vec<_>>().join("\n");
     let files = MemFiles(HashMap::from([(
         "settings/settings.check".into(),
         CLASS.into(),
@@ -360,7 +389,7 @@ fn parse(path: &Path, text: &str) -> Result<File, String> {
         "settings/",
         "settings",
         &path.display().to_string(),
-        text,
+        &text,
         "settings.Settings",
     )
     .map(|(file, _)| file)
@@ -600,6 +629,18 @@ mod tests {
         assert_eq!(saving.problem, None);
         let text = std::fs::read_to_string(saving.path.unwrap()).unwrap();
         assert_eq!(text, "// Mine\nhome_key = \"G\"\n");
+    }
+
+    #[test]
+    fn a_setting_from_another_version_is_skipped_and_kept() {
+        let text = "newer = \"a = b\"\nvr = true\n";
+        let mut settings = settings_from("newer", Some(text));
+        assert_eq!(settings.saving.problem, None);
+        assert!(settings.vr);
+        settings.saving.flag("seated", true);
+        assert_eq!(settings.saving.problem, None);
+        let saved = std::fs::read_to_string(settings.saving.path.unwrap()).unwrap();
+        assert_eq!(saved, format!("{text}seated = true\n"));
     }
 
     #[test]
