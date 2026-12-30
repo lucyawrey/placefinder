@@ -22,6 +22,9 @@ const MOST_ELEMENTS: usize = 10_000;
 /// The most component files a page can use, so a server that names a new one in each can't keep it
 /// loading forever.
 const MOST_COMPONENTS: usize = 1_000;
+/// The most elements inside each other, since reading much deeper ones overflows the stack, which
+/// closes the app. A list of elements passed on by a component counts as one.
+const MOST_NESTED: usize = 50;
 
 #[derive(Debug, PartialEq)]
 pub enum ReadError {
@@ -34,8 +37,8 @@ pub enum ReadError {
     DuplicateId(String),
     /// An image whose `src` climbs out of the Place's folder.
     OutsidePlace(String),
-    /// A tag that's neither an element nor a component.
-    UnknownTag(String),
+    /// A tag that's neither an element nor a component, and the file it's in.
+    UnknownTag { name: String, file: String },
     /// A component whose file has no `<Script>`.
     NoScript(String),
     /// A component that holds itself, directly or through others.
@@ -46,19 +49,22 @@ pub enum ReadError {
     TooManyComponents(usize),
     /// More elements than the number it gives, once components are filled in.
     TooManyElements(usize),
+    /// Elements nested deeper than the number it gives, once components are filled in.
+    NestedTooDeep(usize),
 }
 
 /// Reads a `.cml` file, checked against `ui.check`, into a tree.
 pub fn read(path: &str, text: &str) -> Result<Tree, ReadError> {
-    read_with(path, text, |name| Err(ReadError::UnknownTag(name.into())))
+    read_with(path, text, |_| Ok(None))
 }
 
 /// Reads a `.cml` file that can use components. `component` gives the text of a component's file,
-/// and is called once for each component used, by the page or by another component.
+/// or none if there's no such file, and is called once for each component used, by the page or by
+/// another component.
 pub fn read_with(
     path: &str,
     text: &str,
-    mut component: impl FnMut(&str) -> Result<String, ReadError>,
+    mut component: impl FnMut(&str) -> Result<Option<String>, ReadError>,
 ) -> Result<Tree, ReadError> {
     let folder = path.rfind('/').map_or("./", |end| &path[..=end]);
     let mut files = UiFiles(HashMap::from([
@@ -66,9 +72,10 @@ pub fn read_with(
         ("package.con".into(), PACKAGE.into()),
     ]));
     let (page, _) = parse(path, text);
-    let mut names = component_tags(text, &page.value);
+    let mut tags = component_tags(path, text, &page.value);
     let mut classes = Vec::new();
-    while let Some(name) = names.pop() {
+    let mut values = vec![page.value];
+    while let Some((name, used_in)) = tags.pop() {
         let file = format!("{name}.cmlx");
         if files.0.contains_key(&file) {
             continue;
@@ -76,27 +83,45 @@ pub fn read_with(
         if classes.len() == MOST_COMPONENTS {
             return Err(ReadError::TooManyComponents(MOST_COMPONENTS));
         }
-        let text = component(&name)?;
+        let Some(text) = component(&name)? else {
+            return Err(ReadError::UnknownTag {
+                name,
+                file: used_in,
+            });
+        };
         let (parsed, is_broken) = parse(&file, &text);
         // Without one it's any Check expression, which would run. Check reports a broken file.
         if parsed.component.is_none() && !is_broken {
             return Err(ReadError::NoScript(name));
         }
-        names.extend(component_tags(&text, &parsed.value));
+        tags.extend(component_tags(&file, &text, &parsed.value));
         files.0.insert(file, text);
         classes.push(parsed.component);
+        values.push(parsed.value);
     }
-    // Check makes the defaults before the elements are counted, so ones that make components with
-    // such defaults themselves could fill the memory.
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for (name, _) in values.iter().flat_map(calls) {
+        *uses.entry(name).or_default() += 1;
+    }
+    // Check makes the defaults again for each use, before `Builder` counts any elements, so they
+    // could fill the memory.
+    let mut elements_in_defaults = 0;
     for class in classes.iter().flatten() {
         let defaults = class
             .fields
             .iter()
             .filter_map(|field| field.default.as_ref());
-        if (defaults.flat_map(calls)).any(|(made, _)| files.0.contains_key(&format!("{made}.cmlx")))
-        {
-            return Err(ReadError::ComponentInDefault(class.name.clone()));
+        for (made, _) in defaults.flat_map(calls) {
+            if files.0.contains_key(&format!("{made}.cmlx")) {
+                return Err(ReadError::ComponentInDefault(class.name.clone()));
+            }
+            if kind(made).is_some() {
+                elements_in_defaults += uses.get(class.name.as_str()).unwrap_or(&0);
+            }
         }
+    }
+    if elements_in_defaults > MOST_ELEMENTS {
+        return Err(ReadError::TooManyElements(MOST_ELEMENTS));
     }
     let (page, components) =
         check_serde::data_and_components(&files, folder, "ui", path, text, "ui.Element")
@@ -110,6 +135,7 @@ pub fn read_with(
             ..Params::default()
         },
         elements_left: MOST_ELEMENTS,
+        depth: 0,
     };
     builder.add(None, &page, 0)?;
     let mut tree = builder.tree.expect("Check reads a page as one element");
@@ -143,13 +169,13 @@ fn parse(path: &str, text: &str) -> (DataFile, bool) {
     (file, is_broken)
 }
 
-/// The names of the tags that aren't built in.
-fn component_tags(text: &str, value: &Expr) -> Vec<String> {
+/// The names of the tags in `file` that aren't built in, each with `file`.
+fn component_tags(file: &str, text: &str, value: &Expr) -> Vec<(String, String)> {
     calls(value)
         .into_iter()
         // Attributes hold calls too, such as `Px(4.0)`.
         .filter(|(name, start)| text[*start..].starts_with('<') && kind(name).is_none())
-        .map(|(name, _)| name.into())
+        .map(|(name, _)| (name.into(), file.into()))
         .collect()
 }
 
@@ -169,6 +195,7 @@ fn calls(value: &Expr) -> Vec<(&str, usize)> {
         }
         ExprKind::Record(args) => (None, args.iter().map(|arg| &arg.value).collect()),
         ExprKind::List(items) | ExprKind::FieldTag(items) => (None, items.iter().collect()),
+        ExprKind::Map(entries) => (None, entries.iter().flat_map(|(k, v)| [k, v]).collect()),
         _ => (None, Vec::new()),
     };
     name.map(|name| (name.as_str(), start))
@@ -217,6 +244,7 @@ struct Builder<'a> {
     tree: Option<Tree>,
     params: Params,
     elements_left: usize,
+    depth: usize,
 }
 
 #[derive(Default)]
@@ -238,13 +266,19 @@ impl<'a> Builder<'a> {
         }
         self.elements_left =
             (self.elements_left.checked_sub(1)).ok_or(ReadError::TooManyElements(MOST_ELEMENTS))?;
+        if self.depth == MOST_NESTED {
+            return Err(ReadError::NestedTooDeep(MOST_NESTED));
+        }
+        self.depth += 1;
         match value {
             Data::Param(name) => {
                 let (value, user) = self.uses[user].params[name.as_str()];
-                self.add(parent, value, user)
+                self.add(parent, value, user)?;
             }
-            _ => self.add_element(parent, value, user),
+            _ => self.add_element(parent, value, user)?,
         }
+        self.depth -= 1;
+        Ok(())
     }
 
     fn add_element(

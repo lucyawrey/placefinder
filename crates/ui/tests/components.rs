@@ -24,9 +24,7 @@ fn component(name: &str, params: &str, tags: &str) -> (String, String) {
 
 fn read(page: &str, components: &[(String, String)]) -> Result<Tree, ReadError> {
     read_with("ui/page.cml", page, |name| {
-        (components.iter().find(|(n, _)| n == name))
-            .map(|(_, text)| text.clone())
-            .ok_or_else(|| ReadError::UnknownTag(name.into()))
+        Ok((components.iter().find(|(n, _)| n == name)).map(|(_, text)| text.clone()))
     })
 }
 
@@ -111,11 +109,20 @@ fn setting_a_parameter_changes_only_the_fields_it_fills() {
 }
 
 #[test]
-fn a_tag_with_no_element_or_component_is_refused() {
-    let unknown = |name: &str| ReadError::UnknownTag(name.into());
-    assert_eq!(refused("<Box><Rwo/></Box>", &[row()]), unknown("Rwo"));
+fn a_tag_with_no_element_or_component_is_refused_with_its_file() {
+    let unknown = |name: &str, file: &str| ReadError::UnknownTag {
+        name: name.into(),
+        file: file.into(),
+    };
+    assert_eq!(
+        refused("<Box><Rwo/></Box>", &[row()]),
+        unknown("Rwo", "ui/page.cml")
+    );
     let outer = component("Outer", "", "<Box><Missing/></Box>");
-    assert_eq!(refused("<Outer/>", &[outer]), unknown("Missing"));
+    assert_eq!(
+        refused("<Outer/>", &[outer]),
+        unknown("Missing", "Outer.cmlx")
+    );
     assert!(ui::read("page.cml", "<Row/>").is_err());
 }
 
@@ -159,6 +166,27 @@ fn a_page_has_a_limit_on_its_elements_with_components_filled_in() {
 }
 
 #[test]
+fn elements_in_defaults_count_towards_the_limit_for_each_use() {
+    let boxes = vec!["Box()"; 100].join(", ");
+    let inside = format!("let inside: Element[] = [{boxes}]");
+    let a = [component("A", &inside, "<Box/>")];
+    let page = |uses| format!("<Box>{}</Box>", "<A/>".repeat(uses));
+    assert!(read(&page(100), &a).is_ok());
+    assert_eq!(refused(&page(101), &a), ReadError::TooManyElements(10_000));
+}
+
+#[test]
+fn a_page_has_a_limit_on_how_deep_its_elements_go_with_components_filled_in() {
+    let nested = |depth| format!("{}{}", "<Box>".repeat(depth), "</Box>".repeat(depth));
+    assert!(read(&nested(50), &[]).is_ok());
+    assert_eq!(refused(&nested(51), &[]), ReadError::NestedTooDeep(50));
+    let tags = "<Box><Box>{children}</Box></Box>";
+    let a = [component("A", "let children: Element[] = []", tags)];
+    let page = format!("{}{}", "<A>".repeat(30), "</A>".repeat(30));
+    assert_eq!(refused(&page, &a), ReadError::NestedTooDeep(50));
+}
+
+#[test]
 fn a_components_file_holds_a_script_and_no_code() {
     let no_script = ("A".to_string(), "<Text>a</Text>".to_string());
     assert_eq!(
@@ -186,8 +214,13 @@ fn a_components_file_holds_a_script_and_no_code() {
 
 #[test]
 fn a_default_that_makes_a_component_is_refused() {
-    for default in ["[A()]", "[Box(children=[B()])]", "[ui.B()]"] {
-        let script = format!("let inside: Element[] = {default}");
+    for (class, default) in [
+        ("Element[]", "[A()]"),
+        ("Element[]", "[Box(children=[B()])]"),
+        ("Element[]", "[ui.B()]"),
+        ("Map<String, Element>", "[\"b\" = B()]"),
+    ] {
+        let script = format!("let inside: {class} = {default}");
         let a = component("A", &script, "<Box><B/></Box>");
         let b = component("B", "", "<Box/>");
         assert_eq!(
@@ -202,7 +235,9 @@ fn a_default_that_makes_a_component_is_refused() {
 fn a_page_has_a_limit_on_the_components_it_uses() {
     let next = |name: &str| {
         let i: usize = name[1..].parse().unwrap();
-        Ok(component(name, "", &format!("<Box><C{}/></Box>", i + 1)).1)
+        Ok(Some(
+            component(name, "", &format!("<Box><C{}/></Box>", i + 1)).1,
+        ))
     };
     assert_eq!(
         read_with("page.cml", "<C0/>", next).err(),

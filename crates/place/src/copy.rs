@@ -72,6 +72,7 @@ texts! {
     component_in_default,
     too_many_components,
     too_many_elements,
+    nested_too_deep,
     scene_without_scene,
     back,
     forward,

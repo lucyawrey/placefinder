@@ -393,11 +393,12 @@ fn load(address: &Address) -> Loaded {
     let text = String::from_utf8(bytes).map_err(|_| place::Text::page_not_text.get())?;
     let folder = path.rfind('/').map_or("", |end| &path[..=end]);
     let tree = ui::read_with(path, &text, |name| {
-        let bytes = (base.fetch(&format!("{folder}{name}.cmlx"))).map_err(|e| match e {
-            FetchError::NotFound(_) => ReadError::UnknownTag(name.into()),
-            e => ReadError::Invalid(e.to_string()),
-        })?;
-        String::from_utf8(bytes).map_err(|_| {
+        let bytes = match base.fetch(&format!("{folder}{name}.cmlx")) {
+            Ok(bytes) => bytes,
+            Err(FetchError::NotFound(_)) => return Ok(None),
+            Err(e) => return Err(ReadError::Invalid(e.to_string())),
+        };
+        String::from_utf8(bytes).map(Some).map_err(|_| {
             ReadError::Invalid(format!("{name}.cmlx: {}", place::Text::page_not_text.get()))
         })
     })
@@ -408,7 +409,9 @@ fn load(address: &Address) -> Loaded {
         }
         ReadError::OutsidePlace(src) => place::Text::file_outside_place.fill(&[("path", &src)]),
         ReadError::DuplicateId(id) => place::Text::duplicate_element_id.fill(&[("id", &id)]),
-        ReadError::UnknownTag(name) => place::Text::unknown_element.fill(&[("name", &name)]),
+        ReadError::UnknownTag { name, file } => {
+            place::Text::unknown_element.fill(&[("name", &name), ("file", &file)])
+        }
         ReadError::NoScript(name) => place::Text::component_without_script.fill(&[("name", &name)]),
         ReadError::HoldsItself(name) => {
             place::Text::component_holds_itself.fill(&[("name", &name)])
@@ -420,6 +423,7 @@ fn load(address: &Address) -> Loaded {
             place::Text::too_many_components.fill(&[("most", &most)])
         }
         ReadError::TooManyElements(most) => place::Text::too_many_elements.fill(&[("most", &most)]),
+        ReadError::NestedTooDeep(most) => place::Text::nested_too_deep.fill(&[("most", &most)]),
     })?;
     Ok((base, manifest, Some(tree)))
 }
