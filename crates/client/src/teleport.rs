@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::system::SystemParam;
 use bevy::math::Affine3A;
@@ -87,6 +89,37 @@ fn meet<'a>(
         .chain(portals)
         .min_by(|(a, _), (b, _)| a.total_cmp(b))?;
     Some((from + (to - from).normalize_or_zero() * distance, met))
+}
+
+/// Whether a teleport is allowed.
+pub enum Verdict {
+    Known(bool),
+    /// Simulates a walk, which can take longer than a frame.
+    Walk(Box<dyn FnOnce() -> bool + Send>),
+}
+
+/// What a walk in a Place needs.
+struct Ground {
+    world: Arc<World>,
+    settings: Settings,
+    portals: Vec<(Entity, Portal, Transform)>,
+}
+
+impl Ground {
+    /// How someone is after walking to `to`, or into the Portal `into`, if they get there.
+    fn walk(&self, from: State, to: Vec3, into: Option<Entity>) -> Option<State> {
+        let middle = Vec3::Y * self.settings.height / 2.0;
+        motor::walk_to(&self.world, &self.settings, from, to, |a, b| {
+            let (a, b) = (a.feet + middle, b.feet + middle);
+            let met =
+                (self.portals.iter()).find(|(_, p, at)| p.cuts(at, a, b) && !is_open_air(p, at, a));
+            match met {
+                None => Way::Clear,
+                Some((entity, ..)) if Some(*entity) == into => Way::There,
+                Some(_) => Way::Blocked,
+            }
+        })
+    }
 }
 
 /// Works out where teleporting leads.
@@ -224,50 +257,53 @@ impl Aimer<'_, '_> {
     /// Whether the Places' rules let the player teleport there: where movement is locked, only as
     /// far as they could walk and jump in a straight line.
     pub fn allows(&self, player: &Player, aimed: &Aimed) -> bool {
+        match self.judge(player, aimed) {
+            Verdict::Known(allowed) => allowed,
+            Verdict::Walk(walk) => walk(),
+        }
+    }
+
+    /// What `allows` says, or the walk that finds out.
+    pub fn judge(&self, player: &Player, aimed: &Aimed) -> Verdict {
         let (Some(goal), Some(current), Collision::Built(world)) =
             (aimed.goal, &self.status.current, &*self.collision)
         else {
-            return false;
+            return Verdict::Known(false);
         };
         let there = (aimed.beyond.as_ref())
-            .and_then(|(root, way, _)| Some((self.places.get(*root).ok()?, way)));
+            .and_then(|(root, way, _)| Some((self.places.get(*root).ok()?, *way)));
         let locked = current.manifest.movement.locked()
             || there.is_some_and(|((_, place, _), _)| place.manifest.movement.locked());
         if !locked {
-            return true;
+            return Verdict::Known(true);
         }
         let from = State {
             standing: player.standing(),
             ..State::at(player.feet())
         };
-        let walk = |world: &World, settings: &Settings, root, from: State, to, into| {
-            let portals = self.portals_of(root);
-            let middle = Vec3::Y * settings.height / 2.0;
-            motor::walk_to(world, settings, from, to, |a, b| {
-                let (a, b) = (a.feet + middle, b.feet + middle);
-                match portals
-                    .iter()
-                    .find(|(_, p, at)| p.cuts(at, a, b) && !is_open_air(p, at, a))
-                {
-                    None => Way::Clear,
-                    Some((entity, ..)) if Some(*entity) == into => Way::There,
-                    Some(_) => Way::Blocked,
-                }
-            })
+        let ground = |world: &Arc<World>, settings, root| Ground {
+            world: world.clone(),
+            settings,
+            portals: (self.portals_of(root).into_iter())
+                .map(|(entity, portal, at)| (entity, portal.clone(), *at))
+                .collect(),
         };
-        let here = &self.movement.0;
-        match (goal, there) {
-            (Goal::Here(feet), _) => walk(world, here, current.root, from, feet, None).is_some(),
+        let here = ground(world, self.movement.0.clone(), current.root);
+        Verdict::Walk(match (goal, there) {
+            (Goal::Here(feet), _) => Box::new(move || here.walk(from, feet, None).is_some()),
             (Goal::Through(portal, Some(feet)), Some(((root, place, solids), way))) => {
-                let seen_at = way.inverse().transform_point3(feet);
-                walk(world, here, current.root, from, seen_at, Some(portal)).is_some_and(|state| {
-                    let from = State {
-                        velocity: way.transform_vector3(state.velocity),
-                        standing: state.standing,
-                        ..State::at(way.transform_point3(state.feet))
-                    };
-                    let settings = rules(&place.manifest.movement);
-                    walk(&solids.0, &settings, root, from, feet, None).is_some()
+                let there = ground(&solids.0, rules(&place.manifest.movement), root);
+                Box::new(move || {
+                    let seen_at = way.inverse().transform_point3(feet);
+                    let entered = here.walk(from, seen_at, Some(portal));
+                    entered.is_some_and(|state| {
+                        let from = State {
+                            velocity: way.transform_vector3(state.velocity),
+                            standing: state.standing,
+                            ..State::at(way.transform_point3(state.feet))
+                        };
+                        there.walk(from, feet, None).is_some()
+                    })
                 })
             }
             (Goal::Through(portal, _), _) => {
@@ -276,12 +312,14 @@ impl Aimer<'_, '_> {
                     .with_y(0.0)
                     .normalize_or_zero();
                 let goal = aimed.end() + ahead;
-                walk(world, here, current.root, from, goal, Some(portal)).is_some_and(|state| {
-                    let to = goal - state.feet;
-                    to.with_y(0.0).length() > ahead.length() / 2.0
+                Box::new(move || {
+                    here.walk(from, goal, Some(portal)).is_some_and(|state| {
+                        let to = goal - state.feet;
+                        to.with_y(0.0).length() > ahead.length() / 2.0
+                    })
                 })
             }
-        }
+        })
     }
 
     /// The travel through `portal` of a teleport that met it at `point`.
