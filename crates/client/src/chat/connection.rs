@@ -15,8 +15,8 @@ use agent_client_protocol::v1::schema::{
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
-    AcpAgent, AcpAgentConfig, Agent, Client, ConnectTo, Error, ErrorCode, on_receive_notification,
-    on_receive_request,
+    AcpAgent, AcpAgentConfig, Agent, Client, ConnectTo, Error, ErrorCode, UntypedMessage,
+    on_receive_notification, on_receive_request,
 };
 use rmcp::serde_json::json;
 use tokio::sync::{mpsc, oneshot};
@@ -53,6 +53,8 @@ pub enum Said {
     Options(Vec<SessionConfigOption>),
     Update(SessionUpdate),
     Asks(Approval),
+    /// The agent took a message that was added, or gives it back since it has no prompt to add it to.
+    Added(Result<(), String>),
     /// The answer to a prompt is complete.
     Done(StopReason),
     /// The prompt wasn't answered, since the person has to sign in first.
@@ -94,6 +96,7 @@ impl Drop for Approval {
 
 enum Ask {
     Prompt(String),
+    Add(String),
     Mode(SessionModeId),
     Option(SessionConfigId, String),
     Stop,
@@ -145,6 +148,11 @@ impl Chat {
 
     pub fn prompt(&self, text: impl Into<String>) {
         _ = self.asks.send(Ask::Prompt(text.into()));
+    }
+
+    /// Sends a message while the agent works on a prompt. It reads it at its next step.
+    pub fn add(&self, text: impl Into<String>) {
+        _ = self.asks.send(Ask::Add(text.into()));
     }
 
     pub fn set_mode(&self, mode: SessionModeId) {
@@ -294,6 +302,23 @@ async fn converse(
                     Ok(())
                 })?;
             }
+            Ask::Add(text) => {
+                let say = say.clone();
+                // The adapter's own addition to the protocol.
+                to.send_request(UntypedMessage::new(
+                    "_session/steering",
+                    json!({
+                        "sessionId": id,
+                        "prompt": [{ "type": "text", "text": text }],
+                        "_meta": { "steering": { "idleBehavior": "promptRequired" } },
+                    }),
+                )?)
+                .on_receiving_result(async move |answer| {
+                    let taken = answer.is_ok_and(|answer| answer["outcome"] == "injected");
+                    _ = say.send(Said::Added(if taken { Ok(()) } else { Err(text) }));
+                    Ok(())
+                })?;
+            }
             Ask::Mode(mode) => {
                 to.send_request(SetSessionModeRequest::new(id.clone(), mode))
                     .on_receiving_result(async |_| Ok(()))?;
@@ -356,7 +381,8 @@ pub mod tests {
 
     /// A stand-in for Claude Code. It repeats a prompt, except for "run", which asks to run a
     /// command and says what was answered, "wait", which goes on until it's stopped, "sign in" and
-    /// "limit", which fail, and "quit", which ends it.
+    /// "limit", which fail, and "quit", which ends it. It takes every message that's added but
+    /// "late".
     pub fn agent() -> impl ConnectTo<Client> + 'static {
         let (ours, theirs) = Channel::duplex();
         std::thread::spawn(move || {
@@ -435,6 +461,16 @@ pub mod tests {
                 async move |it: PromptRequest, to, _| {
                     _ = prompts.send((it, to));
                     Ok(())
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async |it: UntypedMessage, to, _| {
+                    assert_eq!(it.method, "_session/steering");
+                    to.respond(match it.params["prompt"][0]["text"] == "late" {
+                        true => json!({ "outcome": "promptRequired" }),
+                        false => json!({ "outcome": "injected" }),
+                    })
                 },
                 on_receive_request!(),
             )

@@ -157,6 +157,11 @@ struct Row {
 /// A conversation.
 struct Talk {
     rows: Id,
+    /// What the person said while the agent's message was still growing, below it until it ends.
+    later: Id,
+    waiting: Vec<String>,
+    /// How many messages were added that the agent didn't take or give back yet.
+    adding: usize,
     /// The agent's name for it, once it has one.
     id: Option<String>,
     title: String,
@@ -438,6 +443,7 @@ impl Panel {
         let left = std::mem::replace(&mut self.at, at);
         if left != at {
             tree.update(self.talks[left].rows, |e| e.hidden = true);
+            tree.update(self.talks[left].later, |e| e.hidden = true);
             if !self.talks[left].talked {
                 let left = self.take(tree, left);
                 self.ending.end(left.chat);
@@ -445,6 +451,8 @@ impl Panel {
         }
         let rows = self.rows;
         change(tree, rows, |e| e.hidden = false);
+        let (later, none) = (self.later, self.waiting.is_empty());
+        change(tree, later, |e| e.hidden = none);
         // Goes to its newest message.
         (self.following, self.furthest) = (true, -1.0);
     }
@@ -453,6 +461,7 @@ impl Panel {
     fn take(&mut self, tree: &mut Tree, at: usize) -> Talk {
         let talk = self.talks.remove(at);
         tree.remove(talk.rows);
+        tree.remove(talk.later);
         if at < self.at {
             self.at -= 1;
         }
@@ -462,7 +471,8 @@ impl Panel {
     /// Ends the agents that nobody needs now: each takes a few hundred megabytes.
     fn rest(&mut self) {
         for (at, talk) in self.talks.iter_mut().enumerate() {
-            let idle = at != self.at && talk.id.is_some() && !talk.working && !talk.loading;
+            let busy = talk.working || talk.loading || talk.adding > 0;
+            let idle = at != self.at && talk.id.is_some() && !busy;
             if talk.ended || idle {
                 self.ending.end(talk.chat.take());
             }
@@ -473,16 +483,17 @@ impl Panel {
 impl Talk {
     fn new(tree: &mut Tree, folder: PathBuf, mode: String) -> Self {
         let messages = find(tree, "messages");
-        let rows = tree.append(
-            messages,
-            Element {
-                selectable: true,
-                padding: Some(Space::S),
-                ..column()
-            },
-        );
+        let holder = |hidden| Element {
+            hidden,
+            selectable: true,
+            padding: Some(Space::S),
+            ..column()
+        };
         Talk {
-            rows,
+            rows: tree.append(messages, holder(false)),
+            later: tree.append(messages, holder(true)),
+            waiting: Vec::new(),
+            adding: 0,
             id: None,
             title: String::new(),
             named: false,
@@ -539,22 +550,31 @@ impl Talk {
     /// Sends what was typed, if it can be. Gives back whether it was.
     fn send(&mut self, tree: &mut Tree, text: &str) -> bool {
         let text = text.trim();
-        let Some(chat) = self
-            .chat
-            .as_ref()
-            .filter(|_| !self.working && !self.loading)
-        else {
+        let Some(chat) = self.chat.as_ref().filter(|_| !self.loading) else {
             return false;
         };
         if text.is_empty() {
             return false;
+        }
+        self.following = true;
+        if self.working {
+            chat.add(text);
+            self.adding += 1;
+            if self.message.is_none() {
+                self.add_bubble(tree, text);
+            } else {
+                self.waiting.push(text.into());
+                add_bubble(tree, self.later, text, Token::Muted);
+                tree.update(self.later, |e| e.hidden = false);
+            }
+            return true;
         }
         chat.prompt(text);
         if self.title.is_empty() {
             self.title = short(text.lines().next().unwrap_or_default(), LONGEST_TITLE);
         }
         self.unsaved = true;
-        (self.talked, self.working, self.following) = (true, true, true);
+        (self.talked, self.working) = (true, true);
         self.began = Instant::now();
         self.add_bubble(tree, text);
         true
@@ -566,19 +586,7 @@ impl Talk {
         if !tree.children(self.rows).is_empty() {
             tree.append(self.rows, room(0.0, 8.0));
         }
-        let row = tree.append(self.rows, across());
-        tree.append(row, room(160.0, 0.0));
-        let bubble = tree.append(
-            row,
-            Element {
-                grow: true,
-                padding: Some(Space::M),
-                background: Some(Token::Raised),
-                radius: Some(Space::Px(12.0)),
-                ..Element::new(Kind::Box)
-            },
-        );
-        tree.append(bubble, words(text));
+        add_bubble(tree, self.rows, text, Token::Foreground);
         tree.append(self.rows, room(0.0, 0.0));
     }
 
@@ -633,6 +641,14 @@ impl Talk {
                 _ => {}
             },
             Said::Asks(approval) => self.ask(tree, approval),
+            Said::Added(taken) => {
+                self.adding -= 1;
+                // It came too late for the last prompt, so it's one of its own.
+                if let (Err(text), Some(chat)) = (taken, &self.chat) {
+                    chat.prompt(text);
+                    (self.working, self.began) = (true, Instant::now());
+                }
+            }
             Said::Done(StopReason::EndTurn | StopReason::Cancelled) => self.done(tree, None),
             Said::Done(reason) => {
                 let error = format!("{reason:?}");
@@ -729,11 +745,22 @@ impl Talk {
         message.text.push_str(&text.text);
     }
 
-    /// Gives the message that was growing its copy button.
+    /// Ends the message that was growing, and shows what was said meanwhile after it.
     fn close_message(&mut self, tree: &mut Tree) {
-        let Some(mut message) = self.message.take() else {
-            return;
-        };
+        if let Some(message) = self.message.take() {
+            self.finish(tree, message);
+        }
+        for text in std::mem::take(&mut self.waiting) {
+            self.add_bubble(tree, &text);
+        }
+        for bubble in tree.children(self.later).to_vec() {
+            tree.remove(bubble);
+        }
+        change(tree, self.later, |e| e.hidden = true);
+    }
+
+    /// Gives a message its copy buttons.
+    fn finish(&mut self, tree: &mut Tree, mut message: Message) {
         message.draw(tree);
         if message.blocks.is_empty() {
             return tree.remove(message.holder);
@@ -1163,6 +1190,24 @@ fn append_spans(tree: &mut Tree, holder: Id, spans: &[(Style, String)]) -> Id {
     text
 }
 
+/// What the person said.
+fn add_bubble(tree: &mut Tree, holder: Id, text: &str, color: Token) {
+    let row = tree.append(holder, across());
+    tree.append(row, room(160.0, 0.0));
+    let bubble = tree.append(
+        row,
+        Element {
+            grow: true,
+            padding: Some(Space::M),
+            background: Some(Token::Raised),
+            color: Some(color),
+            radius: Some(Space::Px(12.0)),
+            ..Element::new(Kind::Box)
+        },
+    );
+    tree.append(bubble, words(text));
+}
+
 /// Text that wraps, inside long words too, as paths are.
 fn words(text: &str) -> Element {
     Element {
@@ -1307,9 +1352,13 @@ fn act(
                     }
                     continue;
                 }
-                (EventKind::Activate, "send") if panel.working => panel.stop(tree),
                 (EventKind::Activate, "send") => {
-                    typed = Some(tree.element(find(tree, "text")).value.text().into());
+                    let text = tree.element(find(tree, "text")).value.text();
+                    if panel.working && text.trim().is_empty() {
+                        panel.stop(tree);
+                    } else {
+                        typed = Some(text.into());
+                    }
                 }
                 (EventKind::Activate, "new" | "new_too" | "start_next") => {
                     let folder = panel.next_folder(&status, &own);
@@ -1609,20 +1658,22 @@ fn show(
     }
     let able = panel.chat.is_some() || panel.id.is_some() || !panel.talked;
     let ready = able && !panel.ended && !panel.loading && !blank;
+    // What's typed can be sent while the agent works, and it can be stopped while nothing is.
+    let stops = working && !ready;
     set("send", &|e| {
         e.disabled = !working && !ready;
-        e.background = Some(match ready && !working {
+        e.background = Some(match ready {
             true => Token::Accent,
             false => Token::Raised,
         });
-        e.color = (ready && !working).then_some(Token::Background);
-        e.tooltip = match working {
+        e.color = ready.then_some(Token::Background);
+        e.tooltip = match stops {
             true => Text::stop_agent.get().into(),
             false => Text::send_message.get().into(),
         };
     });
-    set("send_arrow", &|e| e.hidden = working);
-    set("stop_square", &|e| e.hidden = !working);
+    set("send_arrow", &|e| e.hidden = stops);
+    set("stop_square", &|e| e.hidden = !stops);
 }
 
 /// Shows the list of chats, and which one is open.
@@ -1948,15 +1999,44 @@ mod tests {
     }
 
     #[test]
-    fn sends_nothing_while_the_agent_works_until_its_stopped() {
+    fn a_message_that_comes_too_late_for_the_agents_work_is_answered_after_it() {
+        let mut app = chatting(false);
+        say(&mut app, "wait");
+        say(&mut app, "late");
+        run_until(&mut app, |panel| panel.adding == 0);
+        press(&mut app, "send");
+        run_until(&mut app, |panel| panel.copies.len() == 2);
+        assert_eq!(said(&mut app), ["wait", "late", "wait", "late"]);
+    }
+
+    #[test]
+    fn a_message_sent_while_the_agent_talks_shows_after_what_it_says() {
+        let mut app = chatting(false);
+        say(&mut app, "wait");
+        run_until(&mut app, |panel| panel.id.is_some());
+        let root = panel(&mut app).0;
+        let mut query = app.world_mut().query::<(&mut UiRoot, &mut Panel)>();
+        let (mut ui, mut talking) = query.get_mut(app.world_mut(), root).unwrap();
+        talking.add_text(&mut ui.tree, ContentChunk::new("one".into()));
+        say(&mut app, "hello");
+        assert_eq!(panel(&mut app).3.waiting, ["hello"]);
+        press(&mut app, "send");
+        run_until(&mut app, |panel| !panel.working);
+        assert_eq!(said(&mut app), ["wait", "onewait", "hello"]);
+    }
+
+    #[test]
+    fn messages_reach_the_agent_while_it_works() {
         let mut app = chatting(false);
         say(&mut app, "wait");
         say(&mut app, "hello");
-        assert_eq!(said(&mut app), ["wait"]);
+        assert_eq!(said(&mut app), ["wait", "hello"]);
+        run_until(&mut app, |panel| panel.adding == 0);
+        assert!(panel(&mut app).3.working);
         let button = find(&panel(&mut app).1.tree, "send");
         send(&mut app, button, EventKind::Activate);
         run_until(&mut app, |panel| !panel.working);
-        assert_eq!(said(&mut app), ["wait", "wait"]);
+        assert_eq!(said(&mut app), ["wait", "hello", "wait"]);
     }
 
     #[test]
