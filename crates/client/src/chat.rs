@@ -28,7 +28,7 @@ use crate::menu::{self, MenuOpen};
 use crate::mouse_capture::{ChatOpen, grab_cursor};
 use crate::nav::{change, find, read, set_tooltips};
 use crate::places::Status;
-use crate::settings::{ChatFolder, shown_folder, typed_folder};
+use crate::settings::{ChatFolder, ChatOn, shown_folder, typed_folder};
 use crate::sheets::{self, OpenSheet};
 use crate::suggestions::short;
 use crate::theme::green_islands;
@@ -45,10 +45,11 @@ impl Plugin for ChatPlugin {
         app.init_resource::<Agent>()
             .init_resource::<ChatFolder>()
             .init_resource::<ChatOpen>()
+            .init_resource::<ChatOn>()
             .add_systems(Startup, (spawn, spawn_box))
             .add_systems(
                 Update,
-                (act, close, listen, show, show_box, follow)
+                (act, turn_off, close, listen, show, show_box, follow)
                     .chain()
                     .after(window_mode::act)
                     .before(menu::keep)
@@ -81,6 +82,11 @@ const LONGEST_NAME: usize = 40;
 const MOST_LINES: usize = 200;
 /// How long a copy button shows that it copied, in seconds.
 const COPIED: f32 = 1.5;
+/// How many of a message's blocks share a box. When a box's height changes, Taffy lays out all that's
+/// directly in it again, so a long message in one box would slow down as it grows. For the same
+/// reason, `messages` is `Absolute` in `chat.cml`: otherwise Taffy asks for its content's own size in
+/// more ways than it remembers answers for.
+const GROUP: usize = 8;
 
 #[derive(Component)]
 struct Panel {
@@ -118,6 +124,8 @@ struct Message {
     text: String,
     holder: Id,
     blocks: Vec<(Block, Id)>,
+    /// Boxes in the holder, each with the next `GROUP` blocks.
+    groups: Vec<Id>,
 }
 
 /// Something the agent did, and its row.
@@ -457,24 +465,19 @@ impl Panel {
         let message = self.message.get_or_insert_with(|| Message {
             id: chunk.message_id,
             text: String::new(),
-            holder: tree.append(
-                rows,
-                Element {
-                    gap: Some(Space::S),
-                    ..Element::new(Kind::Box)
-                },
-            ),
+            holder: tree.append(rows, column()),
             blocks: Vec::new(),
+            groups: Vec::new(),
         });
         message.text.push_str(&text.text);
-        message.draw(tree);
     }
 
     /// Gives the message that was growing its copy button.
     fn close_message(&mut self, tree: &mut Tree) {
-        let Some(message) = self.message.take() else {
+        let Some(mut message) = self.message.take() else {
             return;
         };
+        message.draw(tree);
         if message.blocks.is_empty() {
             return tree.remove(message.holder);
         }
@@ -706,8 +709,15 @@ impl Message {
         for (_, id) in self.blocks.drain(same..) {
             tree.remove(id);
         }
+        for group in self.groups.drain(same.div_ceil(GROUP)..) {
+            tree.remove(group);
+        }
         for block in blocks.into_iter().skip(same) {
-            let id = append_block(tree, self.holder, &block);
+            if self.blocks.len() == self.groups.len() * GROUP {
+                self.groups.push(tree.append(self.holder, column()));
+            }
+            let group = *self.groups.last().expect("one was just added");
+            let id = append_block(tree, group, &block);
             self.blocks.push((block, id));
         }
     }
@@ -878,6 +888,13 @@ fn words(text: &str) -> Element {
     }
 }
 
+fn column() -> Element {
+    Element {
+        gap: Some(Space::S),
+        ..Element::new(Kind::Box)
+    }
+}
+
 fn across() -> Element {
     Element {
         direction: Some(Direction::Horizontal),
@@ -954,7 +971,7 @@ fn act(
     time: Res<Time<Real>>,
     mut clipboard: ResMut<Clipboard>,
     mut inputs: Query<&mut EditableText>,
-    own: Res<ChatFolder>,
+    (own, on): (Res<ChatFolder>, Res<ChatOn>),
     mut around: Around,
 ) {
     let (root, mut ui, drawn, mut panel) = panel.into_inner();
@@ -963,7 +980,7 @@ fn act(
         if let Ok(bar) = bars.get(event.root) {
             let pressed = event.kind == EventKind::Activate;
             let id = bar.tree.element(event.element).id.as_str();
-            if !pressed || !["chat", "box"].contains(&id) {
+            if !pressed || !on.0 || !["chat", "box"].contains(&id) {
                 continue;
             }
             around.open.0 = !around.open.0;
@@ -1055,6 +1072,28 @@ fn act(
     panel.show_copied(&mut ui.tree, now);
 }
 
+/// Turning the chat off in settings ends its conversation.
+fn turn_off(
+    on: Res<ChatOn>,
+    panel: Single<(&mut UiRoot, &mut Panel)>,
+    mut bars: Query<&mut UiRoot, (With<Buttons>, Without<Panel>)>,
+    mut open: ResMut<ChatOpen>,
+) {
+    if !on.is_changed() {
+        return;
+    }
+    for mut bar in &mut bars {
+        let button = find(&bar.tree, "chat");
+        change(&mut bar.tree, button, |e| e.hidden = !on.0);
+    }
+    if !on.0 {
+        let (mut ui, mut panel) = panel.into_inner();
+        panel.clear(&mut ui.tree, PathBuf::new());
+        (panel.unseen, panel.news, panel.chosen) = (false, None, None);
+        open.0 = false;
+    }
+}
+
 /// Escape closes the chat, unless something else takes it first, as a captured mouse does.
 fn close(
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -1076,8 +1115,14 @@ fn close(
 
 fn listen(panel: Single<(&mut UiRoot, &mut Panel)>) {
     let (mut ui, mut panel) = panel.into_inner();
+    let mut heard = false;
     while let Some(said) = panel.chat.as_mut().and_then(Chat::next) {
         panel.hear(&mut ui.tree, said);
+        heard = true;
+    }
+    // Once for all the pieces that came in, since drawing takes longer the longer the message is.
+    if heard && let Some(message) = &mut panel.message {
+        message.draw(&mut ui.tree);
     }
 }
 
@@ -1376,6 +1421,30 @@ mod tests {
         send(&mut app, deny, EventKind::Activate);
         run_until(&mut app, |panel| !panel.working);
         assert_eq!(said(&mut app), ["run", "no"]);
+    }
+
+    #[test]
+    fn turning_the_chat_off_ends_the_conversation_and_hides_it() {
+        let mut app = chatting(false);
+        say(&mut app, "wait");
+        app.world_mut().resource_mut::<ChatOn>().0 = false;
+        app.update();
+        let (_, open, _) = state(&mut app);
+        let (_, ui, _, panel) = panel(&mut app);
+        assert!(!open && panel.chat.is_none() && ui.tree.children(panel.rows).is_empty());
+        assert_eq!(boxed(&mut app), None);
+        // Its key presses the button, which is still there.
+        let mut bars = (app.world_mut()).query_filtered::<(Entity, &UiRoot), With<TopBar>>();
+        let (root, ui) = bars.single(app.world()).unwrap();
+        let element = find(&ui.tree, "chat");
+        assert!(ui.tree.element(element).hidden);
+        app.world_mut().write_message(Event {
+            root,
+            element,
+            kind: EventKind::Activate,
+        });
+        app.update();
+        assert!(!state(&mut app).1);
     }
 
     #[test]

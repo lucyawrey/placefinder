@@ -48,6 +48,19 @@ struct File {
     fullscreen_key: Option<String>,
     chat_key: Option<String>,
     chat_folder: Option<PathBuf>,
+    ai_chat: bool,
+    external_mcp: bool,
+}
+
+/// Whether the agent chat is on. It never is in a build without it.
+#[derive(Resource)]
+pub struct ChatOn(pub bool);
+
+#[cfg_attr(not(feature = "agent-chat"), expect(clippy::derivable_impls))]
+impl Default for ChatOn {
+    fn default() -> Self {
+        ChatOn(cfg!(feature = "agent-chat"))
+    }
 }
 
 /// The folder that holds the person's own Places, where the agent chat works.
@@ -166,6 +179,9 @@ pub struct Settings {
     pub keybinds: Keybinds,
     pub look_speed: LookSpeed,
     pub chat_folder: ChatFolder,
+    pub chat_on: ChatOn,
+    /// Whether to serve the developer MCP without being launched with it.
+    pub external_mcp: bool,
     pub saving: Saving,
 }
 
@@ -402,6 +418,8 @@ fn from_file(file: File, path: &Path) -> Settings {
         chat_folder: file
             .chat_folder
             .map_or_else(ChatFolder::default, ChatFolder),
+        chat_on: ChatOn(file.ai_chat && cfg!(feature = "agent-chat")),
+        external_mcp: file.external_mcp && cfg!(feature = "agent-chat"),
         saving: Saving::default(),
         look_speed: LookSpeed(length("look_speed", file.look_speed, 1.0)),
         keybinds: keybinds(

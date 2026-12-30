@@ -8,14 +8,15 @@ use crate::frame::Fullscreen;
 use crate::history::History;
 use crate::keybinds::{Action, Input, Keybind, Keybinds, just_pressed, shortcuts};
 use crate::last_place::LastPlace;
+use crate::mcp::Server;
 use crate::menu::MenuOpen;
 use crate::nav::{change, find};
 use crate::places::Status;
 use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
-    ChatFolder, EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances, Saving,
-    VrPreview, shown_folder, typed_folder,
+    ChatFolder, ChatOn, EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances,
+    Saving, VrPreview, shown_folder, typed_folder,
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
@@ -36,6 +37,7 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<VrPreview>()
             .init_resource::<LookSpeed>()
             .init_resource::<ChatFolder>()
+            .init_resource::<ChatOn>()
             .init_resource::<MenuOpen>()
             .add_message::<Fullscreen>()
             .add_systems(Startup, spawn)
@@ -53,11 +55,12 @@ impl Plugin for SettingsScreenPlugin {
 /// How many of the address's characters fit in a suggestion without a name.
 const LONGEST_ADDRESS: usize = 35;
 /// Each group's id, and its name.
-const GROUPS: [(&str, Text); 4] = [
+const GROUPS: [(&str, Text); 5] = [
     ("general", Text::settings_general),
     ("movement", Text::settings_movement),
     ("controls", Text::settings_controls),
     ("vr", Text::settings_vr),
+    ("ai", Text::settings_ai),
 ];
 
 #[derive(Component, Default)]
@@ -124,11 +127,13 @@ fn read() -> Tree {
         ("fullscreen_label", Text::fullscreen),
         ("chat_label", Text::chat),
         ("chat_folder_label", Text::default_chat_folder),
+        ("ai_chat", Text::turn_chat_on),
+        ("external_mcp", Text::external_mcp),
     ] {
         let id = find(&tree, id);
         tree.update(id, |e| e.text = text.get().into());
     }
-    for id in ["chat_row", "chat_folder_row"] {
+    for id in ["chat_row", "to_ai"] {
         let row = find(&tree, id);
         tree.update(row, |e| e.hidden = !cfg!(feature = "agent-chat"));
     }
@@ -249,7 +254,12 @@ fn act(
     open: Res<OpenSheet>,
     mut focus: ResMut<InputFocus>,
     mut player: Single<&mut Player>,
-    (mut home, mut folder): (ResMut<Home>, ResMut<ChatFolder>),
+    mut home: ResMut<Home>,
+    (mut folder, mut chat_on, mut mcp): (
+        ResMut<ChatFolder>,
+        ResMut<ChatOn>,
+        Option<ResMut<Server>>,
+    ),
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
     (mut immersive, mut preview, mut look, mut binds): (
@@ -277,6 +287,16 @@ fn act(
             EventKind::Change(Value::Bool(on)) if id == "noclip" => player.noclip(*on),
             EventKind::Change(Value::Bool(on)) if id == "vr_preview" => {
                 preview.0 = *on;
+                saving.flag(id, *on);
+            }
+            EventKind::Change(Value::Bool(on)) if id == "ai_chat" => {
+                chat_on.0 = *on;
+                saving.flag(id, *on);
+            }
+            EventKind::Change(Value::Bool(on)) if id == "external_mcp" => {
+                if let Some(mcp) = &mut mcp {
+                    mcp.on = *on;
+                }
                 saving.flag(id, *on);
             }
             EventKind::Change(value) if id == "immersive" => {
@@ -351,10 +371,7 @@ fn act(
                 *home = Home::default();
                 *distances = PortalDistances::default();
                 screen.bad_home = None;
-                *folder = ChatFolder::default();
-                screen.bad_folder = false;
                 fields.extend([
-                    "chat_folder",
                     "immersive",
                     "start_at_last_place",
                     "enter_opens_portals",
@@ -362,6 +379,15 @@ fn act(
                     "portal_load_distance",
                     "opened_portal_distance",
                 ]);
+            }
+            "ai" => {
+                *folder = ChatFolder::default();
+                *chat_on = ChatOn::default();
+                screen.bad_folder = false;
+                if let Some(mcp) = &mut mcp {
+                    mcp.on = false;
+                }
+                fields.extend(["chat_folder", "ai_chat", "external_mcp"]);
             }
             "controls" => {
                 *binds = Keybinds::default();
@@ -426,7 +452,8 @@ fn show(
     history: Res<History>,
     player: Single<&Player>,
     binds: Res<Keybinds>,
-    (home, folder): (Res<Home>, Res<ChatFolder>),
+    home: Res<Home>,
+    (folder, chat_on, mcp): (Res<ChatFolder>, Res<ChatOn>, Option<Res<Server>>),
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
@@ -557,6 +584,11 @@ fn show(
             e.value = Value::Text(home.0.clone());
         }
     });
+    set("ai_chat", &|e| e.checked = chat_on.0);
+    let address = mcp.as_ref().and_then(|mcp| mcp.address());
+    set("external_mcp", &|e| {
+        e.checked = mcp.as_ref().is_some_and(|mcp| mcp.on);
+    });
     set("chat_folder", &|e| {
         if !screen.editing_folder && !screen.bad_folder {
             e.value = Value::Text(shown_folder(&folder.0));
@@ -573,7 +605,11 @@ fn show(
         change(tree, id, to);
     };
     let (note, color) = match GROUPS[screen.group].0 {
-        "general" if screen.bad_folder => (Text::chat_folder_missing.get(), Token::Danger),
+        "ai" if screen.bad_folder => (Text::chat_folder_missing.get(), Token::Danger),
+        "ai" => match mcp.as_ref().and_then(|mcp| mcp.problem.as_deref()) {
+            Some(problem) => (problem, Token::Danger),
+            None => (address.as_deref().unwrap_or_default(), Token::Muted),
+        },
         "general" => (
             screen.bad_home.as_deref().unwrap_or_default(),
             Token::Danger,

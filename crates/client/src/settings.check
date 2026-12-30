@@ -33,4 +33,6 @@ class Settings(
   fullscreen_key: String? = None
   chat_key: String? = None
   chat_folder: String? = None
+  ai_chat: Bool = true
+  external_mcp: Bool = false
 )

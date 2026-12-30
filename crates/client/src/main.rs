@@ -80,7 +80,8 @@ fn main() {
 
     let mut app = App::new();
     source::register(&mut app);
-    if mcp_port.is_some() {
+    let has_mcp = mcp_port.is_some() || cfg!(feature = "agent-chat");
+    if has_mcp {
         // Before `LogPlugin`, whose `custom_layer` reads it.
         app.init_resource::<mcp::Logs>();
     }
@@ -138,8 +139,8 @@ fn main() {
     }
     #[cfg(feature = "agent-chat")]
     app.add_plugins(chat::ChatPlugin);
-    if let Some(port) = mcp_port {
-        app.add_plugins(mcp::McpPlugin { port });
+    if has_mcp {
+        app.add_plugins(mcp::McpPlugin { port: mcp_port });
     }
     // After `LogPlugin`, so a broken settings file is logged.
     let mut settings = settings::read();
@@ -156,6 +157,10 @@ fn main() {
     app.insert_resource(settings.keybinds);
     app.insert_resource(settings.look_speed);
     app.insert_resource(settings.chat_folder);
+    app.insert_resource(settings.chat_on);
+    if settings.external_mcp {
+        app.world_mut().resource_mut::<mcp::Server>().on = true;
+    }
     app.insert_resource(settings.saving);
     app.insert_resource(settings.enter);
     app.insert_resource(settings.immersive);

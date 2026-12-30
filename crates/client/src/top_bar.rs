@@ -12,7 +12,7 @@ use crate::nav::{Nav, NavPlugin, change, find, read, set_tooltips};
 use crate::player::{Mode, Player};
 use crate::recents::Shelves;
 use crate::restart::in_vr;
-use crate::settings::EnterOpens;
+use crate::settings::{ChatOn, EnterOpens};
 use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::{ThemeFonts, green_islands};
 use crate::vr_ui::PanelMenu;
@@ -27,6 +27,7 @@ impl Plugin for TopBarPlugin {
             .init_resource::<ThemeFonts>()
             .init_resource::<OpenSheet>()
             .init_resource::<ChatOpen>()
+            .init_resource::<ChatOn>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
@@ -116,7 +117,7 @@ fn show(
     headset: Option<Res<XrState>>,
     player: Option<Single<&Player>>,
     sheet: Res<OpenSheet>,
-    enter: Res<EnterOpens>,
+    (enter, chat_on): (Res<EnterOpens>, Res<ChatOn>),
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let (mut ui, mut node, mut shelves) = bar.into_inner();
@@ -141,11 +142,7 @@ fn show(
     } else {
         0.0
     };
-    let chat = if cfg!(feature = "agent-chat") {
-        BUTTON
-    } else {
-        0.0
-    };
+    let chat = if chat_on.0 { BUTTON } else { 0.0 };
     let width = (window.width() - BESIDE_ADDRESS - badge - button - chat).clamp(0.0, ADDRESS_WIDTH);
     set("middle", &|e| e.width = Some(ui::Length::Px(width)));
     shelves.room = width - AROUND_SHELVES;

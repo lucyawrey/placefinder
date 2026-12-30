@@ -1117,7 +1117,20 @@ fn scroll_nodes(node: Node, scroll: Scroll) -> (Node, Node, Node) {
             MaxTrackSizingFunction::Fraction(1.0),
         )
     };
+    let edges = [node.top, node.bottom, node.left, node.right];
+    let fixed = node.position_type == PositionType::Absolute && !edges.contains(&Val::Auto);
+    let (position_type, edge) = match fixed {
+        true => (PositionType::Absolute, px(0)),
+        false => (PositionType::Relative, Val::Auto),
+    };
     let area = Node {
+        // The content can't change a size set by its edges. Taffy would still ask for the content's
+        // own size, in more ways than it remembers answers for, and lay it all out again each time.
+        position_type,
+        top: edge,
+        bottom: edge,
+        left: edge,
+        right: edge,
         overflow: match scroll {
             Scroll::Vertical => Overflow::scroll_y(),
             Scroll::Horizontal => Overflow::scroll_x(),

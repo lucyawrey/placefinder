@@ -6,6 +6,7 @@ mod screenshot;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use base64::Engine;
@@ -38,43 +39,105 @@ pub const PORT: u16 = 7414;
 const KEPT_LINES: usize = 1000;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Serves the developer MCP on `127.0.0.1:<port>`; port 0 picks a free one.
+/// Serves the developer MCP on `127.0.0.1` while `Server` is on.
 pub struct McpPlugin {
-    pub port: u16,
+    /// The port to serve it on from the start; 0 picks a free one. `None` leaves it off.
+    pub port: Option<u16>,
 }
 
-/// The port the MCP server listens on, for tests that ask for a free one.
-#[cfg(test)]
+/// The developer MCP's server.
 #[derive(Resource)]
-pub(crate) struct McpPort(pub u16);
+pub struct Server {
+    pub on: bool,
+    /// Why it couldn't start last.
+    pub problem: Option<String>,
+    port: u16,
+    tools: Tools,
+    running: Option<Running>,
+}
+
+struct Running {
+    port: u16,
+    stop: oneshot::Sender<()>,
+    thread: JoinHandle<()>,
+    /// How the app ran without an agent.
+    before: WinitSettings,
+}
+
+impl Server {
+    /// Where agents reach it while it runs.
+    pub fn address(&self) -> Option<String> {
+        let port = self.running.as_ref()?.port;
+        Some(format!("http://127.0.0.1:{port}/mcp"))
+    }
+
+    fn start(&mut self, winit: &mut WinitSettings) -> Result<(), String> {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", self.port))
+            .and_then(|l| l.set_nonblocking(true).map(|_| l))
+            .map_err(|e| {
+                let slots: [(&str, &dyn std::fmt::Display); 2] =
+                    [("port", &self.port), ("error", &e)];
+                Text::mcp_listen_failed.fill(&slots)
+            })?;
+        let port = listener.local_addr().unwrap().port();
+        let (stop, stopped) = oneshot::channel();
+        let tools = self.tools.clone();
+        let thread = std::thread::spawn(move || serve_http(listener, port, tools, stopped));
+        // Agents drive the client from another window, so it keeps running unfocused.
+        let before = std::mem::replace(winit, WinitSettings::continuous());
+        self.running = Some(Running {
+            port,
+            stop,
+            thread,
+            before,
+        });
+        info!("serving the developer MCP at http://127.0.0.1:{port}/mcp");
+        Ok(())
+    }
+}
+
+/// Starts or stops the server when it's turned on or off.
+fn serve(mut server: ResMut<Server>, mut winit: ResMut<WinitSettings>) {
+    if server.on == server.running.is_some() {
+        return;
+    }
+    if let Some(running) = server.running.take() {
+        _ = running.stop.send(());
+        // Its port is free again once it ends.
+        _ = running.thread.join();
+        *winit = running.before;
+    } else {
+        server.problem = server.start(&mut winit).err();
+        server.on = server.problem.is_none();
+    }
+}
 
 impl Plugin for McpPlugin {
     fn build(&self, app: &mut App) {
-        // Bound here rather than on the server thread, so a taken port stops the client at
-        // startup instead of failing silently.
-        let listener = std::net::TcpListener::bind(("127.0.0.1", self.port))
-            .and_then(|l| l.set_nonblocking(true).map(|_| l))
-            .unwrap_or_else(|e| {
-                let slots: [(&str, &dyn std::fmt::Display); 2] =
-                    [("port", &self.port), ("error", &e)];
-                eprintln!("{}", Text::mcp_listen_failed.fill(&slots));
-                std::process::exit(1);
-            });
-        let port = listener.local_addr().unwrap().port();
         let tools = Tools {
             requests: channel(app),
             moves: channel(app),
             hands: channel(app),
             logs: app.world_mut().get_resource_or_init::<Logs>().clone(),
         };
-        std::thread::spawn(move || serve_http(listener, port, tools));
-        info!("serving the developer MCP at http://127.0.0.1:{port}/mcp");
-        #[cfg(test)]
-        app.insert_resource(McpPort(port));
-        app.add_plugins((MovesPlugin, HandsPlugin))
-            // Agents drive the client from another window, so it keeps running unfocused.
-            .insert_resource(WinitSettings::continuous())
-            .add_systems(Update, answer.before(Traveling));
+        let mut server = Server {
+            on: self.port.is_some(),
+            problem: None,
+            port: self.port.unwrap_or(PORT),
+            tools,
+            running: None,
+        };
+        let mut winit = app.world_mut().get_resource_or_init::<WinitSettings>();
+        // A taken port stops a client launched with the MCP, instead of failing silently.
+        if server.on
+            && let Err(e) = server.start(&mut winit)
+        {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        app.insert_resource(server)
+            .add_plugins((MovesPlugin, HandsPlugin))
+            .add_systems(Update, (serve, answer.before(Traveling)));
     }
 }
 
@@ -85,7 +148,12 @@ fn channel<T: Send + 'static>(app: &mut App) -> mpsc::Sender<T> {
     sender
 }
 
-fn serve_http(listener: std::net::TcpListener, port: u16, tools: Tools) {
+fn serve_http(
+    listener: std::net::TcpListener,
+    port: u16,
+    tools: Tools,
+    stopped: oneshot::Receiver<()>,
+) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -104,9 +172,11 @@ fn serve_http(listener: std::net::TcpListener, port: u16, tools: Tools) {
             config,
         );
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-        axum::serve(listener, axum::Router::new().nest_service("/mcp", service))
-            .await
-            .unwrap();
+        let served = axum::serve(listener, axum::Router::new().nest_service("/mcp", service));
+        tokio::select! {
+            ended = served => ended.unwrap(),
+            _ = stopped => {}
+        }
     });
 }
 
@@ -500,7 +570,6 @@ pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::OnceLock;
-    use std::thread::JoinHandle;
     use std::time::Instant;
 
     use bevy::log::tracing_subscriber::Registry;
@@ -542,10 +611,16 @@ pub(crate) mod tests {
                     HistoryPlugin,
                     TopBarPlugin,
                     FramePlugin,
-                    McpPlugin { port: 0 },
+                    McpPlugin { port: Some(0) },
                 ));
         });
-        let port = app.world().resource::<McpPort>().0;
+        let port = app
+            .world()
+            .resource::<Server>()
+            .running
+            .as_ref()
+            .unwrap()
+            .port;
         (app, port)
     }
 
@@ -650,6 +725,25 @@ pub(crate) mod tests {
             text(&unparsable),
             Address::parse("place:///x").unwrap_err().to_string()
         );
+    }
+
+    #[test]
+    fn turning_the_server_off_frees_its_port_and_a_taken_port_keeps_it_off() {
+        let (mut app, port) = mcp_app();
+        let turn = |app: &mut App, on: bool| {
+            let mut server = app.world_mut().resource_mut::<Server>();
+            (server.on, server.port) = (on, port);
+            app.update();
+            let server = app.world().resource::<Server>();
+            (server.on, server.problem.is_some())
+        };
+        assert_eq!(turn(&mut app, false), (false, false));
+        let taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        assert_eq!(turn(&mut app, true), (false, true));
+        drop(taken);
+        assert_eq!(turn(&mut app, true), (true, false));
+        let scene = call(&mut app, port, "inspect_scene", json!({}));
+        assert_eq!(scene["isError"], false);
     }
 
     #[test]
