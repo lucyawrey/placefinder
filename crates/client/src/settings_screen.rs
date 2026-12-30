@@ -8,7 +8,7 @@ use crate::frame::Fullscreen;
 use crate::history::History;
 use crate::keybinds::{Action, Input, Keybind, Keybinds, just_pressed, shortcuts};
 use crate::last_place::LastPlace;
-use crate::menu::MenuOpen;
+use crate::menu::{Menu, MenuOpen};
 use crate::nav::{change, find};
 use crate::places::Status;
 use crate::player::{Mode, Player};
@@ -213,7 +213,7 @@ fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
 /// Starts the app again in VR or on the desktop when asked, where the player is.
 fn restart(
     mut events: MessageReader<Event>,
-    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<TopBar>)>>,
+    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<TopBar>, With<Menu>)>>,
     status: Res<Status>,
     last: Res<LastPlace>,
     restart: Res<Restart>,
@@ -224,7 +224,7 @@ fn restart(
     let asked = events.read().any(|e| {
         e.kind == EventKind::Activate
             && roots.get(e.root).is_ok_and(|ui| {
-                ["restart", "leave_vr"].contains(&ui.tree.element(e.element).id.as_str())
+                ["restart", "switch_vr"].contains(&ui.tree.element(e.element).id.as_str())
             })
     });
     if asked {
@@ -615,6 +615,7 @@ fn show(
 
 #[cfg(test)]
 mod tests {
+    use crate::headset::Connected;
     use bevy::input::ButtonState;
     use bevy::input::mouse::MouseButtonInput;
     use bevy::input_focus::FocusCause;
@@ -692,26 +693,35 @@ mod tests {
     }
 
     #[test]
-    fn the_bar_has_a_way_out_of_vr_only_in_vr() {
-        for headset in [XrState::Unavailable, XrState::Idle, XrState::Running] {
+    fn the_bar_and_menu_have_a_way_into_vr_with_a_headset_connected_and_out_of_it_in_vr() {
+        for (headset, connected, vr) in [
+            (XrState::Unavailable, false, None),
+            (XrState::Unavailable, true, Some(true)),
+            (XrState::Idle, false, Some(false)),
+            (XrState::Running, false, Some(false)),
+        ] {
             let mut app = opened("meadow");
             let (send, restart) = std::sync::mpsc::channel();
             let mcp_port = None;
             app.insert_resource(Restart { send, mcp_port });
             app.insert_resource(headset);
+            app.insert_resource(Connected(connected));
             app.update();
-            let mut bars = app.world_mut().query_filtered::<&UiRoot, With<TopBar>>();
-            let tree = &bars.single(app.world()).unwrap().tree;
-            let hidden = tree.element(find(tree, "leave_vr")).hidden;
-            assert_eq!(hidden, headset == XrState::Unavailable, "{headset:?}");
-            if !hidden {
-                send_on::<TopBar>(&mut app, "leave_vr", EventKind::Activate);
+            let mut roots =
+                (app.world_mut()).query_filtered::<&UiRoot, Or<(With<TopBar>, With<Menu>)>>();
+            for ui in roots.iter(app.world()) {
+                let hidden = ui.tree.element(find(&ui.tree, "switch_vr")).hidden;
+                assert_eq!(hidden, vr.is_none(), "{headset:?}");
+            }
+            let Some(vr) = vr else { continue };
+            for send_on in [send_on::<TopBar>, send_on::<Menu>] {
+                send_on(&mut app, "switch_vr", EventKind::Activate);
                 assert_eq!(
                     crate::parse(restart.try_recv().unwrap()),
                     Ok(crate::Launch::Client {
                         address: Some(example("meadow")),
                         mcp_port,
-                        vr: false,
+                        vr,
                     })
                 );
             }

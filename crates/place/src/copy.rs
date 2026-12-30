@@ -32,6 +32,8 @@ texts! {
     settings_movement,
     settings_general,
     settings_vr,
+    menu_enter_vr,
+    menu_leave_vr,
     restart_in_vr,
     restart_on_desktop,
     change_key,

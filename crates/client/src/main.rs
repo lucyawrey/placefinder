@@ -11,6 +11,7 @@ mod controllers;
 mod cuts;
 mod folders;
 mod frame;
+mod headset;
 mod history;
 mod keybinds;
 mod labels;
@@ -37,9 +38,9 @@ mod sky;
 mod source;
 mod steady;
 mod suggestions;
+mod teleport;
 mod theme;
 mod toasts;
-mod teleport;
 mod top_bar;
 mod views;
 mod vr;
@@ -135,6 +136,7 @@ fn main() {
     if vr {
         app.add_plugins(vr::VrPlugin);
     }
+    app.add_plugins(headset::HeadsetPlugin);
     if let Some(port) = mcp_port {
         app.add_plugins(mcp::McpPlugin { port });
     }
