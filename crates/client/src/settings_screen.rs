@@ -116,10 +116,13 @@ fn read() -> Tree {
         ("forward_label", Text::forward),
         ("reload_label", Text::reload),
         ("fullscreen_label", Text::fullscreen),
+        ("chat_label", Text::chat),
     ] {
         let id = find(&tree, id);
         tree.update(id, |e| e.text = text.get().into());
     }
+    let chat = find(&tree, "chat_row");
+    tree.update(chat, |e| e.hidden = !cfg!(feature = "agent-chat"));
     tree
 }
 

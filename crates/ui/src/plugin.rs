@@ -12,7 +12,7 @@ use bevy::picking::hover::Hovered;
 use bevy::picking::pointer::{PointerButton, PointerId};
 use bevy::prelude::*;
 use bevy::text::{
-    EditableText, EditableTextSystems, FontSize, FontSource, FontWeight, LineHeight,
+    EditableText, EditableTextSystems, FontSize, FontSource, FontWeight, LineBreak, LineHeight,
     TextCursorStyle, TextEdit,
 };
 use bevy::ui::{Checked, InteractionDisabled, OverrideClip, Pressed, UiSystems};
@@ -52,6 +52,7 @@ impl Plugin for UiPlugin {
                 (
                     start,
                     read_typing,
+                    grow_inputs,
                     show_state,
                     draw,
                     show_focus,
@@ -602,6 +603,9 @@ fn draw_element(
         if words_inside {
             entity.insert(Text::new(element.text.clone()));
         }
+        if element.break_words {
+            entity.insert(TextLayout::linebreak(LineBreak::WordOrCharacter));
+        }
         let fill = fill_look.shade(fill);
         let mut shadows = vec![];
         if element.shadow {
@@ -648,7 +652,11 @@ fn draw_element(
             let value = element.value.text().to_string();
             match current.text {
                 None => {
-                    entity.insert((EditableText::new(value), TextLayout::no_wrap()));
+                    let layout = match element.lines > 1 {
+                        true => TextLayout::linebreak(LineBreak::WordOrCharacter),
+                        false => TextLayout::no_wrap(),
+                    };
+                    entity.insert((EditableText::new(value), layout));
                 }
                 Some(shown) if !current.focused && shown != value => {
                     entity.entry::<EditableText>().and_modify(move |mut text| {
@@ -867,11 +875,16 @@ fn draw_parts(
                     position_type: PositionType::Absolute,
                     flex_direction: FlexDirection::Column,
                     min_width: percent(100),
-                    padding: UiRect::vertical(px(theme.space(Space::Xs))),
+                    padding: match theme.rounded {
+                        true => UiRect::all(px(theme.space(Space::Xs))),
+                        false => UiRect::vertical(px(theme.space(Space::Xs))),
+                    },
+                    border: UiRect::all(px(if theme.rounded { 1 } else { 0 })),
                     border_radius: BorderRadius::all(px(theme.list_radius)),
                     ..default()
                 },
                 BackgroundColor(theme.color(element::Color::Surface)),
+                BorderColor::all(theme.color(element::Color::Line)),
             ));
         }
         Shape::Plain | Shape::Scroll(_) => {}
@@ -1205,6 +1218,24 @@ fn read_typing(
             element: draws.id,
             kind: EventKind::Change(value),
         });
+    }
+}
+
+/// Makes text inputs that wrap as tall as their text, up to their most lines.
+fn grow_inputs(roots: Query<&UiRoot>, mut inputs: Query<(&Draws, &mut EditableText)>) {
+    for (draws, mut input) in &mut inputs {
+        let most = match roots.get(draws.root) {
+            Ok(ui) if ui.tree.contains(draws.id) => ui.tree.element(draws.id).lines,
+            _ => continue,
+        };
+        // It has no layout in the frame after a change.
+        let Some(lines) = input.editor().try_layout().map(|layout| layout.len()) else {
+            continue;
+        };
+        let lines = Some(lines.clamp(1, most.max(1) as usize) as f32);
+        if input.visible_lines != lines {
+            input.visible_lines = lines;
+        }
     }
 }
 
@@ -1575,15 +1606,24 @@ fn activate(
 
 fn submit(
     input: On<FocusedInput<KeyboardInput>>,
-    inputs: Query<(&Draws, &EditableText)>,
+    keys: Res<ButtonInput<KeyCode>>,
+    roots: Query<&UiRoot>,
+    mut inputs: Query<(&Draws, &mut EditableText)>,
     mut events: MessageWriter<Event>,
 ) {
     let key = &input.input;
     if key.state.is_pressed()
         && !key.repeat
         && key.key_code == KeyCode::Enter
-        && let Ok((draws, typed)) = inputs.get(input.focused_entity)
+        && let Ok((draws, mut typed)) = inputs.get_mut(input.focused_entity)
+        // Enter then picks what an input method offers.
+        && !typed.is_composing()
     {
+        let wraps = (roots.get(draws.root)).is_ok_and(|ui| ui.tree.element(draws.id).lines > 1);
+        if wraps && keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            typed.queue_edit(TextEdit::Insert("\n".into()));
+            return;
+        }
         events.write(Event {
             root: draws.root,
             element: draws.id,

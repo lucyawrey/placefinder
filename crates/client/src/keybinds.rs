@@ -267,12 +267,13 @@ pub enum Action {
     Settings,
     Immersive,
     Fullscreen,
+    Chat,
 }
 
 const ACTIONS: usize = Action::ALL.len();
 
 impl Action {
-    pub const ALL: [Action; 17] = [
+    pub const ALL: [Action; 18] = [
         Action::WalkForward,
         Action::WalkBack,
         Action::WalkLeft,
@@ -290,6 +291,7 @@ impl Action {
         Action::Settings,
         Action::Immersive,
         Action::Fullscreen,
+        Action::Chat,
     ];
 
     /// Its field in `settings.con`.
@@ -312,6 +314,7 @@ impl Action {
             Action::Settings => "settings_key",
             Action::Immersive => "immersive_key",
             Action::Fullscreen => "fullscreen_key",
+            Action::Chat => "chat_key",
         }
     }
 
@@ -353,6 +356,8 @@ impl Action {
             Action::Immersive => one(if MAC { "Cmd+Shift+F" } else { "Ctrl+Shift+F" }),
             Action::Fullscreen if MAC => [None; 2],
             Action::Fullscreen => one("F11"),
+            Action::Chat if !cfg!(feature = "agent-chat") => [None; 2],
+            Action::Chat => one(if MAC { "Cmd+Shift+A" } else { "Ctrl+Shift+A" }),
         }
     }
 }
@@ -505,6 +510,7 @@ pub fn shortcuts(
             (Action::Back, "back"),
             (Action::Forward, "forward"),
             (Action::Reload, "reload"),
+            (Action::Chat, "chat"),
         ] {
             if pressed(action) {
                 events.write(Event {

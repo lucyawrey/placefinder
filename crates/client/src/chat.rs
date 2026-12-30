@@ -1,548 +1,1240 @@
-//! The built-in agent chat: runs Claude Code through its adapter, `claude-agent-acp`, and speaks the
-//! Agent Client Protocol with it.
+//! The built-in agent chat, in a panel at the window's right side.
 
-#![cfg_attr(not(test), expect(dead_code, reason = "nothing shows the chat yet"))]
+mod connection;
+mod message;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::thread::JoinHandle;
 
-use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOptionId,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionNotification, SessionUpdate, SetSessionModeRequest,
-    StopReason,
+    ContentBlock, ContentChunk, MessageId, PermissionOptionId, PermissionOptionKind, SessionMode,
+    SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolKind,
 };
-use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{
-    AcpAgent, AcpAgentConfig, Agent, Client, ConnectTo, Error, ErrorCode, on_receive_notification,
-    on_receive_request,
+use bevy::clipboard::Clipboard;
+use bevy::ecs::system::SystemParam;
+use bevy::input_focus::{FocusCause, InputFocus};
+use bevy::prelude::*;
+use bevy::text::EditableText;
+use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+use place::{Base, Text};
+use ui::{
+    Align, Color as Token, Direction, Drawn, Element, Event, EventKind, Font, IconName, Id,
+    Justify, Kind, Length, Space, TextSize, Tree, UiRoot, Value,
 };
-use rmcp::serde_json::json;
-use tokio::sync::{mpsc, oneshot};
 
-/// The mode a conversation starts in: files in its folder change freely, and most commands ask first.
-const MODE: &str = "acceptEdits";
+use crate::menu::{self, MenuOpen};
+use crate::mouse_capture::{ChatOpen, grab_cursor};
+use crate::nav::{change, find, read, set_tooltips};
+use crate::places::Status;
+use crate::sheets::OpenSheet;
+use crate::suggestions::short;
+use crate::theme::green_islands;
+use crate::top_bar::{AROUND, HEIGHT, Pieces, TopBar, chat_width};
+use crate::window_mode::{self, IsImmersive, show_on};
+use connection::{Approval, Chat, Said};
+use message::{Block, Style};
 
-/// The adapter at `path`, with Claude Code.
-pub fn claude(path: PathBuf) -> AcpAgent {
-    // Claude Code would bill a key left in the environment before the plan the person signed in
-    // to. It takes an empty one as none.
-    AcpAgent::new(AcpAgentConfig::new(path).env("ANTHROPIC_API_KEY", ""))
-}
+pub struct ChatPlugin;
 
-#[derive(Debug)]
-pub enum Said {
-    /// The conversation can start.
-    Ready,
-    Update(SessionUpdate),
-    Asks(Approval),
-    /// The answer to a prompt is complete.
-    Done(StopReason),
-    /// The prompt wasn't answered, since the person has to sign in first.
-    SignedOut,
-    /// The prompt wasn't answered, and why.
-    Failed(String),
-    /// The agent is gone, and why.
-    Ended(String),
-}
-
-/// Something the agent may only do once the person allows it. Dropping it refuses, without an answer.
-#[derive(Debug)]
-pub struct Approval {
-    pub request: RequestPermissionRequest,
-    responder: Option<Responder<RequestPermissionResponse>>,
-}
-
-impl Approval {
-    /// Answers with one of the request's options.
-    pub fn answer(mut self, option: PermissionOptionId) {
-        self.send(RequestPermissionOutcome::Selected(
-            SelectedPermissionOutcome::new(option),
-        ));
-    }
-
-    fn send(&mut self, outcome: RequestPermissionOutcome) {
-        if let Some(responder) = self.responder.take() {
-            // It fails only once the agent is gone, which `Said::Ended` tells.
-            _ = responder.respond(RequestPermissionResponse::new(outcome));
-        }
+impl Plugin for ChatPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Agent>()
+            .init_resource::<ChatOpen>()
+            .add_systems(Startup, spawn)
+            .add_systems(
+                Update,
+                (act, close, listen, show, follow)
+                    .chain()
+                    .after(window_mode::act)
+                    .before(menu::keep)
+                    .before(grab_cursor),
+            );
     }
 }
 
-impl Drop for Approval {
+/// Starts an agent in a folder and a mode. `None` if there's no agent on this computer.
+#[derive(Resource)]
+struct Agent(fn(PathBuf, String) -> Option<Chat>);
+
+impl Default for Agent {
+    fn default() -> Self {
+        Agent(|folder, mode| {
+            let path = std::env::var_os("PLACEFINDER_CLAUDE_AGENT")?;
+            let agent = connection::claude(path.into());
+            Some(Chat::start(agent, folder, mode.into()))
+        })
+    }
+}
+
+/// How many characters of a step or the folder fit on their line.
+const LONGEST_STEP: usize = 30;
+const LONGEST_FOLDER: usize = 30;
+/// How many characters of the agent's own name for an answer fit on its button.
+const LONGEST_NAME: usize = 40;
+/// The most lines shown of a file's changes or a command's output.
+const MOST_LINES: usize = 200;
+/// How long a copy button shows that it copied, in seconds.
+const COPIED: f32 = 1.5;
+
+#[derive(Component)]
+struct Panel {
+    rows: Id,
+    chat: Option<Chat>,
+    /// Where the agent works.
+    folder: PathBuf,
+    mode: String,
+    /// Whether anything was sent in this conversation.
+    talked: bool,
+    working: bool,
+    /// Whether the agent finished or asked something while the panel was closed.
+    unseen: bool,
+    /// Whether the newest row stays in view.
+    following: bool,
+    /// How far the rows scrolled at most in the last frame.
+    furthest: f32,
+    /// The agent's message that's still growing.
+    message: Option<Message>,
+    steps: HashMap<ToolCallId, Step>,
+    cards: Vec<Card>,
+    /// What each copy button copies, and since when it shows that it did.
+    copies: HashMap<Id, (String, Option<f32>)>,
+    ending: Ending,
+}
+
+struct Message {
+    id: Option<MessageId>,
+    text: String,
+    holder: Id,
+    blocks: Vec<(Block, Id)>,
+}
+
+/// Something the agent did, and its row.
+struct Step {
+    call: ToolCall,
+    row: Id,
+    title: Id,
+    note: Id,
+    failed: Id,
+    details: Id,
+}
+
+/// An approval that waits for the person.
+struct Card {
+    id: Id,
+    // `Approval` can't be shared between threads, and a component has to be.
+    approval: Mutex<Approval>,
+    options: Vec<(Id, PermissionOptionId)>,
+}
+
+/// Conversations that are ending, which takes the agent a second or so.
+#[derive(Default)]
+struct Ending(Vec<JoinHandle<()>>);
+
+impl Ending {
+    fn end(&mut self, chat: Option<Chat>) {
+        self.0.retain(|thread| !thread.is_finished());
+        self.0
+            .extend(chat.map(|chat| std::thread::spawn(|| drop(chat))));
+    }
+}
+
+impl Drop for Ending {
     fn drop(&mut self) {
-        self.send(RequestPermissionOutcome::Cancelled);
-    }
-}
-
-enum Ask {
-    Prompt(String),
-    Stop,
-}
-
-/// A conversation with an agent running on its own thread. Dropping it ends the agent, and waits
-/// until it and the commands it runs are gone.
-pub struct Chat {
-    asks: mpsc::UnboundedSender<Ask>,
-    said: mpsc::UnboundedReceiver<Said>,
-    close: Option<oneshot::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Chat {
-    /// Starts the agent in `folder`, which has to exist.
-    pub fn start(agent: impl ConnectTo<Client> + 'static, folder: PathBuf) -> Chat {
-        let (asks, asked) = mpsc::unbounded_channel();
-        let (say, said) = mpsc::unbounded_channel();
-        let (close, closed) = oneshot::channel();
-        let thread = std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap();
-            if let Err(e) = runtime.block_on(connect(agent, folder, asked, say.clone(), closed)) {
-                _ = say.send(Said::Ended(e.to_string()));
-            }
-        });
-        Chat {
-            asks,
-            said,
-            close: Some(close),
-            thread: Some(thread),
-        }
-    }
-
-    pub fn prompt(&self, text: impl Into<String>) {
-        _ = self.asks.send(Ask::Prompt(text.into()));
-    }
-
-    /// Ends the turn that's running, which then says it's done. An approval it waits for has to be
-    /// dropped too.
-    pub fn stop(&self) {
-        _ = self.asks.send(Ask::Stop);
-    }
-
-    /// What the agent said since the last call, one at a time.
-    pub fn next(&mut self) -> Option<Said> {
-        self.said.try_recv().ok()
-    }
-}
-
-impl Drop for Chat {
-    fn drop(&mut self) {
-        drop(self.close.take());
-        // Closing its input lets the agent end its own commands, which are out of reach once it's
-        // killed. The connection gives it at most three seconds.
-        if let Some(thread) = self.thread.take() {
+        for thread in self.0.drain(..) {
             _ = thread.join();
         }
     }
 }
 
-async fn connect(
-    agent: impl ConnectTo<Client> + 'static,
-    folder: PathBuf,
-    asked: mpsc::UnboundedReceiver<Ask>,
-    say: mpsc::UnboundedSender<Said>,
-    closed: oneshot::Receiver<()>,
-) -> Result<(), Error> {
-    let (updates, asks) = (say.clone(), say.clone());
-    Client
-        .v1()
-        .on_receive_notification(
-            async move |it: SessionNotification, _| {
-                _ = updates.send(Said::Update(it.update));
-                Ok(())
-            },
-            on_receive_notification!(),
-        )
-        .on_receive_request(
-            async move |request: RequestPermissionRequest, responder, _| {
-                _ = asks.send(Said::Asks(Approval {
-                    request,
-                    responder: Some(responder),
-                }));
-                Ok(())
-            },
-            on_receive_request!(),
-        )
-        .connect_with(agent, async move |to| {
-            tokio::select! {
-                ended = converse(&to, folder, asked, say) => ended,
-                () = to.incoming_closed() => {
-                    Err(Error::internal_error().data("the agent stopped by itself"))
-                }
-                _ = closed => Ok(()),
-            }
-        })
-        .await
+fn spawn(mut commands: Commands) {
+    let mut tree = read("chat.cml", include_str!("chat/chat.cml"));
+    for (id, text) in [("title", Text::chat_title), ("hint", Text::chat_hint)] {
+        let id = find(&tree, id);
+        tree.update(id, |e| e.text = text.get().into());
+    }
+    set_tooltips(
+        &mut tree,
+        &[("new", Text::new_chat), ("close_chat", Text::close_chat)],
+    );
+    let panel = Panel {
+        rows: find(&tree, "rows"),
+        chat: None,
+        folder: PathBuf::new(),
+        mode: connection::MODE.into(),
+        talked: false,
+        working: false,
+        unseen: false,
+        following: true,
+        furthest: 0.0,
+        message: None,
+        steps: HashMap::new(),
+        cards: Vec::new(),
+        copies: HashMap::new(),
+        ending: Ending::default(),
+    };
+    commands.spawn((
+        Name::new("Chat"),
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(AROUND),
+            bottom: px(AROUND),
+            display: Display::None,
+            ..default()
+        },
+        // Over the page, and under the menu and the sheets.
+        GlobalZIndex(1),
+        ZIndex(-1),
+        Pieces(vec![tree.root()]),
+        UiRoot {
+            tree,
+            theme: green_islands(),
+            assets: String::new(),
+            tab_group: 0,
+            see_through: true,
+        },
+        panel,
+    ));
 }
 
-async fn converse(
-    to: &ConnectionTo<Agent>,
-    folder: PathBuf,
-    mut asked: mpsc::UnboundedReceiver<Ask>,
-    say: mpsc::UnboundedSender<Said>,
-) -> Result<(), Error> {
-    to.send_request(InitializeRequest::new(ProtocolVersion::V1))
-        .block_task()
-        .await?;
-    // Without this, Claude Code runs the commands that settings in the folder name, and a Place's
-    // folder may be someone else's.
-    let options = json!({ "claudeCode": { "options": { "settingSources": ["user"] } } });
-    let session = to
-        .send_request(NewSessionRequest::new(folder).meta(options.as_object().cloned()))
-        .block_task()
-        .await?;
-    let id = session.session_id;
-    to.send_request(SetSessionModeRequest::new(id.clone(), MODE))
-        .block_task()
-        .await?;
-    _ = say.send(Said::Ready);
-    while let Some(ask) = asked.recv().await {
-        match ask {
-            Ask::Prompt(text) => {
-                let say = say.clone();
-                to.send_request(PromptRequest::new(
-                    id.clone(),
-                    vec![ContentBlock::from(text)],
-                ))
-                .on_receiving_result(async move |answer| {
-                    _ = say.send(match answer {
-                        Ok(answer) => Said::Done(answer.stop_reason),
-                        Err(e) if e.code == ErrorCode::AUTH_REQUIRED => Said::SignedOut,
-                        Err(e) => Said::Failed(e.to_string()),
-                    });
-                    Ok(())
-                })?;
-            }
-            Ask::Stop => to.send_notification(CancelNotification::new(id.clone()))?,
+/// The folder a new conversation works in: the current Place's, if it's on this computer.
+fn folder(status: &Status) -> PathBuf {
+    let place = (status.current.as_ref()).and_then(|current| match current.address.base() {
+        Base::Folder(folder) => Some(folder),
+        Base::Http(_) => None,
+    });
+    place.unwrap_or_else(|| {
+        let home = std::env::home_dir().unwrap_or_default();
+        home.join("Placefinder")
+    })
+}
+
+impl Panel {
+    /// Ends the conversation and starts another.
+    fn start(&mut self, tree: &mut Tree, agent: &Agent, folder: PathBuf) {
+        self.ending.end(self.chat.take());
+        for row in tree.children(self.rows).to_vec() {
+            tree.remove(row);
+        }
+        (self.talked, self.working, self.following) = (false, false, true);
+        self.message = None;
+        self.steps.clear();
+        self.cards.clear();
+        self.copies.clear();
+        self.folder = folder;
+        if let Err(e) = std::fs::create_dir_all(&self.folder) {
+            let error = Text::agent_failed.fill(&[("error", &e)]);
+            return self.problem(tree, error);
+        }
+        self.chat = (agent.0)(self.folder.clone(), self.mode.clone());
+        if self.chat.is_none() {
+            self.problem(tree, Text::agent_missing.get().into());
         }
     }
-    Ok(())
+
+    /// Sends what was typed, if it can be. Gives back whether it was.
+    fn send(&mut self, tree: &mut Tree, text: &str) -> bool {
+        let text = text.trim();
+        let Some(chat) = self.chat.as_ref().filter(|_| !self.working) else {
+            return false;
+        };
+        if text.is_empty() {
+            return false;
+        }
+        chat.prompt(text);
+        (self.talked, self.working, self.following) = (true, true, true);
+        if !tree.children(self.rows).is_empty() {
+            tree.append(self.rows, room(0.0, 8.0));
+        }
+        let row = tree.append(self.rows, across());
+        tree.append(row, room(64.0, 0.0));
+        let bubble = tree.append(
+            row,
+            Element {
+                grow: true,
+                padding: Some(Space::M),
+                background: Some(Token::Raised),
+                radius: Some(Space::Px(12.0)),
+                ..Element::new(Kind::Box)
+            },
+        );
+        tree.append(bubble, words(text));
+        tree.append(self.rows, room(0.0, 0.0));
+        true
+    }
+
+    fn stop(&mut self, tree: &mut Tree) {
+        self.drop_cards(tree);
+        if let Some(chat) = &self.chat {
+            chat.stop();
+        }
+    }
+
+    /// Refuses what still waits for an answer.
+    fn drop_cards(&mut self, tree: &mut Tree) {
+        for card in self.cards.drain(..) {
+            tree.remove(card.id);
+        }
+    }
+
+    fn hear(&mut self, tree: &mut Tree, said: Said) {
+        match said {
+            Said::Ready(modes) => offer(tree, &modes),
+            Said::Update(update) => match update {
+                SessionUpdate::AgentMessageChunk(chunk) => self.add_text(tree, chunk),
+                SessionUpdate::ToolCall(call) => self.add_step(tree, call),
+                SessionUpdate::ToolCallUpdate(update) => {
+                    if let Some(step) = self.steps.get_mut(&update.tool_call_id) {
+                        step.call.update(update.fields);
+                        step.draw(tree);
+                    }
+                }
+                SessionUpdate::CurrentModeUpdate(update) => {
+                    self.mode = update.current_mode_id.to_string();
+                }
+                _ => {}
+            },
+            Said::Asks(approval) => self.ask(tree, approval),
+            Said::Done(StopReason::EndTurn | StopReason::Cancelled) => self.done(tree, None),
+            Said::Done(reason) => {
+                let error = format!("{reason:?}");
+                self.done(tree, Some(Text::agent_failed.fill(&[("error", &error)])));
+            }
+            Said::SignedOut => self.done(tree, Some(Text::agent_signed_out.get().into())),
+            Said::Failed(e) => {
+                self.done(tree, Some(Text::agent_failed.fill(&[("error", &e)])));
+            }
+            Said::Ended(e) => {
+                self.done(tree, Some(Text::agent_ended.fill(&[("error", &e)])));
+                self.ending.end(self.chat.take());
+            }
+        }
+    }
+
+    /// The turn is over, with what went wrong, if anything did.
+    fn done(&mut self, tree: &mut Tree, problem: Option<String>) {
+        self.close_message(tree);
+        self.drop_cards(tree);
+        self.working = false;
+        self.unseen = true;
+        if let Some(problem) = problem {
+            self.problem(tree, problem);
+        }
+    }
+
+    fn problem(&mut self, tree: &mut Tree, text: String) {
+        tree.append(
+            self.rows,
+            Element {
+                color: Some(Token::Danger),
+                ..words(&text)
+            },
+        );
+    }
+
+    fn add_text(&mut self, tree: &mut Tree, chunk: ContentChunk) {
+        let ContentBlock::Text(text) = chunk.content else {
+            return;
+        };
+        if (self.message.as_ref()).is_some_and(|message| message.id != chunk.message_id) {
+            self.close_message(tree);
+        }
+        let rows = self.rows;
+        let message = self.message.get_or_insert_with(|| Message {
+            id: chunk.message_id,
+            text: String::new(),
+            holder: tree.append(
+                rows,
+                Element {
+                    gap: Some(Space::S),
+                    ..Element::new(Kind::Box)
+                },
+            ),
+            blocks: Vec::new(),
+        });
+        message.text.push_str(&text.text);
+        message.draw(tree);
+    }
+
+    /// Gives the message that was growing its copy button.
+    fn close_message(&mut self, tree: &mut Tree) {
+        let Some(message) = self.message.take() else {
+            return;
+        };
+        if message.blocks.is_empty() {
+            return tree.remove(message.holder);
+        }
+        let row = tree.append(message.holder, across());
+        let copy = tree.append(
+            row,
+            Element {
+                pressable: true,
+                focusable: true,
+                quiet: true,
+                tooltip: Text::copy_message.get().into(),
+                width: Some(Length::Px(32.0)),
+                height: Some(Length::Px(32.0)),
+                radius: Some(Space::Px(16.0)),
+                align: Some(Align::Center),
+                justify: Some(Justify::Center),
+                ..Element::new(Kind::Box)
+            },
+        );
+        tree.append(copy, icon(IconName::Copy, Token::Muted));
+        self.copies.insert(copy, (message.text, None));
+    }
+
+    fn add_step(&mut self, tree: &mut Tree, call: ToolCall) {
+        self.close_message(tree);
+        let holder = tree.append(
+            self.rows,
+            Element {
+                background: Some(Token::Background),
+                radius: Some(Space::Px(12.0)),
+                font: Some(Font::Mono),
+                font_size: Some(TextSize::S),
+                color: Some(Token::Muted),
+                ..Element::new(Kind::Box)
+            },
+        );
+        let row = tree.append(
+            holder,
+            Element {
+                pressable: true,
+                focusable: true,
+                quiet: true,
+                gap: Some(Space::S),
+                height: Some(Length::Px(32.0)),
+                radius: Some(Space::Px(12.0)),
+                align: Some(Align::Center),
+                ..across()
+            },
+        );
+        tree.append(row, room(4.0, 0.0));
+        let title = tree.append(row, Element::new(Kind::Text));
+        let grow = Element {
+            grow: true,
+            ..Element::new(Kind::Box)
+        };
+        tree.append(row, grow);
+        let note = tree.append(row, Element::new(Kind::Text));
+        let failed = tree.append(row, Element::new(Kind::Box));
+        tree.append(failed, icon(IconName::TriangleAlert, Token::Danger));
+        tree.append(row, room(4.0, 0.0));
+        let details = tree.append(
+            holder,
+            Element {
+                hidden: true,
+                padding: Some(Space::M),
+                ..Element::new(Kind::Box)
+            },
+        );
+        let step = Step {
+            row,
+            title,
+            note,
+            failed,
+            details,
+            call,
+        };
+        step.draw(tree);
+        self.steps.insert(step.call.tool_call_id.clone(), step);
+    }
+
+    fn ask(&mut self, tree: &mut Tree, approval: Approval) {
+        self.close_message(tree);
+        self.unseen = true;
+        let asked = &approval.request.tool_call;
+        // The request can leave out what its step already says.
+        let mut call = match self.steps.get(&asked.tool_call_id) {
+            Some(step) => step.call.clone(),
+            None => ToolCall::new(asked.tool_call_id.clone(), ""),
+        };
+        call.update(asked.fields.clone());
+        let id = tree.append(
+            self.rows,
+            Element {
+                padding: Some(Space::L),
+                gap: Some(Space::M),
+                border: Some(Space::Px(1.0)),
+                border_color: Some(Token::Accent),
+                radius: Some(Space::Px(20.0)),
+                ..Element::new(Kind::Box)
+            },
+        );
+        let what = match call.kind {
+            ToolKind::Execute => Text::asks_command,
+            ToolKind::Edit | ToolKind::Delete | ToolKind::Move => Text::asks_file,
+            _ => Text::asks_tool,
+        };
+        tree.append(
+            id,
+            Element {
+                bold: Some(true),
+                ..words(what.get())
+            },
+        );
+        let holder = tree.append(id, code_box());
+        append_lines(tree, holder, details(&call, true));
+        let options = &approval.request.options;
+        let alone = |kind| options.iter().filter(|o| o.kind == kind).count() == 1;
+        // The agent's own names tell several of a kind apart, and are too long for a row.
+        let named = !options.iter().all(|option| alone(option.kind));
+        let buttons = tree.append(
+            id,
+            Element {
+                direction: Some(match named {
+                    true => Direction::Vertical,
+                    false => Direction::Horizontal,
+                }),
+                gap: Some(Space::S),
+                ..Element::new(Kind::Box)
+            },
+        );
+        let options = options
+            .iter()
+            .map(|option| {
+                let text = match option.kind {
+                    PermissionOptionKind::AllowOnce if !named => Text::allow_once.get().into(),
+                    PermissionOptionKind::AllowAlways if !named => Text::allow_always.get().into(),
+                    PermissionOptionKind::RejectOnce if !named => Text::deny_once.get().into(),
+                    PermissionOptionKind::RejectAlways if !named => Text::deny_always.get().into(),
+                    _ => short(&option.name, LONGEST_NAME),
+                };
+                let main = option.kind == PermissionOptionKind::AllowOnce;
+                let button = tree.append(
+                    buttons,
+                    Element {
+                        pressable: true,
+                        focusable: true,
+                        grow: !named,
+                        tooltip: option.name.clone(),
+                        height: Some(Length::Px(32.0)),
+                        radius: Some(Space::Px(16.0)),
+                        align: Some(Align::Center),
+                        justify: Some(Justify::Center),
+                        background: Some(if main { Token::Accent } else { Token::Raised }),
+                        color: main.then_some(Token::Background),
+                        bold: main.then_some(true),
+                        border: Some(Space::Px(1.0)),
+                        border_color: Some(if main { Token::Accent } else { Token::Line }),
+                        ..Element::new(Kind::Box)
+                    },
+                );
+                tree.append(
+                    button,
+                    Element {
+                        text,
+                        font_size: Some(TextSize::S),
+                        ..Element::new(Kind::Text)
+                    },
+                );
+                (button, option.option_id.clone())
+            })
+            .collect();
+        self.cards.push(Card {
+            id,
+            approval: Mutex::new(approval),
+            options,
+        });
+    }
+
+    /// Does what a button in the rows is for.
+    fn press(&mut self, tree: &mut Tree, pressed: Id, clipboard: &mut Clipboard, now: f32) {
+        if let Some((text, copied)) = self.copies.get_mut(&pressed) {
+            match clipboard.set_text(text.clone()) {
+                Ok(()) => *copied = Some(now),
+                Err(e) => error!("can't copy: {e}"),
+            }
+        } else if let Some(step) = self.steps.values().find(|step| step.row == pressed) {
+            let hidden = !tree.element(step.details).hidden;
+            tree.update(step.details, |e| e.hidden = hidden);
+            step.draw(tree);
+        } else if let Some((at, option)) = self.cards.iter().enumerate().find_map(|(at, card)| {
+            let option = card.options.iter().find(|(button, _)| *button == pressed)?;
+            Some((at, option.1.clone()))
+        }) {
+            let card = self.cards.remove(at);
+            tree.remove(card.id);
+            let approval = card.approval.into_inner();
+            approval.expect("nothing locks it").answer(option);
+        }
+    }
+
+    /// Shows for a moment that a button copied.
+    fn show_copied(&mut self, tree: &mut Tree, now: f32) {
+        for (&button, (_, copied)) in &mut self.copies {
+            let Some(since) = *copied else { continue };
+            let done = now - since > COPIED;
+            if done {
+                *copied = None;
+            }
+            let shown = tree.children(button)[0];
+            change(tree, shown, |e| {
+                let (icon, color) = match done {
+                    true => (IconName::Copy, Token::Muted),
+                    false => (IconName::Check, Token::Accent),
+                };
+                (e.icon, e.color) = (Some(icon), Some(color));
+            });
+        }
+    }
+}
+
+impl Message {
+    /// Draws the blocks that changed, which are the last ones while it grows.
+    fn draw(&mut self, tree: &mut Tree) {
+        let blocks = message::blocks(&self.text);
+        let same = (self.blocks.iter().zip(&blocks))
+            .take_while(|((drawn, _), block)| drawn == *block)
+            .count();
+        for (_, id) in self.blocks.drain(same..) {
+            tree.remove(id);
+        }
+        for block in blocks.into_iter().skip(same) {
+            let id = append_block(tree, self.holder, &block);
+            self.blocks.push((block, id));
+        }
+    }
+}
+
+impl Step {
+    fn draw(&self, tree: &mut Tree) {
+        let call = &self.call;
+        let (title, note) = match diffs(call).next() {
+            Some((path, _, _)) => {
+                let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+                let (mut out, mut into) = (0, 0);
+                for (_, old, new) in diffs(call) {
+                    let (old, new) = message::changed(old, new);
+                    (out, into) = (out + old.len(), into + new.len());
+                }
+                let note = match out {
+                    0 => format!("+{into}"),
+                    _ => format!("+{into} −{out}"),
+                };
+                (name.to_string(), note)
+            }
+            None => (
+                call.title.lines().next().unwrap_or_default().to_string(),
+                String::new(),
+            ),
+        };
+        change(tree, self.title, |e| e.text = short(&title, LONGEST_STEP));
+        change(tree, self.note, |e| e.text = note);
+        let failed = call.status == ToolCallStatus::Failed;
+        change(tree, self.failed, |e| e.hidden = !failed);
+        if !tree.element(self.details).hidden {
+            for line in tree.children(self.details).to_vec() {
+                tree.remove(line);
+            }
+            append_lines(tree, self.details, details(call, false));
+        }
+    }
+}
+
+/// The files a step changes: the path, and the text before and after.
+fn diffs(call: &ToolCall) -> impl Iterator<Item = (String, &str, &str)> {
+    call.content.iter().filter_map(|content| match content {
+        ToolCallContent::Diff(diff) => Some((
+            diff.path.display().to_string(),
+            diff.old_text.as_deref().unwrap_or_default(),
+            diff.new_text.as_str(),
+        )),
+        _ => None,
+    })
+}
+
+/// What a step does and what came out of it, as lines with their colors. `asking` shows all of a
+/// command and nothing else, since that's what the person says yes to.
+fn details(call: &ToolCall, asking: bool) -> Vec<(Option<Token>, String)> {
+    let mut lines = Vec::new();
+    let mut add = |color, text: &str| {
+        lines.extend(text.lines().map(|line| (color, line.to_string())));
+    };
+    let command = (call.raw_input.as_ref())
+        .filter(|_| call.kind == ToolKind::Execute)
+        .and_then(|input| input.get("command")?.as_str());
+    if diffs(call).next().is_none() {
+        add(Some(Token::Foreground), command.unwrap_or(&call.title));
+    }
+    for (path, old, new) in diffs(call) {
+        add(Some(Token::Foreground), &path);
+        let (old, new) = message::changed(old, new);
+        for line in old {
+            add(Some(Token::Danger), &format!("- {line}"));
+        }
+        for line in new {
+            add(Some(Token::Accent), &format!("+ {line}"));
+        }
+    }
+    if asking && command.is_some() {
+        return lines;
+    }
+    for content in &call.content {
+        if let ToolCallContent::Content(content) = content
+            && let ContentBlock::Text(text) = &content.content
+        {
+            add(None, message::unfenced(&text.text));
+        }
+    }
+    if lines.len() > MOST_LINES {
+        lines.truncate(MOST_LINES);
+        lines.push((None, "…".into()));
+    }
+    lines
+}
+
+fn append_lines(tree: &mut Tree, holder: Id, lines: Vec<(Option<Token>, String)>) {
+    let text = tree.append(holder, words(""));
+    for (at, (color, line)) in lines.into_iter().enumerate() {
+        let start = if at == 0 { "" } else { "\n" };
+        tree.append(
+            text,
+            Element {
+                text: format!("{start}{line}"),
+                color,
+                ..Element::new(Kind::Span)
+            },
+        );
+    }
+}
+
+fn append_block(tree: &mut Tree, holder: Id, block: &Block) -> Id {
+    match block {
+        Block::Paragraph(spans) => append_spans(tree, holder, spans),
+        Block::Item(marker, spans) => {
+            let row = tree.append(
+                holder,
+                Element {
+                    gap: Some(Space::S),
+                    ..across()
+                },
+            );
+            tree.append(row, room(4.0, 0.0));
+            tree.append(
+                row,
+                Element {
+                    text: marker.clone(),
+                    color: Some(Token::Muted),
+                    ..Element::new(Kind::Text)
+                },
+            );
+            let rest = tree.append(
+                row,
+                Element {
+                    grow: true,
+                    ..Element::new(Kind::Box)
+                },
+            );
+            append_spans(tree, rest, spans);
+            row
+        }
+        Block::Code(code) => {
+            let id = tree.append(holder, code_box());
+            tree.append(id, words(code));
+            id
+        }
+    }
+}
+
+fn append_spans(tree: &mut Tree, holder: Id, spans: &[(Style, String)]) -> Id {
+    let text = tree.append(holder, words(""));
+    for (style, words) in spans {
+        tree.append(
+            text,
+            Element {
+                text: words.clone(),
+                bold: (*style == Style::Bold).then_some(true),
+                font: (*style == Style::Code).then_some(Font::Mono),
+                ..Element::new(Kind::Span)
+            },
+        );
+    }
+    text
+}
+
+/// Text that wraps, inside long words too, as paths are.
+fn words(text: &str) -> Element {
+    Element {
+        text: text.into(),
+        break_words: true,
+        ..Element::new(Kind::Text)
+    }
+}
+
+fn across() -> Element {
+    Element {
+        direction: Some(Direction::Horizontal),
+        ..Element::new(Kind::Box)
+    }
+}
+
+/// Empty space, in logical pixels.
+fn room(width: f32, height: f32) -> Element {
+    Element {
+        width: Some(Length::Px(width)),
+        height: Some(Length::Px(height)),
+        ..Element::new(Kind::Box)
+    }
+}
+
+fn icon(icon: IconName, color: Token) -> Element {
+    Element {
+        icon: Some(icon),
+        color: Some(color),
+        font_size: Some(TextSize::Px(14.0)),
+        ..Element::new(Kind::Icon)
+    }
+}
+
+fn code_box() -> Element {
+    Element {
+        padding: Some(Space::M),
+        background: Some(Token::Background),
+        radius: Some(Space::Px(12.0)),
+        font: Some(Font::Mono),
+        font_size: Some(TextSize::S),
+        ..Element::new(Kind::Box)
+    }
+}
+
+/// Fills the menu of modes with the agent's own.
+fn offer(tree: &mut Tree, modes: &[SessionMode]) {
+    let select = find(tree, "agent_mode");
+    for item in tree.children(select).to_vec() {
+        tree.remove(item);
+    }
+    for mode in modes {
+        tree.append(
+            select,
+            Element {
+                text: mode.name.clone(),
+                value: Value::Text(mode.id.to_string()),
+                quiet: true,
+                padding: Some(Space::S),
+                radius: Some(Space::Px(16.0)),
+                ..Element::new(Kind::Item)
+            },
+        );
+    }
+}
+
+/// What opening the chat closes, and what it frees.
+#[derive(SystemParam)]
+struct Around<'w> {
+    open: ResMut<'w, ChatOpen>,
+    sheet: ResMut<'w, OpenSheet>,
+    menu: ResMut<'w, MenuOpen>,
+    focus: ResMut<'w, InputFocus>,
+}
+
+/// Does what's pressed or typed asks for.
+fn act(
+    mut events: MessageReader<Event>,
+    bar: Query<&UiRoot, (With<TopBar>, Without<Panel>)>,
+    panel: Single<(Entity, &mut UiRoot, &Drawn, &mut Panel)>,
+    agent: Res<Agent>,
+    status: Res<Status>,
+    time: Res<Time<Real>>,
+    mut clipboard: ResMut<Clipboard>,
+    mut inputs: Query<&mut EditableText>,
+    mut around: Around,
+) {
+    let (root, mut ui, drawn, mut panel) = panel.into_inner();
+    let now = time.elapsed_secs();
+    for event in events.read() {
+        if let Ok(bar) = bar.get(event.root) {
+            let pressed = event.kind == EventKind::Activate;
+            if !pressed || bar.tree.element(event.element).id != "chat" {
+                continue;
+            }
+            around.open.0 = !around.open.0;
+            if !around.open.0 {
+                around.focus.clear();
+                continue;
+            }
+            (around.sheet.0, around.menu.0) = (None, false);
+            if panel.chat.is_none() && !panel.talked {
+                panel.start(&mut ui.tree, &agent, folder(&status));
+            }
+        } else if event.root != root || !ui.tree.contains(event.element) {
+            continue;
+        } else {
+            let tree = &mut ui.tree;
+            let id = tree.element(event.element).id.clone();
+            let mut typed = None;
+            match (&event.kind, id.as_str()) {
+                (EventKind::Submit(text), "text") => typed = Some(text.clone()),
+                (EventKind::Change(Value::Text(mode)), "agent_mode") => {
+                    panel.mode = mode.clone();
+                    if let Some(chat) = &panel.chat {
+                        chat.set_mode(mode.clone().into());
+                    }
+                    continue;
+                }
+                (EventKind::Activate, "send") if panel.working => panel.stop(tree),
+                (EventKind::Activate, "send") => {
+                    typed = Some(tree.element(find(tree, "text")).value.text().into());
+                }
+                (EventKind::Activate, "new") => panel.start(tree, &agent, folder(&status)),
+                (EventKind::Activate, "close_chat") => {
+                    around.open.0 = false;
+                    around.focus.clear();
+                    continue;
+                }
+                (EventKind::Activate, _) => {
+                    panel.press(tree, event.element, &mut clipboard, now);
+                    continue;
+                }
+                _ => continue,
+            }
+            if let Some(typed) = typed {
+                // The player may have gone elsewhere since it opened.
+                let here = folder(&status);
+                if !panel.talked && panel.chat.is_some() && panel.folder != here {
+                    panel.start(tree, &agent, here);
+                }
+                if panel.send(tree, &typed) {
+                    let input = find(tree, "text");
+                    tree.update(input, |e| e.value = Value::default());
+                    if let Some(mut input) = (drawn.entity(input)).and_then(|e| inputs.get_mut(e).ok())
+                    {
+                        input.clear();
+                    }
+                }
+            }
+        }
+        if let Some(input) = drawn.entity(find(&ui.tree, "text")) {
+            around.focus.set(input, FocusCause::Navigated);
+        }
+    }
+    panel.show_copied(&mut ui.tree, now);
+}
+
+/// Escape closes the chat, unless something else takes it first, as a captured mouse does.
+fn close(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    cursor: Single<&CursorOptions, With<PrimaryWindow>>,
+    immersive: IsImmersive,
+    mut around: Around,
+) {
+    let first = around.sheet.any() || around.menu.0 || immersive.in_headset();
+    if around.open.0
+        && !first
+        && cursor.grab_mode == CursorGrabMode::None
+        && keys.just_pressed(KeyCode::Escape)
+    {
+        keys.clear_just_pressed(KeyCode::Escape);
+        around.open.0 = false;
+        around.focus.clear();
+    }
+}
+
+fn listen(panel: Single<(&mut UiRoot, &mut Panel)>) {
+    let (mut ui, mut panel) = panel.into_inner();
+    while let Some(said) = panel.chat.as_mut().and_then(Chat::next) {
+        panel.hear(&mut ui.tree, said);
+    }
+}
+
+fn show(
+    panel: Single<(&mut UiRoot, &mut Node, &mut Panel)>,
+    bar: Option<Single<&mut UiRoot, (With<TopBar>, Without<Panel>)>>,
+    open: Res<ChatOpen>,
+    status: Res<Status>,
+    immersive: IsImmersive,
+    window: Single<&Window, With<PrimaryWindow>>,
+) {
+    let (mut ui, mut node, mut panel) = panel.into_inner();
+    let shown = open.0 && !immersive.in_headset();
+    if shown {
+        panel.unseen = false;
+    }
+    if let Some(mut bar) = bar {
+        show_on(&mut bar.tree, "chat", open.0);
+        let dot = find(&bar.tree, "chat_dot");
+        change(&mut bar.tree, dot, |e| e.hidden = !panel.unseen);
+    }
+    let top = px(if immersive.on() { AROUND } else { HEIGHT });
+    let width = px(chat_width(&window));
+    let display = if shown { Display::Flex } else { Display::None };
+    if (node.display, node.top, node.width) != (display, top, width) {
+        (node.display, node.top, node.width) = (display, top, width);
+    }
+    if !shown {
+        return;
+    }
+    let tree = &mut ui.tree;
+    let typed = tree.element(find(tree, "text")).value.text();
+    let (empty, blank) = (typed.is_empty(), typed.trim().is_empty());
+    let modes = !tree.children(find(tree, "agent_mode")).is_empty();
+    let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
+        let id = find(tree, id);
+        change(tree, id, to);
+    };
+    let folder = match panel.talked {
+        true => panel.folder.clone(),
+        false => folder(&status),
+    };
+    set("folder", &|e| e.text = shown_folder(&folder));
+    set("hint", &|e| e.hidden = !empty);
+    set("agent_mode", &|e| {
+        e.hidden = !modes;
+        e.value = Value::Text(panel.mode.clone());
+    });
+    set("mode_arrow", &|e| e.hidden = !modes);
+    let working = panel.working;
+    let ready = panel.chat.is_some() && !blank;
+    set("send", &|e| {
+        e.disabled = !working && !ready;
+        e.background = Some(match ready && !working {
+            true => Token::Accent,
+            false => Token::Raised,
+        });
+        e.color = (ready && !working).then_some(Token::Background);
+        e.tooltip = match working {
+            true => Text::stop_agent.get().into(),
+            false => Text::send_message.get().into(),
+        };
+    });
+    set("send_arrow", &|e| e.hidden = working);
+    set("stop_square", &|e| e.hidden = !working);
+}
+
+/// The end of the folder's path, from the home folder if it's in it.
+fn shown_folder(folder: &std::path::Path) -> String {
+    let home = std::env::home_dir();
+    let inside = home.and_then(|home| Some(folder.strip_prefix(home).ok()?.to_owned()));
+    let path = match inside {
+        Some(inside) => PathBuf::from("~").join(inside),
+        None => folder.into(),
+    };
+    let path = path.display().to_string();
+    let extra = path.chars().count().saturating_sub(LONGEST_FOLDER);
+    match extra {
+        0 => path,
+        _ => format!("…{}", path.chars().skip(extra + 1).collect::<String>()),
+    }
+}
+
+/// Keeps the newest row in view, unless the person scrolled up.
+fn follow(
+    panel: Single<(&UiRoot, &Drawn, &mut Panel)>,
+    mut scrolled: Query<(&ComputedNode, &mut ScrollPosition)>,
+) {
+    let (ui, drawn, mut panel) = panel.into_inner();
+    let area = drawn.scrolled(find(&ui.tree, "messages"));
+    let Some((node, mut at)) = area.and_then(|area| scrolled.get_mut(area).ok()) else {
+        return;
+    };
+    if node.size().y == 0.0 {
+        return;
+    }
+    let furthest = (node.content_size().y - node.size().y).max(0.0) * node.inverse_scale_factor();
+    if furthest == panel.furthest {
+        panel.following = at.y >= furthest - 2.0;
+    } else {
+        panel.furthest = furthest;
+        if panel.following {
+            at.y = furthest;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
 
-    use agent_client_protocol::Channel;
-    use agent_client_protocol::v1::schema::{
-        ContentChunk, InitializeResponse, NewSessionResponse, PermissionOption,
-        PermissionOptionKind, PromptResponse, SetSessionModeResponse, ToolCallUpdate,
-        ToolCallUpdateFields,
-    };
+    use bevy::input::keyboard::Key;
 
     use super::*;
+    use crate::keybinds::{Action, Keybind, Keybinds};
+    use crate::menu::tests::{escape, exploring_with};
+    use crate::places::tests::{press_and_release, tap};
 
-    /// The next thing the agent says.
-    fn next(chat: &mut Chat) -> Said {
-        wait_for(chat, Duration::from_secs(10))
-    }
-
-    fn wait_for(chat: &mut Chat, time: Duration) -> Said {
-        let start = Instant::now();
-        loop {
-            if let Some(said) = chat.next() {
-                return said;
-            }
-            assert!(start.elapsed() < time, "the agent said nothing");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn says(text: &str) -> SessionUpdate {
-        SessionUpdate::AgentMessageChunk(ContentChunk::new(text.into()))
-    }
-
-    /// A stand-in for Claude Code. It repeats a prompt, except for "run", which asks to run a
-    /// command and says what was answered, "wait", which goes on until it's stopped, "sign in" and
-    /// "limit", which fail, and "quit", which ends it.
-    fn agent() -> impl ConnectTo<Client> + 'static {
-        let (ours, theirs) = Channel::duplex();
-        std::thread::spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap();
-            runtime.block_on(serve(ours))
+    /// An app in a Place that captures the mouse, with the chat just opened by its key.
+    fn chatting(immersive: bool) -> App {
+        let mut app = exploring_with(immersive, |app| {
+            app.insert_resource(Agent(|folder, mode| {
+                let agent = connection::tests::agent();
+                Some(Chat::start(agent, folder, mode.into()))
+            }))
+            .add_plugins(ChatPlugin);
         });
-        theirs
+        let mut binds = app.world_mut().resource_mut::<Keybinds>();
+        assert!(binds.set(Action::Chat, 1, Keybind::read("G").unwrap()));
+        tap(&mut app, KeyCode::KeyG);
+        (0..3).for_each(|_| app.update());
+        assert_eq!(state(&mut app), (false, true, false));
+        app
     }
 
-    async fn serve(channel: Channel) {
-        let (stop, mut stopped) = mpsc::unbounded_channel();
-        let (prompts, mut prompted) = mpsc::unbounded_channel();
-        _ = Agent
-            .v1()
-            .on_receive_request(
-                async |it: InitializeRequest, to, _| {
-                    to.respond(InitializeResponse::new(it.protocol_version))
-                },
-                on_receive_request!(),
-            )
-            .on_receive_request(
-                async |it: NewSessionRequest, to, _| {
-                    let sources = &it.meta.unwrap()["claudeCode"]["options"]["settingSources"];
-                    assert_eq!(sources, &json!(["user"]));
-                    to.respond(NewSessionResponse::new("session"))
-                },
-                on_receive_request!(),
-            )
-            .on_receive_request(
-                async |it: SetSessionModeRequest, to, _| {
-                    assert_eq!(it.mode_id.0.as_ref(), MODE);
-                    to.respond(SetSessionModeResponse::new())
-                },
-                on_receive_request!(),
-            )
-            .on_receive_request(
-                async move |it: PromptRequest, to, _| {
-                    _ = prompts.send((it, to));
-                    Ok(())
-                },
-                on_receive_request!(),
-            )
-            .on_receive_notification(
-                async move |_: CancelNotification, _| {
-                    _ = stop.send(());
-                    Ok(())
-                },
-                on_receive_notification!(),
-            )
-            .connect_with(channel, async move |client| {
-                while let Some((it, to)) = tokio::select! {
-                    it = prompted.recv() => it,
-                    () = client.incoming_closed() => None,
-                } {
-                    let ContentBlock::Text(text) = &it.prompt[0] else {
-                        panic!("only text is sent");
-                    };
-                    let mut said = text.text.clone();
-                    let mut reason = StopReason::EndTurn;
-                    match said.as_str() {
-                        "run" => {
-                            let options = [
-                                ("yes", PermissionOptionKind::AllowOnce),
-                                ("no", PermissionOptionKind::RejectOnce),
-                            ];
-                            let request = RequestPermissionRequest::new(
-                                it.session_id.clone(),
-                                ToolCallUpdate::new("call", ToolCallUpdateFields::new()),
-                                options
-                                    .map(|(id, kind)| PermissionOption::new(id, id, kind))
-                                    .into(),
-                            );
-                            let answer = client.send_request(request).block_task().await?;
-                            said = match answer.outcome {
-                                RequestPermissionOutcome::Selected(it) => it.option_id.to_string(),
-                                _ => "unanswered".into(),
-                            };
-                        }
-                        "wait" => {
-                            stopped.recv().await;
-                            reason = StopReason::Cancelled;
-                        }
-                        "sign in" => {
-                            to.respond_with_error(Error::auth_required())?;
-                            continue;
-                        }
-                        "limit" => {
-                            to.respond_with_error(Error::internal_error().data("limit"))?;
-                            continue;
-                        }
-                        "quit" => return Ok(()),
-                        _ => {}
-                    }
-                    client
-                        .send_notification(SessionNotification::new(it.session_id, says(&said)))?;
-                    to.respond(PromptResponse::new(reason))?;
-                }
-                Ok(())
-            })
-            .await;
+    /// Whether the mouse is captured, the chat is open and the menu is.
+    fn state(app: &mut App) -> (bool, bool, bool) {
+        let mut cursors = app.world_mut().query::<&CursorOptions>();
+        let grab = cursors.single(app.world()).unwrap().grab_mode;
+        let world = app.world();
+        (
+            grab != CursorGrabMode::None,
+            world.resource::<ChatOpen>().0,
+            world.resource::<MenuOpen>().0,
+        )
     }
 
-    /// A chat with the stand-in, ready for a prompt.
-    fn chat() -> Chat {
-        let mut chat = Chat::start(agent(), std::env::temp_dir());
-        assert!(matches!(next(&mut chat), Said::Ready));
-        chat
+    fn panel(app: &mut App) -> (Entity, &UiRoot, &Drawn, &Panel) {
+        let mut panels = (app.world_mut()).query::<(Entity, &UiRoot, &Drawn, &Panel)>();
+        panels.single(app.world()).unwrap()
     }
 
-    /// Checks that the turn ends with the agent having said `text`.
-    fn answers(chat: &mut Chat, text: &str, reason: StopReason) {
-        let said = next(chat);
-        assert!(
-            matches!(&said, Said::Update(it) if *it == says(text)),
-            "{said:?}"
-        );
-        let said = next(chat);
-        assert!(matches!(&said, Said::Done(it) if *it == reason), "{said:?}");
+    fn send(app: &mut App, element: Id, kind: EventKind) {
+        let root = panel(app).0;
+        app.world_mut().write_message(Event {
+            root,
+            element,
+            kind,
+        });
+        app.update();
     }
 
-    #[test]
-    fn answers_one_prompt_after_another() {
-        let mut chat = chat();
-        for text in ["hello", "again"] {
-            chat.prompt(text);
-            answers(&mut chat, text, StopReason::EndTurn);
+    fn say(app: &mut App, text: &str) {
+        let input = find(&panel(app).1.tree, "text");
+        send(app, input, EventKind::Submit(text.into()));
+    }
+
+    /// Everything the rows say.
+    fn said(app: &mut App) -> Vec<String> {
+        let (_, ui, _, panel) = panel(app);
+        let mut ids = vec![panel.rows];
+        let mut said = Vec::new();
+        while let Some(id) = ids.pop() {
+            said.push(ui.tree.element(id).text.clone());
+            ids.extend(ui.tree.children(id).iter().rev());
         }
+        said.retain(|text| !text.is_empty());
+        said
     }
 
-    #[test]
-    fn an_approval_waits_for_the_answer_and_dropping_it_refuses() {
-        let mut chat = chat();
-        for (option, said) in [
-            (Some("yes"), "yes"),
-            (Some("no"), "no"),
-            (None, "unanswered"),
-        ] {
-            chat.prompt("run");
-            let Said::Asks(approval) = next(&mut chat) else {
-                panic!("it didn't ask");
-            };
-            std::thread::sleep(Duration::from_millis(50));
-            assert!(chat.next().is_none());
-            match option {
-                Some(option) => approval.answer(option.into()),
-                None => drop(approval),
-            }
-            answers(&mut chat, said, StopReason::EndTurn);
-        }
-    }
-
-    #[test]
-    fn stopping_ends_the_turn_and_not_the_chat() {
-        let mut chat = chat();
-        chat.prompt("wait");
-        chat.stop();
-        answers(&mut chat, "wait", StopReason::Cancelled);
-        chat.prompt("hello");
-        answers(&mut chat, "hello", StopReason::EndTurn);
-    }
-
-    #[test]
-    fn a_failed_prompt_leaves_the_chat_going() {
-        let mut chat = chat();
-        chat.prompt("sign in");
-        assert!(matches!(next(&mut chat), Said::SignedOut));
-        chat.prompt("limit");
-        assert!(matches!(next(&mut chat), Said::Failed(e) if e.contains("limit")));
-        chat.prompt("hello");
-        answers(&mut chat, "hello", StopReason::EndTurn);
-    }
-
-    #[test]
-    fn says_when_the_agent_is_gone() {
-        let mut chat = chat();
-        chat.prompt("quit");
-        let said = [next(&mut chat), next(&mut chat)];
-        let [Said::Failed(_), Said::Ended(why)] = &said else {
-            panic!("{said:?}");
-        };
-        assert!(why.contains("stopped by itself"));
-    }
-
-    #[test]
-    fn says_when_the_agent_is_missing() {
-        let mut chat = Chat::start(claude("no/such/agent".into()), std::env::temp_dir());
-        assert!(matches!(next(&mut chat), Said::Ended(_)));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn dropping_the_chat_ends_the_agent_and_what_it_started() {
-        let folder = std::env::temp_dir().join(format!("placefinder-chat-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let started = folder.join("started");
-        // It never answers, and ends once its input closes, but its child wouldn't.
-        let script = format!(
-            "sleep 60 & echo $! > '{}'; cat > /dev/null",
-            started.display()
-        );
-        let agent = AcpAgent::new(AcpAgentConfig::new("sh").args(["-c", &script]));
-        let chat = Chat::start(agent, folder.clone());
+    fn run_until(app: &mut App, done: impl Fn(&Panel) -> bool) {
         let start = Instant::now();
-        let child = loop {
-            let text = std::fs::read_to_string(&started).unwrap_or_default();
-            if text.ends_with('\n') {
-                break text.trim().to_string();
-            }
-            assert!(start.elapsed() < Duration::from_secs(10));
+        while !done(panel(app).3) {
+            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
             std::thread::sleep(Duration::from_millis(5));
-        };
-        let runs = || {
-            let mut ps = std::process::Command::new("ps");
-            let state = ps
-                .args(["-o", "stat=", "-p", &child])
-                .output()
-                .unwrap()
-                .stdout;
-            // One that ended stays listed as Z until its parent looks.
-            !state.is_empty() && !state.starts_with(b"Z")
-        };
-        assert!(runs());
-        drop(chat);
-        assert!(!runs());
-        std::fs::remove_dir_all(folder).unwrap();
+            app.update();
+        }
     }
 
-    /// Talks to the real Claude Code, as whoever is signed in to it on this computer, and uses a
-    /// little of their plan. `PLACEFINDER_CLAUDE_AGENT` is the path of `claude-agent-acp`:
-    /// `cargo test -p client --features agent-chat real_claude -- --ignored --nocapture`
     #[test]
-    #[ignore = "needs Claude Code, signed in"]
-    fn talks_to_the_real_claude() {
-        let path = std::env::var_os("PLACEFINDER_CLAUDE_AGENT").expect("PLACEFINDER_CLAUDE_AGENT");
-        let folder = std::env::temp_dir().join("placefinder-real-claude");
-        std::fs::create_dir_all(&folder).unwrap();
-        let mut chat = Chat::start(claude(path.into()), folder.clone());
-        let long = Duration::from_secs(120);
-        // Its list of commands can come first.
-        let said = loop {
-            match wait_for(&mut chat, long) {
-                Said::Update(_) => {}
-                said => break said,
-            }
+    fn shows_what_was_sent_and_the_answer() {
+        let mut app = chatting(false);
+        say(&mut app, " hello **there** ");
+        run_until(&mut app, |panel| !panel.working);
+        assert_eq!(said(&mut app), ["hello **there**", "hello ", "there"]);
+        assert_eq!(panel(&mut app).3.copies.len(), 1);
+    }
+
+    #[test]
+    fn sends_nothing_while_the_agent_works_until_its_stopped() {
+        let mut app = chatting(false);
+        say(&mut app, "wait");
+        say(&mut app, "hello");
+        assert_eq!(said(&mut app), ["wait"]);
+        let button = find(&panel(&mut app).1.tree, "send");
+        send(&mut app, button, EventKind::Activate);
+        run_until(&mut app, |panel| !panel.working);
+        assert_eq!(said(&mut app), ["wait", "wait"]);
+    }
+
+    #[test]
+    fn an_approval_waits_and_denying_it_reaches_the_agent() {
+        let mut app = chatting(false);
+        say(&mut app, "run");
+        run_until(&mut app, |panel| !panel.cards.is_empty());
+        assert!(panel(&mut app).3.working);
+        let options = &panel(&mut app).3.cards[0].options;
+        let deny = options.iter().find(|(_, id)| *id == "no".into()).unwrap().0;
+        send(&mut app, deny, EventKind::Activate);
+        run_until(&mut app, |panel| !panel.working);
+        assert_eq!(said(&mut app), ["run", "no"]);
+    }
+
+    #[test]
+    fn a_new_conversation_starts_empty() {
+        let mut app = chatting(false);
+        say(&mut app, "wait");
+        let button = find(&panel(&mut app).1.tree, "new");
+        send(&mut app, button, EventKind::Activate);
+        assert!(said(&mut app).is_empty());
+        say(&mut app, "hello");
+        run_until(&mut app, |panel| !panel.working);
+        assert_eq!(said(&mut app), ["hello", "hello"]);
+    }
+
+    #[test]
+    fn the_agent_keeps_working_while_the_chat_is_closed_and_the_button_says_when_its_done() {
+        let mut app = chatting(false);
+        say(&mut app, "hello");
+        let button = find(&panel(&mut app).1.tree, "close_chat");
+        send(&mut app, button, EventKind::Activate);
+        run_until(&mut app, |panel| !panel.working);
+        app.update();
+        assert!(app.should_exit().is_none());
+        let dot = |app: &mut App| {
+            let mut bars = app.world_mut().query_filtered::<&UiRoot, With<TopBar>>();
+            let tree = &bars.single(app.world()).unwrap().tree;
+            !tree.element(find(tree, "chat_dot")).hidden
         };
-        assert!(matches!(said, Said::Ready), "{said:?}");
-        // Goes on until the turn is done, answering each approval with the first option of a kind.
-        let finish = |chat: &mut Chat, kind: PermissionOptionKind| {
-            let mut asked = 0;
-            loop {
-                match wait_for(chat, long) {
-                    Said::Update(it) => println!("{it:?}"),
-                    Said::Asks(approval) => {
-                        println!("asks: {:?}", approval.request);
-                        asked += 1;
-                        let options = &approval.request.options;
-                        let option = options.iter().find(|o| o.kind == kind).unwrap();
-                        let option = option.option_id.clone();
-                        approval.answer(option);
-                    }
-                    Said::Done(reason) => return (asked, reason),
-                    said => panic!("{said:?}"),
-                }
-            }
-        };
-        let run = "Run exactly this shell command and nothing else, once: ";
-        for (file, kind) in [
-            ("denied", PermissionOptionKind::RejectOnce),
-            ("allowed", PermissionOptionKind::AllowOnce),
-        ] {
-            let path = folder.join(file);
-            _ = std::fs::remove_file(&path);
-            chat.prompt(format!("{run}`node -e \"fs.writeFileSync('{file}', '')\"`"));
-            let (asked, _) = finish(&mut chat, kind);
-            assert!(asked > 0, "it didn't ask before the command");
-            assert_eq!(path.exists(), file == "allowed");
+        assert!(dot(&mut app));
+        tap(&mut app, KeyCode::KeyG);
+        (0..2).for_each(|_| app.update());
+        assert!(!dot(&mut app));
+    }
+
+    #[test]
+    fn escape_ends_typing_then_closes_the_chat() {
+        for immersive in [false, true] {
+            let mut app = chatting(immersive);
+            (0..3).for_each(|_| app.update());
+            assert!(app.world().resource::<InputFocus>().get().is_some());
+            escape(&mut app);
+            assert_eq!(state(&mut app), (false, true, false));
+            assert_eq!(app.world().resource::<InputFocus>().get(), None);
+            escape(&mut app);
+            // Without the chat, immersive mode goes back to walking.
+            assert_eq!(state(&mut app), (immersive, false, false));
         }
-        chat.prompt("Count from 1 to 2000 in words, without any tools.");
-        std::thread::sleep(Duration::from_secs(5));
-        chat.stop();
-        let (_, reason) = finish(&mut chat, PermissionOptionKind::RejectOnce);
-        assert_eq!(reason, StopReason::Cancelled);
-        drop(chat);
-        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn escape_with_the_mouse_captured_only_frees_it() {
+        for immersive in [false, true] {
+            let mut app = chatting(immersive);
+            app.world_mut().resource_mut::<InputFocus>().clear();
+            app.world_mut()
+                .write_message(crate::mouse_capture::Capture);
+            app.update();
+            assert_eq!(state(&mut app), (true, true, false));
+            escape(&mut app);
+            assert_eq!(state(&mut app), (false, true, false));
+        }
+    }
+
+    #[test]
+    fn shift_enter_starts_a_line_and_the_input_grows_to_show_it() {
+        let mut app = chatting(false);
+        let input = {
+            let (_, ui, drawn, _) = panel(&mut app);
+            drawn.entity(find(&ui.tree, "text")).unwrap()
+        };
+        let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        keys.press(KeyCode::ShiftLeft);
+        press_and_release(&mut app, KeyCode::Enter, Key::Enter);
+        (0..4).for_each(|_| app.update());
+        let text = app.world().get::<EditableText>(input).unwrap();
+        assert_eq!(text.value().to_string(), "\n");
+        assert_eq!(text.visible_lines, Some(2.0));
+        assert_eq!(text.viewport.offset.y, 0.0);
+        assert!(said(&mut app).is_empty());
     }
 }

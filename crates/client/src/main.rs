@@ -135,6 +135,8 @@ fn main() {
     if vr {
         app.add_plugins(vr::VrPlugin);
     }
+    #[cfg(feature = "agent-chat")]
+    app.add_plugins(chat::ChatPlugin);
     if let Some(port) = mcp_port {
         app.add_plugins(mcp::McpPlugin { port });
     }

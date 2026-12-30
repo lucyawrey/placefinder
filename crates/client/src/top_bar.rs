@@ -7,6 +7,7 @@ use place::Text;
 use ui::{Drawn, Element, IconName, Id, Kind, Tree, UiRoot};
 
 use crate::frame::edge;
+use crate::mouse_capture::ChatOpen;
 use crate::nav::{Nav, NavPlugin, change, find, read, set_tooltips};
 use crate::player::{Mode, Player};
 use crate::recents::Shelves;
@@ -25,6 +26,7 @@ impl Plugin for TopBarPlugin {
         app.add_plugins((NavPlugin, WindowModePlugin))
             .init_resource::<ThemeFonts>()
             .init_resource::<OpenSheet>()
+            .init_resource::<ChatOpen>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
@@ -40,6 +42,14 @@ pub const HEIGHT: f32 = 68.0;
 /// Where its pieces end, from the window's top, in logical pixels. Above this it acts as one solid
 /// bar, though the Place shows between its pieces.
 pub const BOTTOM: f32 = 56.0;
+
+/// The least space around a floating piece, in logical pixels.
+pub const AROUND: f32 = 12.0;
+
+/// The agent chat's width, in logical pixels.
+pub fn chat_width(window: &Window) -> f32 {
+    (window.width() - 2.0 * AROUND).clamp(0.0, 380.0)
+}
 
 /// The pieces of a root that float over the Place, which clicks on don't reach. Every root of the
 /// app's own has it, and Places' pages don't.
@@ -67,12 +77,17 @@ fn spawn(mut commands: Commands) {
     set_tooltips(
         &mut tree,
         &[
+            ("chat", Text::chat),
             ("portals", Text::portals_or_go),
             ("settings", Text::settings),
             ("mode", Text::immersive_mode),
             ("leave_vr", Text::restart_on_desktop),
         ],
     );
+    for id in ["chat", "chat_dot"] {
+        let id = find(&tree, id);
+        tree.update(id, |e| e.hidden = !cfg!(feature = "agent-chat"));
+    }
     let pieces = [
         "left",
         "middle",
@@ -139,7 +154,12 @@ fn show(
     } else {
         0.0
     };
-    let width = (window.width() - BESIDE_ADDRESS - badge - button).clamp(0.0, ADDRESS_WIDTH);
+    let chat = if cfg!(feature = "agent-chat") {
+        BUTTON
+    } else {
+        0.0
+    };
+    let width = (window.width() - BESIDE_ADDRESS - badge - button - chat).clamp(0.0, ADDRESS_WIDTH);
     set("middle", &|e| e.width = Some(ui::Length::Px(width)));
     shelves.room = width - AROUND_SHELVES;
     let noclip = mode == Mode::Noclip;
@@ -207,13 +227,22 @@ pub fn lower(tree: &mut Tree, scale: f32) {
     }
 }
 
-/// Starts each Place's page below the bar, with the page's background behind the bar. The headset's
-/// panel has no bar.
-fn make_room(mut pages: Query<&mut Node, (With<UiRoot>, Without<Pieces>)>, immersive: IsImmersive) {
+/// Starts each Place's page below the bar and beside the agent chat, with the page's background
+/// behind them. The headset's panel has neither.
+fn make_room(
+    mut pages: Query<&mut Node, (With<UiRoot>, Without<Pieces>)>,
+    immersive: IsImmersive,
+    chat: Res<ChatOpen>,
+    window: Single<&Window, With<PrimaryWindow>>,
+) {
     let top = px(if immersive.in_headset() { 0.0 } else { HEIGHT });
+    let right = px(match chat.0 && !immersive.in_headset() {
+        true => chat_width(&window) + 2.0 * AROUND,
+        false => 0.0,
+    });
     for mut page in &mut pages {
-        if page.padding.top != top {
-            page.padding.top = top;
+        if (page.padding.top, page.padding.right) != (top, right) {
+            (page.padding.top, page.padding.right) = (top, right);
         }
     }
 }

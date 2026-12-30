@@ -46,6 +46,7 @@ struct File {
     settings_key: Option<String>,
     immersive_key: Option<String>,
     fullscreen_key: Option<String>,
+    chat_key: Option<String>,
 }
 
 /// The address the Home button goes to.
@@ -380,6 +381,7 @@ fn from_file(file: File, path: &Path) -> Settings {
                 file.settings_key,
                 file.immersive_key,
                 file.fullscreen_key,
+                file.chat_key,
             ],
             path,
         ),

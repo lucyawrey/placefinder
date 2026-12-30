@@ -86,12 +86,15 @@ enum Font {
 
 enum IconName {
   ArrowRight
+  ArrowUp
   Bookmark
   BookmarkFilled
+  Check
   ChevronDown
   ChevronLeft
   ChevronRight
   Clock
+  Copy
   Ghost
   House
   Keyboard
@@ -99,10 +102,12 @@ enum IconName {
   Locate
   Maximize
   Menu
+  MessageSquare
   Minimize
   Minus
   Monitor
   Navigation
+  Plus
   Portal
   Power
   RectangleGoggles
@@ -258,6 +263,7 @@ class TextInput: Element {
   let grow: Bool = false
   let value: String = ""
   let select_all_on_focus: Bool = false
+  let lines: Int = 1
   let padding: Space? = None
   let margin: Space? = None
   let position: Position? = None

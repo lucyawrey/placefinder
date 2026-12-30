@@ -17,15 +17,21 @@ impl Plugin for MouseCapturePlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Capture>()
             .init_resource::<MenuOpen>()
+            .init_resource::<ChatOpen>()
             .add_systems(Update, grab_cursor);
     }
 }
+
+/// Whether the agent chat shows, which leaves the mouse free until a click on the Place. It never
+/// does in a build without the chat.
+#[derive(Resource, Default)]
+pub struct ChatOpen(pub bool);
 
 /// Asks to capture the mouse in a Place that allows it, as a click would.
 #[derive(Message)]
 pub struct Capture;
 
-fn grab_cursor(
+pub fn grab_cursor(
     status: Res<Status>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,

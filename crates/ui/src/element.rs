@@ -47,6 +47,11 @@ pub struct Element {
     pub step: f32,
     pub disabled: bool,
     pub select_all_on_focus: bool,
+    /// The most lines a `TextInput` grows to. With more than one, its text wraps, and Shift+Enter
+    /// starts a new line.
+    pub lines: u32,
+    /// Breaks a `Text`'s words that are too long for a line.
+    pub break_words: bool,
     /// Fills a pressable element only while it's hovered or pressed.
     pub quiet: bool,
     /// Shown when it's hovered for a moment, and its accessible name if it has no words.

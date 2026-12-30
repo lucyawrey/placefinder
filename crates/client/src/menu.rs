@@ -6,7 +6,7 @@ use ui::{Drawn, Element, Tree, UiRoot};
 
 use crate::added_portals::Opened;
 use crate::loading::Loading;
-use crate::mouse_capture::Capture;
+use crate::mouse_capture::{Capture, ChatOpen};
 use crate::nav::{Nav, change, find, read};
 use crate::places::{Arrived, Status};
 use crate::recents::Shelves;
@@ -24,6 +24,7 @@ impl Plugin for MenuPlugin {
         app.add_message::<CloseMenu>()
             .add_message::<Capture>()
             .init_resource::<MenuOpen>()
+            .init_resource::<ChatOpen>()
             .init_resource::<Loading>()
             .add_systems(Startup, spawn)
             .add_systems(
@@ -125,11 +126,11 @@ pub fn fill(tree: &mut Tree, buttons: &[(&str, Text)]) {
 
 /// Opens the menu with Escape, and closes it with Escape, a click beside its pieces, or once the
 /// player got where they asked to go. In a Place that captures the mouse, it's open whenever the mouse is free.
-fn keep(
+pub fn keep(
     immersive: IsImmersive,
     sheet: Res<OpenSheet>,
     status: Res<Status>,
-    loading: Res<Loading>,
+    (loading, chat): (Res<Loading>, Res<ChatOpen>),
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     over: Over,
@@ -164,13 +165,14 @@ fn keep(
     if menu.0 && (close || escaped || clicked) {
         menu.0 = false;
         focus.clear();
-    } else if escaped || (status.is_changed() && status.error.is_some() && status.current.is_none())
+    } else if (escaped && !chat.0)
+        || (status.is_changed() && status.error.is_some() && status.current.is_none())
     {
         menu.0 = true;
         focus.clear();
     }
     let free = cursor.grab_mode == CursorGrabMode::None;
-    if status.captures_mouse() && free && !menu.0 && !sheet.any() {
+    if status.captures_mouse() && free && !menu.0 && !sheet.any() && !chat.0 {
         match window.focused {
             true => _ = capture.write(Capture),
             false => menu.0 = true,
@@ -265,6 +267,10 @@ pub(crate) mod tests {
 
     /// An app in a Place that captures the mouse, with it captured.
     pub(crate) fn exploring(immersive: bool) -> App {
+        exploring_with(immersive, |_| {})
+    }
+
+    pub(crate) fn exploring_with(immersive: bool, setup: impl FnOnce(&mut App)) -> App {
         let mut app = app_with(|app| {
             add_walking(app);
             app.insert_resource(Immersive(immersive)).add_plugins((
@@ -275,6 +281,7 @@ pub(crate) mod tests {
                 FramePlugin,
                 MouseCapturePlugin,
             ));
+            setup(app);
         });
         travel(&mut app, &example(""));
         app.update();
