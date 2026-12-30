@@ -77,17 +77,12 @@ fn spawn(mut commands: Commands) {
     set_tooltips(
         &mut tree,
         &[
-            ("chat", Text::chat),
             ("portals", Text::portals_or_go),
             ("settings", Text::settings),
             ("mode", Text::immersive_mode),
             ("leave_vr", Text::restart_on_desktop),
         ],
     );
-    for id in ["chat", "chat_dot"] {
-        let id = find(&tree, id);
-        tree.update(id, |e| e.hidden = !cfg!(feature = "agent-chat"));
-    }
     let pieces = [
         "left",
         "middle",

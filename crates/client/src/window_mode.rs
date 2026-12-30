@@ -8,6 +8,7 @@ use ui::{Color as Token, Element, Event, EventKind, IconName, Tree, UiRoot};
 
 use crate::frame::{Fullscreen, Lights, Maximize};
 use crate::menu::{CloseMenu, MenuOpen, MenuPlugin};
+use crate::mouse_capture::ChatOpen;
 use crate::nav::{self, change, find, read, set_tooltips};
 use crate::places::Status;
 use crate::player::{Mode, Player};
@@ -59,7 +60,7 @@ impl IsImmersive<'_> {
     }
 }
 
-/// On a root with the window's buttons from `window_buttons.cml`.
+/// On a root with the chat's button, and the window's from `window_buttons.cml`.
 #[derive(Component)]
 pub struct Buttons;
 
@@ -71,8 +72,13 @@ impl Buttons {
                 ("minimize", Text::minimize_window),
                 ("maximize", Text::maximize_window),
                 ("close", Text::close_window),
+                ("chat", Text::chat),
             ],
         );
+        for id in ["chat", "chat_dot"] {
+            let id = find(tree, id);
+            tree.update(id, |e| e.hidden = !cfg!(feature = "agent-chat"));
+        }
         let buttons = find(tree, "window_buttons");
         tree.update(buttons, |e| e.hidden = cfg!(target_os = "macos"));
         Buttons
@@ -236,6 +242,7 @@ fn show(
     menu: Res<MenuOpen>,
     sheet: Res<OpenSheet>,
     enter: Res<EnterOpens>,
+    chat: Res<ChatOpen>,
     status: Res<Status>,
 ) {
     let (mut ui, mut node) = corner.into_inner();
@@ -253,7 +260,7 @@ fn show(
         change(tree, id, to);
     };
     set("corner", &|e| {
-        e.hidden = !screen && status.captures_mouse();
+        e.hidden = !screen && !chat.0 && status.captures_mouse();
     });
     set("menu", &|e| e.hidden = screen);
     for id in ["portals", "settings"] {

@@ -32,8 +32,8 @@ use crate::settings::Saving;
 use crate::sheets::OpenSheet;
 use crate::suggestions::short;
 use crate::theme::green_islands;
-use crate::top_bar::{AROUND, HEIGHT, Pieces, TopBar, chat_width};
-use crate::window_mode::{self, IsImmersive, show_on};
+use crate::top_bar::{AROUND, HEIGHT, Pieces, chat_width};
+use crate::window_mode::{self, Buttons, IsImmersive, show_on};
 use connection::{Approval, Chat, Said};
 use message::{Block, Style};
 
@@ -880,7 +880,7 @@ struct Around<'w> {
 /// Does what's pressed or typed asks for.
 fn act(
     mut events: MessageReader<Event>,
-    bar: Query<&UiRoot, (With<TopBar>, Without<Panel>)>,
+    bars: Query<&UiRoot, (With<Buttons>, Without<Panel>)>,
     panel: Single<(Entity, &mut UiRoot, &Drawn, &mut Panel)>,
     agent: Res<Agent>,
     status: Res<Status>,
@@ -894,7 +894,7 @@ fn act(
     let (root, mut ui, drawn, mut panel) = panel.into_inner();
     let now = time.elapsed_secs();
     for event in events.read() {
-        if let Ok(bar) = bar.get(event.root) {
+        if let Ok(bar) = bars.get(event.root) {
             let pressed = event.kind == EventKind::Activate;
             if !pressed || bar.tree.element(event.element).id != "chat" {
                 continue;
@@ -1016,7 +1016,7 @@ fn listen(panel: Single<(&mut UiRoot, &mut Panel)>) {
 
 fn show(
     panel: Single<(&mut UiRoot, &Drawn, &mut Node, &mut Panel)>,
-    bar: Option<Single<&mut UiRoot, (With<TopBar>, Without<Panel>)>>,
+    mut bars: Query<&mut UiRoot, (With<Buttons>, Without<Panel>)>,
     open: Res<ChatOpen>,
     status: Res<Status>,
     own: Res<ChatFolder>,
@@ -1029,12 +1029,12 @@ fn show(
     if shown {
         panel.unseen = !panel.cards.is_empty();
     }
-    if let Some(mut bar) = bar {
+    for mut bar in &mut bars {
         show_on(&mut bar.tree, "chat", open.0);
         let dot = find(&bar.tree, "chat_dot");
         change(&mut bar.tree, dot, |e| e.hidden = shown || !panel.unseen);
     }
-    let top = px(if immersive.on() { AROUND } else { HEIGHT });
+    let top = px(HEIGHT);
     let width = px(chat_width(&window));
     let display = if shown { Display::Flex } else { Display::None };
     if (node.display, node.top, node.width) != (display, top, width) {
@@ -1164,6 +1164,7 @@ mod tests {
     use crate::keybinds::{Action, Keybind, Keybinds};
     use crate::menu::tests::{escape, exploring_with};
     use crate::places::tests::{press_and_release, tap};
+    use crate::top_bar::TopBar;
 
     /// An app in a Place that captures the mouse, with the chat just opened by its key.
     fn chatting(immersive: bool) -> App {
@@ -1296,8 +1297,14 @@ mod tests {
     #[test]
     fn the_agent_keeps_working_while_the_chat_is_closed_and_the_button_says_when_its_done() {
         let mut app = chatting(false);
-        say(&mut app, "hello");
-        let button = find(&panel(&mut app).1.tree, "close_chat");
+        let (root, ui, ..) = panel(&mut app);
+        let (input, button) = (find(&ui.tree, "text"), find(&ui.tree, "close_chat"));
+        // In the same frame, so the agent can't finish before the chat closes.
+        app.world_mut().write_message(Event {
+            root,
+            element: input,
+            kind: EventKind::Submit("hello".into()),
+        });
         send(&mut app, button, EventKind::Activate);
         run_until(&mut app, |panel| !panel.working);
         app.update();
@@ -1348,6 +1355,25 @@ mod tests {
         for folder in &folders {
             std::fs::remove_dir(folder).unwrap();
         }
+    }
+
+    #[test]
+    fn opens_from_the_menu_in_immersive_mode() {
+        let mut app = chatting(true);
+        // Ends typing, closes the chat, and opens the menu.
+        (0..3).for_each(|_| escape(&mut app));
+        assert_eq!(state(&mut app), (false, false, true));
+        let mut corners = (app.world_mut())
+            .query_filtered::<(Entity, &UiRoot), (With<Buttons>, Without<TopBar>)>();
+        let (root, ui) = corners.single(app.world()).unwrap();
+        let element = find(&ui.tree, "chat");
+        app.world_mut().write_message(Event {
+            root,
+            element,
+            kind: EventKind::Activate,
+        });
+        app.update();
+        assert_eq!(state(&mut app), (false, true, false));
     }
 
     #[test]
