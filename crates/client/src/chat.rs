@@ -1025,6 +1025,8 @@ impl Talk {
         self.close_message(tree);
         self.unseen = true;
         self.news = Some(Toast::AgentAsks);
+        let another_is_open = tree.element(self.rows).hidden;
+        change(tree, self.asking, |e| e.hidden = another_is_open);
         let id = tree.append(
             self.asking,
             Element {
@@ -2451,6 +2453,8 @@ mod tests {
         let mut app = chatting(false);
         say(&mut app, "run");
         run_until(&mut app, |panel| !panel.cards.is_empty());
+        let (_, ui, _, talks) = panel(&mut app);
+        assert!(!ui.tree.element(talks.asking).hidden);
         app.update();
         assert!(!dot(&mut app));
         let button = find(&panel(&mut app).1.tree, "done");
