@@ -8,8 +8,9 @@ use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOptionId,
     PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionMode, SessionModeId, SessionNotification, SessionUpdate,
-    SetSessionModeRequest, StopReason,
+    SelectedPermissionOutcome, SessionConfigId, SessionConfigOption, SessionMode, SessionModeId,
+    SessionNotification, SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest,
+    StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
@@ -22,6 +23,9 @@ use tokio::sync::{mpsc, oneshot};
 /// The mode a conversation starts in: files in its folder change freely, and most commands ask first.
 pub const MODE: &str = "acceptEdits";
 
+/// What people call the agent that `claude` runs.
+pub const NAME: &str = "Claude";
+
 /// The adapter at `path`, with Claude Code.
 pub fn claude(path: PathBuf) -> AcpAgent {
     // Claude Code would bill a key left in the environment before the plan the person signed in
@@ -33,6 +37,8 @@ pub fn claude(path: PathBuf) -> AcpAgent {
 pub enum Said {
     /// The conversation can start, in any of these modes.
     Ready(Vec<SessionMode>),
+    /// What else can be chosen, such as the model, and what is.
+    Options(Vec<SessionConfigOption>),
     Update(SessionUpdate),
     Asks(Approval),
     /// The answer to a prompt is complete.
@@ -77,6 +83,7 @@ impl Drop for Approval {
 enum Ask {
     Prompt(String),
     Mode(SessionModeId),
+    Option(SessionConfigId, String),
     Stop,
 }
 
@@ -123,6 +130,10 @@ impl Chat {
 
     pub fn set_mode(&self, mode: SessionModeId) {
         _ = self.asks.send(Ask::Mode(mode));
+    }
+
+    pub fn set_option(&self, option: SessionConfigId, value: String) {
+        _ = self.asks.send(Ask::Option(option, value));
     }
 
     /// Ends the turn that's running, which then says it's done. An approval it waits for has to be
@@ -219,6 +230,7 @@ async fn converse(
         .await?;
     let modes = session.modes.map(|modes| modes.available_modes);
     _ = say.send(Said::Ready(modes.unwrap_or_default()));
+    _ = say.send(Said::Options(session.config_options.unwrap_or_default()));
     while let Some(ask) = asked.recv().await {
         match ask {
             Ask::Prompt(text) => {
@@ -240,6 +252,20 @@ async fn converse(
                 to.send_request(SetSessionModeRequest::new(id.clone(), mode))
                     .on_receiving_result(async |_| Ok(()))?;
             }
+            Ask::Option(option, value) => {
+                let say = say.clone();
+                to.send_request(SetSessionConfigOptionRequest::new(
+                    id.clone(),
+                    option,
+                    value.as_str(),
+                ))
+                .on_receiving_result(async move |answer| {
+                    if let Ok(answer) = answer {
+                        _ = say.send(Said::Options(answer.config_options));
+                    }
+                    Ok(())
+                })?;
+            }
             Ask::Stop => to.send_notification(CancelNotification::new(id.clone()))?,
         }
     }
@@ -253,8 +279,9 @@ pub mod tests {
     use agent_client_protocol::Channel;
     use agent_client_protocol::v1::schema::{
         ContentChunk, InitializeResponse, NewSessionResponse, PermissionOption,
-        PermissionOptionKind, PromptResponse, SetSessionModeResponse, ToolCallUpdate,
-        ToolCallUpdateFields,
+        PermissionOptionKind, PromptResponse, SessionConfigOptionCategory,
+        SessionConfigSelectOption, SetSessionConfigOptionResponse, SetSessionModeResponse,
+        ToolCallUpdate, ToolCallUpdateFields,
     };
 
     use super::*;
@@ -293,6 +320,13 @@ pub mod tests {
         theirs
     }
 
+    fn models(now: &str) -> Vec<SessionConfigOption> {
+        let models = ["big", "small"].map(|id| SessionConfigSelectOption::new(id, id));
+        let option =
+            SessionConfigOption::select("model", "Model", now.to_string(), models.to_vec());
+        vec![option.category(SessionConfigOptionCategory::Model)]
+    }
+
     async fn serve(channel: Channel) {
         let (stop, mut stopped) = mpsc::unbounded_channel();
         let (prompts, mut prompted) = mpsc::unbounded_channel();
@@ -308,7 +342,7 @@ pub mod tests {
                 async |it: NewSessionRequest, to, _| {
                     let sources = &it.meta.unwrap()["claudeCode"]["options"]["settingSources"];
                     assert_eq!(sources, &json!(["user"]));
-                    to.respond(NewSessionResponse::new("session"))
+                    to.respond(NewSessionResponse::new("session").config_options(models("big")))
                 },
                 on_receive_request!(),
             )
@@ -316,6 +350,13 @@ pub mod tests {
                 async |it: SetSessionModeRequest, to, _| {
                     assert_eq!(it.mode_id.0.as_ref(), MODE);
                     to.respond(SetSessionModeResponse::new())
+                },
+                on_receive_request!(),
+            )
+            .on_receive_request(
+                async |it: SetSessionConfigOptionRequest, to, _| {
+                    let model = it.value.as_value_id().unwrap().to_string();
+                    to.respond(SetSessionConfigOptionResponse::new(models(&model)))
                 },
                 on_receive_request!(),
             )
@@ -390,7 +431,18 @@ pub mod tests {
     fn chat() -> Chat {
         let mut chat = Chat::start(agent(), std::env::temp_dir(), MODE.into());
         assert!(matches!(next(&mut chat), Said::Ready(_)));
+        assert!(matches!(next(&mut chat), Said::Options(_)));
         chat
+    }
+
+    #[test]
+    fn a_model_that_was_picked_is_the_one_in_use() {
+        let mut chat = chat();
+        chat.set_option("model".into(), "small".into());
+        let Said::Options(options) = next(&mut chat) else {
+            panic!("the agent says what's in use");
+        };
+        assert_eq!(options, models("small"));
     }
 
     /// Checks that the turn ends with the agent having said `text`.
@@ -540,6 +592,7 @@ pub mod tests {
             loop {
                 match wait_for(chat, long) {
                     Said::Update(it) => println!("{it:?}"),
+                    Said::Options(it) => println!("{it:?}"),
                     Said::Asks(approval) => {
                         println!("asks: {:?}", approval.request);
                         asked += 1;

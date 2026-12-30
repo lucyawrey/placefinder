@@ -7,10 +7,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, MessageId, PermissionOptionId, PermissionOptionKind, SessionMode,
-    SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallId, ToolCallStatus, ToolKind,
+    ContentBlock, ContentChunk, MessageId, PermissionOptionId, PermissionOptionKind,
+    SessionConfigId, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOptions, SessionUpdate, StopReason, ToolCall, ToolCallContent, ToolCallId,
+    ToolCallStatus, ToolKind,
 };
 use bevy::clipboard::Clipboard;
 use bevy::input_focus::{FocusCause, InputFocus};
@@ -74,6 +77,10 @@ impl Default for Agent {
 /// How many characters of a step or the folder fit on their line.
 const LONGEST_STEP: usize = 72;
 const LONGEST_FOLDER: usize = 60;
+/// How many characters of the current step fit beside what the agent is doing.
+const LONGEST_NOW: usize = 48;
+/// How long each dot is lit while the agent works, in milliseconds.
+const DOT: u128 = 400;
 /// How many characters of the agent's own name for an answer fit on its button.
 const LONGEST_NAME: usize = 40;
 /// The most lines shown of a file's changes or a command's output.
@@ -97,9 +104,13 @@ struct Panel {
     /// What they typed as a folder that isn't there.
     missing: Option<String>,
     mode: String,
+    /// The agent's option for its model, and the model in use.
+    model: Option<(SessionConfigId, String)>,
     /// Whether anything was sent in this conversation.
     talked: bool,
     working: bool,
+    /// When the agent last started to work.
+    began: Instant,
     /// Whether the agent finished while the panel was closed, or waits for an answer.
     unseen: bool,
     /// Whether the person closed the box that stands for the chat, until they open the chat again.
@@ -113,6 +124,7 @@ struct Panel {
     /// The agent's message that's still growing.
     message: Option<Message>,
     steps: HashMap<ToolCallId, Step>,
+    newest_step: Option<ToolCallId>,
     cards: Vec<Card>,
     /// What each copy button copies, and since when it shows that it did.
     copies: HashMap<Id, (String, Option<f32>)>,
@@ -184,8 +196,12 @@ fn spawn(mut commands: Commands) {
             ("done", Text::close_chat),
         ],
     );
-    let mode = find(&tree, "agent_mode");
-    tree.update(mode, |e| e.icon = Some(IconName::ChevronDown));
+    for id in ["agent_mode", "agent_model"] {
+        let id = find(&tree, id);
+        tree.update(id, |e| e.icon = Some(IconName::ChevronDown));
+    }
+    let name = find(&tree, "agent_name");
+    tree.update(name, |e| e.text = connection::NAME.into());
     let panel = Panel {
         rows: find(&tree, "rows"),
         chat: None,
@@ -193,8 +209,10 @@ fn spawn(mut commands: Commands) {
         chosen: None,
         missing: None,
         mode: connection::MODE.into(),
+        model: None,
         talked: false,
         working: false,
+        began: Instant::now(),
         unseen: false,
         box_hidden: false,
         news: None,
@@ -202,6 +220,7 @@ fn spawn(mut commands: Commands) {
         furthest: 0.0,
         message: None,
         steps: HashMap::new(),
+        newest_step: None,
         cards: Vec::new(),
         copies: HashMap::new(),
         ending: Ending::default(),
@@ -322,6 +341,7 @@ impl Panel {
         (self.talked, self.working, self.following) = (false, false, true);
         self.message = None;
         self.steps.clear();
+        self.newest_step = None;
         self.cards.clear();
         self.copies.clear();
         self.folder = folder;
@@ -353,6 +373,7 @@ impl Panel {
             self.chosen = None;
         }
         (self.talked, self.working, self.following) = (true, true, true);
+        self.began = Instant::now();
         if !tree.children(self.rows).is_empty() {
             tree.append(self.rows, room(0.0, 8.0));
         }
@@ -389,7 +410,11 @@ impl Panel {
 
     fn hear(&mut self, tree: &mut Tree, said: Said) {
         match said {
-            Said::Ready(modes) => offer(tree, &modes),
+            Said::Ready(modes) => {
+                let modes = modes.into_iter().map(|m| (m.id.to_string(), m.name));
+                offer(tree, "agent_mode", modes);
+            }
+            Said::Options(options) => self.offer_models(tree, options),
             Said::Update(update) => match update {
                 SessionUpdate::AgentMessageChunk(chunk) => self.add_text(tree, chunk),
                 SessionUpdate::ToolCall(call) => self.add_step(tree, call),
@@ -401,6 +426,9 @@ impl Panel {
                 }
                 SessionUpdate::CurrentModeUpdate(update) => {
                     self.mode = update.current_mode_id.to_string();
+                }
+                SessionUpdate::ConfigOptionUpdate(update) => {
+                    self.offer_models(tree, update.config_options);
                 }
                 _ => {}
             },
@@ -419,6 +447,46 @@ impl Panel {
                 self.ending.end(self.chat.take());
             }
         }
+    }
+
+    fn offer_models(&mut self, tree: &mut Tree, options: Vec<SessionConfigOption>) {
+        self.model = options.into_iter().find_map(|option| {
+            let SessionConfigKind::Select(select) = option.kind else {
+                return None;
+            };
+            if option.category != Some(SessionConfigOptionCategory::Model) {
+                return None;
+            }
+            let models = match select.options {
+                SessionConfigSelectOptions::Ungrouped(models) => models,
+                SessionConfigSelectOptions::Grouped(groups) => {
+                    groups.into_iter().flat_map(|group| group.options).collect()
+                }
+                _ => return None,
+            };
+            let models = models.into_iter().map(|model| {
+                let value = model.value.to_string();
+                // Its name doesn't say which model that is.
+                let name = match model.description {
+                    Some(which) if value == "default" => format!("{which} · {}", model.name),
+                    _ => model.name,
+                };
+                (value, name)
+            });
+            offer(tree, "agent_model", models);
+            Some((option.id, select.current_value.to_string()))
+        });
+    }
+
+    /// The title of the step the agent is on.
+    fn current_step<'a>(&self, tree: &'a Tree) -> &'a str {
+        (self.newest_step.as_ref())
+            .and_then(|id| self.steps.get(id))
+            .filter(|step| {
+                use ToolCallStatus::*;
+                matches!(step.call.status, Pending | InProgress)
+            })
+            .map_or("", |step| &tree.element(step.title).text)
     }
 
     /// The turn is over, with what went wrong, if anything did.
@@ -554,6 +622,7 @@ impl Panel {
             call,
         };
         step.draw(tree);
+        self.newest_step = Some(step.call.tool_call_id.clone());
         self.steps.insert(step.call.tool_call_id.clone(), step);
     }
 
@@ -946,18 +1015,18 @@ fn code_box() -> Element {
     }
 }
 
-/// Fills the menu of modes with the agent's own.
-fn offer(tree: &mut Tree, modes: &[SessionMode]) {
-    let select = find(tree, "agent_mode");
+/// Fills a menu with the agent's own choices: the value and name of each.
+fn offer(tree: &mut Tree, menu: &str, choices: impl Iterator<Item = (String, String)>) {
+    let select = find(tree, menu);
     for item in tree.children(select).to_vec() {
         tree.remove(item);
     }
-    for mode in modes {
+    for (value, text) in choices {
         tree.append(
             select,
             Element {
-                text: mode.name.clone(),
-                value: Value::Text(mode.id.to_string()),
+                text,
+                value: Value::Text(value),
                 quiet: true,
                 padding: Some(Space::S),
                 radius: Some(Space::Px(16.0)),
@@ -1022,6 +1091,14 @@ fn act(
                     panel.mode = mode.clone();
                     if let Some(chat) = &panel.chat {
                         chat.set_mode(mode.clone().into());
+                    }
+                    continue;
+                }
+                (EventKind::Change(Value::Text(model)), "agent_model") => {
+                    let panel = &mut *panel;
+                    if let (Some(chat), Some((option, now))) = (&panel.chat, &mut panel.model) {
+                        chat.set_option(option.clone(), model.clone());
+                        *now = model.clone();
                     }
                     continue;
                 }
@@ -1157,6 +1234,7 @@ fn show(
     let typed = tree.element(find(tree, "text")).value.text();
     let (empty, blank) = (typed.is_empty(), typed.trim().is_empty());
     let modes = !tree.children(find(tree, "agent_mode")).is_empty();
+    let step = panel.current_step(tree).to_string();
     let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
         let id = find(tree, id);
         change(tree, id, to);
@@ -1199,7 +1277,40 @@ fn show(
         e.hidden = !modes;
         e.value = Value::Text(panel.mode.clone());
     });
+    set("agent_model", &|e| {
+        e.hidden = panel.model.is_none();
+        if let Some((_, model)) = &panel.model {
+            e.value = Value::Text(model.clone());
+        }
+    });
     let working = panel.working;
+    let asks = !panel.cards.is_empty();
+    set("typing", &|e| {
+        e.border_color = Some(if working { Token::Accent } else { Token::Line });
+    });
+    set("work", &|e| e.hidden = !working);
+    if working {
+        let worked = panel.began.elapsed().as_secs();
+        for dot in 0..3 {
+            // They take turns, and stand still while the agent waits for the person.
+            let on = !asks && panel.began.elapsed().as_millis() / DOT % 3 == dot;
+            set(&format!("dot_{dot}"), &|e| {
+                e.background = Some(if on { Token::Accent } else { Token::Line });
+            });
+        }
+        set("work_text", &|e| {
+            let text = if asks {
+                Text::agent_asks
+            } else {
+                Text::agent_works
+            };
+            e.text = text.get().into();
+        });
+        set("work_step", &|e| e.text = short(&step, LONGEST_NOW));
+        set("work_time", &|e| {
+            e.text = format!("{}:{:02}", worked / 60, worked % 60)
+        });
+    }
     let ready = (panel.chat.is_some() || !panel.talked) && !blank;
     set("send", &|e| {
         e.disabled = !working && !ready;
@@ -1377,6 +1488,26 @@ mod tests {
         run_until(&mut app, |panel| !panel.working);
         assert_eq!(said(&mut app), ["hello **there**", "hello ", "there"]);
         assert_eq!(panel(&mut app).3.copies.len(), 1);
+    }
+
+    #[test]
+    fn says_that_the_agent_works_only_while_it_does_and_which_model_it_is() {
+        let mut app = chatting(false);
+        let hidden = |app: &mut App, id| {
+            let tree = &panel(app).1.tree;
+            tree.element(find(tree, id)).hidden
+        };
+        assert!(hidden(&mut app, "work") && hidden(&mut app, "agent_model"));
+        say(&mut app, "wait");
+        run_until(&mut app, |panel| panel.model.is_some());
+        app.update();
+        assert!(!hidden(&mut app, "work") && !hidden(&mut app, "agent_model"));
+        assert_eq!(panel(&mut app).3.model.as_ref().unwrap().1, "big");
+        let button = find(&panel(&mut app).1.tree, "send");
+        send(&mut app, button, EventKind::Activate);
+        run_until(&mut app, |panel| !panel.working);
+        app.update();
+        assert!(hidden(&mut app, "work"));
     }
 
     #[test]
@@ -1604,7 +1735,8 @@ mod tests {
 
         let (root, ..) = panel(&mut app);
         let mut ui = app.world_mut().get_mut::<UiRoot>(root).unwrap();
-        offer(&mut ui.tree, &[SessionMode::new("plan", "Plan")]);
+        let modes = [("plan".into(), "Plan".into())];
+        offer(&mut ui.tree, "agent_mode", modes.into_iter());
         app.update();
         let (_, ui, drawn, _) = panel(&mut app);
         let source = drawn.entity(find(&ui.tree, "agent_mode")).unwrap();

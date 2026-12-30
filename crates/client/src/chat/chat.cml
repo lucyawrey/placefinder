@@ -16,13 +16,32 @@
         <Box id="rows" selectable=true padding=S gap=S/>
       </Box>
     </Box>
-    <Box padding=S gap=S background=Background border=Px(1.0) border_color=Line radius=Px(20.0)>
+    <Box id="typing" padding=S gap=S background=Background border=Px(1.0) radius=Px(20.0)>
+      <Box id="work" direction=Horizontal align=Center gap=S height=Px(20.0) font_size=S>
+        <Box/>
+        <Box direction=Horizontal gap=Xs>
+          <Box id="dot_0" width=Px(8.0) height=Px(8.0) radius=Px(4.0)/>
+          <Box id="dot_1" width=Px(8.0) height=Px(8.0) radius=Px(4.0)/>
+          <Box id="dot_2" width=Px(8.0) height=Px(8.0) radius=Px(4.0)/>
+        </Box>
+        <Text id="work_text" color=Accent bold=true/>
+        <Text id="work_step" color=Muted font=Mono/>
+        <Box grow=true/>
+        <Text id="work_time" color=Muted font=Mono/>
+        <Box/>
+      </Box>
       <Box>
         <Text id="hint" position=Absolute top=Px(8.0) left=Px(8.0) color=Muted/>
         <TextInput id="text" lines=6 background=Clear radius=Px(12.0)/>
       </Box>
       <Box direction=Horizontal align=Center justify=Between>
-        <Select id="agent_mode" background=Clear color=Muted font_size=S/>
+        <Box direction=Horizontal align=Center gap=M color=Muted font_size=S>
+          <Select id="agent_mode" background=Clear color=Muted font_size=S/>
+          <Box direction=Horizontal align=Center gap=Xs>
+            <Text id="agent_name" bold=true/>
+            <Select id="agent_model" background=Clear color=Muted font_size=S/>
+          </Box>
+        </Box>
         <Box id="send" pressable=true focusable=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center>
           <Box id="send_arrow"><Icon icon=ArrowUp font_size=Px(18.0)/></Box>
           <Box id="stop_square" width=Px(10.0) height=Px(10.0) background=Foreground radius=Px(2.0)/>

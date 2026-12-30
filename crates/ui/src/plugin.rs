@@ -317,6 +317,7 @@ impl Shape {
                 };
                 commands.entity(popup).insert((
                     MenuPopup::default(),
+                    ScrollArea,
                     Visibility::Hidden,
                     GlobalZIndex(SELECT_LAYER),
                     OverrideClip,
@@ -333,6 +334,9 @@ impl Shape {
 
 /// A scrollbar's thickness, in pixels.
 const BAR: f32 = 8.0;
+
+/// How tall a select's open list gets before it scrolls, in pixels.
+const LONGEST_LIST: f32 = 300.0;
 
 /// A select's open list draws above all other UI.
 const SELECT_LAYER: i32 = 100;
@@ -615,6 +619,9 @@ fn draw_element(
         if words_inside {
             entity.insert(Text::new(element.text.clone()));
         }
+        if kind == Kind::Item {
+            entity.insert(TextLayout::no_wrap());
+        }
         if element.break_words {
             entity.insert(TextLayout::linebreak(LineBreak::WordOrCharacter));
         }
@@ -876,6 +883,8 @@ fn draw_parts(
                     position_type: PositionType::Absolute,
                     flex_direction: FlexDirection::Column,
                     min_width: percent(100),
+                    max_height: px(LONGEST_LIST),
+                    overflow: Overflow::scroll_y(),
                     padding: match theme.rounded {
                         true => UiRect::all(px(theme.space(Space::Xs))),
                         false => UiRect::vertical(px(theme.space(Space::Xs))),
