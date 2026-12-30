@@ -159,7 +159,10 @@ mod tests {
 
     #[test]
     fn finds_what_a_change_takes_out_and_puts_in() {
-        assert_eq!(changed("a\nb\nc", "a\nx\ny\nc"), (vec!["b"], vec!["x", "y"]));
+        assert_eq!(
+            changed("a\nb\nc", "a\nx\ny\nc"),
+            (vec!["b"], vec!["x", "y"])
+        );
         assert_eq!(changed("a\na", "a\na\na"), (vec![], vec!["a"]));
     }
 

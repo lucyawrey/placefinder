@@ -103,7 +103,9 @@ impl Chat {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap();
-            if let Err(e) = runtime.block_on(connect(agent, folder, mode, asked, say.clone(), closed)) {
+            if let Err(e) =
+                runtime.block_on(connect(agent, folder, mode, asked, say.clone(), closed))
+            {
                 _ = say.send(Said::Ended(e.to_string()));
             }
         });

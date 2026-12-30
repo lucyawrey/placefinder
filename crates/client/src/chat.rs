@@ -88,7 +88,7 @@ struct Panel {
     /// Whether anything was sent in this conversation.
     talked: bool,
     working: bool,
-    /// Whether the agent finished or asked something while the panel was closed.
+    /// Whether the agent finished while the panel was closed, or waits for an answer.
     unseen: bool,
     /// Whether the newest row stays in view.
     following: bool,
@@ -899,7 +899,8 @@ fn act(
                 if panel.send(tree, &typed) {
                     let input = find(tree, "text");
                     tree.update(input, |e| e.value = Value::default());
-                    if let Some(mut input) = (drawn.entity(input)).and_then(|e| inputs.get_mut(e).ok())
+                    if let Some(mut input) =
+                        (drawn.entity(input)).and_then(|e| inputs.get_mut(e).ok())
                     {
                         input.clear();
                     }
@@ -950,12 +951,12 @@ fn show(
     let (mut ui, mut node, mut panel) = panel.into_inner();
     let shown = open.0 && !immersive.in_headset();
     if shown {
-        panel.unseen = false;
+        panel.unseen = !panel.cards.is_empty();
     }
     if let Some(mut bar) = bar {
         show_on(&mut bar.tree, "chat", open.0);
         let dot = find(&bar.tree, "chat_dot");
-        change(&mut bar.tree, dot, |e| e.hidden = !panel.unseen);
+        change(&mut bar.tree, dot, |e| e.hidden = shown || !panel.unseen);
     }
     let top = px(if immersive.on() { AROUND } else { HEIGHT });
     let width = px(chat_width(&window));
@@ -1098,6 +1099,12 @@ mod tests {
         app.update();
     }
 
+    fn dot(app: &mut App) -> bool {
+        let mut bars = app.world_mut().query_filtered::<&UiRoot, With<TopBar>>();
+        let tree = &bars.single(app.world()).unwrap().tree;
+        !tree.element(find(tree, "chat_dot")).hidden
+    }
+
     fn say(app: &mut App, text: &str) {
         let input = find(&panel(app).1.tree, "text");
         send(app, input, EventKind::Submit(text.into()));
@@ -1151,6 +1158,11 @@ mod tests {
         let mut app = chatting(false);
         say(&mut app, "run");
         run_until(&mut app, |panel| !panel.cards.is_empty());
+        app.update();
+        assert!(!dot(&mut app));
+        let button = find(&panel(&mut app).1.tree, "close_chat");
+        send(&mut app, button, EventKind::Activate);
+        assert!(dot(&mut app));
         assert!(panel(&mut app).3.working);
         let options = &panel(&mut app).3.cards[0].options;
         let deny = options.iter().find(|(_, id)| *id == "no".into()).unwrap().0;
@@ -1180,11 +1192,6 @@ mod tests {
         run_until(&mut app, |panel| !panel.working);
         app.update();
         assert!(app.should_exit().is_none());
-        let dot = |app: &mut App| {
-            let mut bars = app.world_mut().query_filtered::<&UiRoot, With<TopBar>>();
-            let tree = &bars.single(app.world()).unwrap().tree;
-            !tree.element(find(tree, "chat_dot")).hidden
-        };
         assert!(dot(&mut app));
         tap(&mut app, KeyCode::KeyG);
         (0..2).for_each(|_| app.update());
@@ -1211,8 +1218,7 @@ mod tests {
         for immersive in [false, true] {
             let mut app = chatting(immersive);
             app.world_mut().resource_mut::<InputFocus>().clear();
-            app.world_mut()
-                .write_message(crate::mouse_capture::Capture);
+            app.world_mut().write_message(crate::mouse_capture::Capture);
             app.update();
             assert_eq!(state(&mut app), (true, true, false));
             escape(&mut app);
