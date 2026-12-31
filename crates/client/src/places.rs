@@ -1203,11 +1203,11 @@ pub(crate) mod tests {
         app.world_mut().resource_mut::<PortalDistances>().load = metres;
     }
 
-    // Home's Portal to the Meadow is at (0, 1, -6), and its spawn 10 m from it.
+    // Home's Portal to the Meadow is at (0, 1, -8), and its spawn over 11 m from it.
     pub(crate) const NEAR_THE_MEADOW: Vec3 = Vec3::new(0.0, 0.0, -3.0);
     pub(crate) const FAR_AWAY: Vec3 = Vec3::new(0.0, 0.0, 30.0);
-    const BEFORE_THE_MEADOW_PORTAL: Vec3 = Vec3::new(0.0, 0.0, -5.9);
-    const PAST_THE_MEADOW_PORTAL: Vec3 = Vec3::new(0.0, 0.0, -6.1);
+    const BEFORE_THE_MEADOW_PORTAL: Vec3 = Vec3::new(0.0, 0.0, -7.9);
+    const PAST_THE_MEADOW_PORTAL: Vec3 = Vec3::new(0.0, 0.0, -8.1);
 
     /// Passes the Portal's plane in the last of two frames.
     fn walk_through_to_the_meadow(app: &mut App) {

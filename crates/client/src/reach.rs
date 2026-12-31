@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn a_hand_reaches_through_the_opening_but_not_around_it() {
-        // Home's Portal to the Meadow is 1.5 m wide, at (0, 1, -6), and faces +Z.
+        // Home's Portal to the Meadow is 1.5 m wide, at (0, 1, -8), and faces +Z.
         let mut app = crate::places::tests::app_with(|app| {
             _ = app.add_plugins((crate::portals::PortalsPlugin, ReachPlugin));
         });
@@ -119,12 +119,12 @@ mod tests {
             .iter(app.world())
             .find(|(portal, _)| portal.name.as_deref() == Some("meadow"))
             .unwrap();
-        let head = Vec3::new(0.0, 1.6, -5.5);
+        let head = Vec3::new(0.0, 1.6, -7.5);
         for (hand, reaches) in [
-            (Vec3::new(0.2, 1.3, -5.9), true),
-            (Vec3::new(0.2, 1.3, -6.5), true),
-            (Vec3::new(0.2, 1.3, -5.5), false),
-            (Vec3::new(0.9, 1.3, -6.05), false),
+            (Vec3::new(0.2, 1.3, -7.9), true),
+            (Vec3::new(0.2, 1.3, -8.5), true),
+            (Vec3::new(0.2, 1.3, -7.5), false),
+            (Vec3::new(0.9, 1.3, -8.05), false),
         ] {
             assert_eq!(through(portal, stands, head, hand), reaches, "{hand}");
         }
