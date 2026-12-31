@@ -1,7 +1,7 @@
 <Box width=Fill height=Fill align=Center justify=Center>
   <Box id="sheet" direction=Horizontal background=Surface border=Px(1.0) border_color=Line radius=Px(28.0) shadow=true>
     <Box id="list" direction=Horizontal>
-      <Box width=Px(216.0) padding=L gap=Xs>
+      <Box id="list_inside" padding=L gap=Xs>
         <Box height=Px(4.0)/>
         <Box direction=Horizontal align=Center height=Px(28.0)><Box width=Px(12.0)/><Text id="list_title" bold=true heading=H2/><Box grow=true/><Box id="fold" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=ChevronLeft font_size=Px(18.0)/></Box></Box>
         <Box height=Px(8.0)/>
@@ -37,11 +37,12 @@
         <Box id="delete" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="delete_icon" icon=Trash2 font_size=Px(18.0)/></Box>
         <Box id="archive" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="archive_icon" icon=Clock font_size=Px(18.0)/></Box>
         <Box id="new_too" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=Plus font_size=Px(18.0)/></Box>
+        <Box id="expand" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="expand_icon" icon=Maximize2 font_size=Px(18.0)/></Box>
         <Box id="done" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon icon=X font_size=Px(18.0)/></Box>
         <Box width=Px(16.0)/>
       </Box>
       <Box grow=true direction=Horizontal>
-        <Box width=Px(16.0)/>
+        <Box id="left_of_talk"/>
         <Box grow=true gap=L>
         <Box id="folder_note" direction=Horizontal align=Center gap=S><Box/><Text id="folder_note_text" font_size=S/><Box width=Px(4.0)/><Box id="start_next" pressable=true focusable=true height=Px(32.0) direction=Horizontal align=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(16.0)/><Text id="start_next_text" bold=true font_size=S/><Box width=Px(16.0)/></Box></Box>
         <Box id="talk" grow=true>
@@ -52,6 +53,7 @@
           <Box width=Px(320.0) gap=M>
             <Text id="sign_in_note"/>
             <Box height=Px(4.0)/>
+            <Box id="install" pressable=true focusable=true height=Px(32.0) align=Center justify=Center background=Accent radius=Px(16.0)><Text id="install_text" color=Background bold=true/></Box>
             <Box id="sign_in_plan" pressable=true focusable=true height=Px(32.0) align=Center justify=Center background=Accent radius=Px(16.0)><Text id="sign_in_plan_text" color=Background bold=true/></Box>
             <Box id="sign_in_console" pressable=true focusable=true height=Px(32.0) align=Center justify=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Text id="sign_in_console_text"/></Box>
             <Box id="sign_in_cancel" pressable=true focusable=true height=Px(32.0) align=Center justify=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Text id="sign_in_cancel_text"/></Box>
@@ -71,6 +73,7 @@
             <Text id="work_time" color=Muted font=Mono/>
             <Box/>
           </Box>
+          <Box id="tasks"/>
           <Box>
             <Text id="hint" position=Absolute top=Px(8.0) left=Px(8.0) color=Muted/>
             <TextInput id="text" lines=6 background=Clear radius=Px(12.0)/>
@@ -84,9 +87,9 @@
               </Box>
             </Box>
             <Box grow=true/>
-            <Box id="context"><Text id="context_text" color=Muted font_size=S/></Box>
+            <Text id="context" color=Muted font_size=S/>
             <Box width=Px(12.0)/>
-            <Box id="usage"><Text id="usage_text" color=Muted font_size=S/></Box>
+            <Text id="usage" color=Muted font_size=S/>
             <Box width=Px(12.0)/>
             <Box id="send" pressable=true focusable=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center>
               <Box id="send_arrow"><Icon icon=ArrowUp font_size=Px(18.0)/></Box>
@@ -96,7 +99,7 @@
         </Box>
           <Box/>
         </Box>
-        <Box width=Px(16.0)/>
+        <Box id="right_of_talk"/>
       </Box>
     </Box>
   </Box>

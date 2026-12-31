@@ -11,11 +11,13 @@ use crate::nav::{Nav, change, find, read};
 use crate::places::{Arrived, Status};
 use crate::recents::Shelves;
 use crate::restart::SwitchVr;
-use crate::settings::ChatOn;
+use crate::settings::{ChatOn, EnterOpens};
 use crate::sheets::{OpenSheet, dim};
 use crate::theme::green_islands;
-use crate::top_bar::{self, ADDRESS_WIDTH, BOTTOM, Over, Pieces};
-use crate::window_mode::{self, IsImmersive, fullscreen_icon, fullscreen_text, is_fullscreen};
+use crate::top_bar::{self, BOTTOM, Over, Pieces};
+use crate::window_mode::{
+    self, IsImmersive, fullscreen_icon, fullscreen_text, is_fullscreen, show_on,
+};
 
 /// The menu that Escape opens over the dimmed Place in immersive mode, drawn by the UI system
 /// from `menu.cml`.
@@ -52,20 +54,23 @@ pub struct CloseMenu;
 #[derive(Component)]
 pub struct Menu;
 
-/// The least that's beside the address, in logical pixels.
+/// The address's piece at its widest, and the least that's beside it, in logical pixels.
+const ADDRESS: f32 = 652.0;
 const BESIDE_ADDRESS: f32 = 170.0;
-/// The buttons in the row at the bottom, how wide each is, and the least that's around and between
-/// them, in logical pixels.
-const BUTTONS: [&str; 6] = [
+/// The buttons in the row at the bottom, and what's around all of them and between two, in logical
+/// pixels.
+const BUTTONS: [&str; 8] = [
     "back_to_place",
     "settings",
+    "chat",
+    "portals",
     "mode",
     "switch_vr",
     "fullscreen",
     "quit",
 ];
-const BUTTON: f32 = 132.0;
-const AROUND_BUTTONS: f32 = 60.0;
+const AROUND_BUTTONS: f32 = 18.0;
+const BETWEEN_BUTTONS: f32 = 4.0;
 /// A Place's card, in logical pixels.
 const CARD: f32 = 104.0;
 /// What's beside the address in its piece, and around the shelves in theirs, in logical pixels.
@@ -86,12 +91,12 @@ fn spawn(mut commands: Commands) {
         &[
             ("back_to_place", Text::back_to_place),
             ("settings", Text::settings),
+            ("chat", Text::chat),
+            ("portals", Text::menu_portal_mode),
             ("mode", Text::browser_mode),
             ("quit", Text::quit),
         ],
     );
-    let fullscreen = find(&tree, "fullscreen");
-    tree.update(fullscreen, |e| e.hidden = cfg!(target_os = "macos"));
     let pieces = [
         "nav",
         "suggestions",
@@ -200,6 +205,7 @@ fn show(
     sheet: Res<OpenSheet>,
     switch_vr: SwitchVr,
     chat_on: Res<ChatOn>,
+    enter: Res<EnterOpens>,
     below: Res<BelowMenu>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
@@ -218,7 +224,7 @@ fn show(
         let id = find(tree, id);
         change(tree, id, to);
     };
-    let address = (window.width() - BESIDE_ADDRESS).clamp(0.0, ADDRESS_WIDTH);
+    let address = (window.width() - BESIDE_ADDRESS).clamp(0.0, ADDRESS);
     let width = address + BESIDE_IN_PIECE;
     let more = usize::from(switch_vr.shows()) + usize::from(chat_on.0);
     let top_right = TOP_RIGHT + more as f32 * top_bar::BUTTON;
@@ -232,12 +238,21 @@ fn show(
     shelves.room = width - AROUND_SHELVES;
     shelves.low = height < ROOM_FOR_SHELVES;
     set("middle", &|e| e.width = Some(ui::Length::Px(address)));
-    let buttons = BUTTONS.len() - usize::from(!switch_vr.shows());
-    let button = ((window.width() - AROUND_BUTTONS) / buttons as f32).clamp(0.0, BUTTON);
+    set("menu_row", &|e| e.width = Some(ui::Length::Px(width)));
+    let shows = |id| match id {
+        "chat" => cfg!(feature = "agent-chat") && chat_on.0,
+        "switch_vr" => switch_vr.shows(),
+        "fullscreen" => !cfg!(target_os = "macos"),
+        _ => true,
+    };
+    let count = BUTTONS.into_iter().filter(|id| shows(id)).count() as f32;
+    let button = (width - AROUND_BUTTONS + BETWEEN_BUTTONS) / count - BETWEEN_BUTTONS;
     for id in BUTTONS {
-        set(id, &|e| e.width = Some(ui::Length::Px(button)));
+        set(id, &|e| {
+            e.width = Some(ui::Length::Px(button.max(0.0)));
+            e.hidden = !shows(id);
+        });
     }
-    set("switch_vr", &|e| e.hidden = !switch_vr.shows());
     set("switch_vr_icon", &|e| e.icon = Some(switch_vr.icon()));
     set("switch_vr_text", &|e| {
         let text = match switch_vr.leaves() {
@@ -252,6 +267,7 @@ fn show(
     set("fullscreen_text", &|e| {
         e.text = fullscreen_text(fullscreen).get().into();
     });
+    show_on(tree, "portals", enter.0);
 }
 
 /// Draws what the address drops down over the shelves below it, and the menu of a Place on them
@@ -473,7 +489,7 @@ pub(crate) mod tests {
         assert!(app.world().resource::<MenuOpen>().0);
     }
 
-    fn resize(app: &mut App, width: f32, height: f32) {
+    pub(crate) fn resize(app: &mut App, width: f32, height: f32) {
         let mut windows = app.world_mut().query::<(Entity, &mut Window)>();
         let (window, mut resized) = windows.single_mut(app.world_mut()).unwrap();
         resized.resolution.set(width, height);
@@ -493,6 +509,50 @@ pub(crate) mod tests {
         escape(&mut app);
         let mut menus = app.world_mut().query_filtered::<&Shelves, With<Menu>>();
         assert!(!menus.single(app.world()).unwrap().low);
+    }
+
+    #[test]
+    fn the_buttons_are_as_wide_as_the_places_whichever_show() {
+        let mut app = exploring(true);
+        escape(&mut app);
+        for (width, vr, chat) in [
+            (1280.0, true, true),
+            (1280.0, false, true),
+            (1280.0, false, false),
+            (800.0, true, true),
+        ] {
+            app.insert_resource(Connected(vr));
+            app.insert_resource(ChatOn(chat));
+            resize(&mut app, width, 720.0);
+            (0..2).for_each(|_| app.update());
+            let mut menus = (app.world_mut()).query_filtered::<(&UiRoot, &Drawn), With<Menu>>();
+            let (ui, drawn) = menus.single(app.world()).unwrap();
+            let across = |id| {
+                let entity = drawn.entity(find(&ui.tree, id)).unwrap();
+                let node = app.world().get::<ComputedNode>(entity).unwrap();
+                let at = app.world().get::<UiGlobalTransform>(entity).unwrap();
+                let half = node.size().x / 2.0;
+                (at.translation.x - half, at.translation.x + half)
+            };
+            let row = across("menu_row");
+            assert_eq!(row, across("menu_cards"));
+            let (first, last) = (across("back_to_place"), across("quit"));
+            assert!((first.0 - row.0 - (row.1 - last.1)).abs() < 1.5);
+            assert!(
+                first.0 - row.0 < 12.0 && first.0 > row.0,
+                "{width} {first:?} {row:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn portal_mode_switches_and_keeps_the_menu_open() {
+        let mut app = exploring(true);
+        escape(&mut app);
+        let was = app.world().resource::<EnterOpens>().0;
+        click_on(&mut app, "portals");
+        assert_ne!(app.world().resource::<EnterOpens>().0, was);
+        assert!(app.world().resource::<MenuOpen>().0);
     }
 
     #[test]

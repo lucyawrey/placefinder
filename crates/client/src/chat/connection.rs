@@ -6,19 +6,22 @@ use std::thread::JoinHandle;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, CurrentModeUpdate, DeleteSessionRequest, InitializeRequest,
-    LoadSessionRequest, McpServer, MessageMcpRequest, NewSessionRequest, PermissionOptionId,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigId, SessionConfigOption,
-    SessionId, SessionMode, SessionModeId, SessionNotification, SessionUpdate,
+    CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationRequest,
+    CreateElicitationResponse, CurrentModeUpdate, DeleteSessionRequest, ElicitationAction,
+    ElicitationCapabilities, ElicitationFormCapabilities, ElicitationMode, ElicitationSchema,
+    InitializeRequest, LoadSessionRequest, McpServer, MessageMcpRequest, NewSessionRequest,
+    PermissionOptionId, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigId,
+    SessionConfigOption, SessionId, SessionMode, SessionModeId, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
-    Agent, Client, ConnectTo, Error, ErrorCode, UntypedMessage, on_receive_notification,
+    Agent, Client, ConnectTo, Error, ErrorCode, Handled, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
-use rmcp::serde_json::{Value, json};
+use rmcp::serde_json::{Value, from_value, json};
+use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 
 use super::tools::{self, Act, Served};
@@ -49,9 +52,11 @@ pub enum Said {
     /// What else can be chosen, such as the model, and what is.
     Options(Vec<SessionConfigOption>),
     Update(SessionUpdate),
+    Task(TaskUpdate),
     /// How much of each of the plan's limits is used, in percent.
     Usage(Vec<(String, f64)>),
     Asks(Approval),
+    Questions(Form),
     /// The agent wants to use a tool of Placefinder's that does something.
     Acts(Act),
     /// The agent took a message that was added, or gives it back since it has no prompt to add it to.
@@ -64,6 +69,40 @@ pub enum Said {
     Failed(String),
     /// The agent is gone, and why.
     Ended(String),
+}
+
+/// News of what the agent runs in the background: the adapter's own addition to the protocol.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "sessionUpdate", rename_all_fields = "camelCase")]
+pub enum TaskUpdate {
+    #[serde(rename = "async_task_spawned")]
+    Spawned {
+        async_task_id: String,
+        /// `turn` when it's the agent itself, working without a prompt.
+        task_type: String,
+        description: String,
+    },
+    #[serde(rename = "async_task_progress")]
+    Progress {
+        async_task_id: String,
+        description: Option<String>,
+    },
+    #[serde(rename = "async_task_state_update")]
+    State {
+        async_task_id: String,
+        state: TaskState,
+        summary: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Running,
+    Paused,
+    Completed,
+    Failed,
+    Stopped,
 }
 
 /// Something the agent may only do once the person allows it. Dropping it refuses, without an answer.
@@ -95,12 +134,39 @@ impl Drop for Approval {
     }
 }
 
+/// Questions of the agent's. Dropping it cancels them, without an answer.
+#[derive(Debug)]
+pub struct Form {
+    pub message: String,
+    pub schema: ElicitationSchema,
+    responder: Option<Responder<CreateElicitationResponse>>,
+}
+
+impl Form {
+    pub fn answer(mut self, action: ElicitationAction) {
+        self.send(action);
+    }
+
+    fn send(&mut self, action: ElicitationAction) {
+        if let Some(responder) = self.responder.take() {
+            _ = responder.respond(CreateElicitationResponse::new(action));
+        }
+    }
+}
+
+impl Drop for Form {
+    fn drop(&mut self) {
+        self.send(ElicitationAction::Cancel);
+    }
+}
+
 enum Ask {
     Prompt(String),
     Add(String),
     Mode(SessionModeId),
     Option(SessionConfigId, String),
     Stop,
+    StopTask(String),
 }
 
 /// A conversation with an agent running on its own thread. Dropping it ends the agent, and waits
@@ -176,6 +242,10 @@ impl Chat {
         _ = self.asks.send(Ask::Stop);
     }
 
+    pub fn stop_task(&self, id: String) {
+        _ = self.asks.send(Ask::StopTask(id));
+    }
+
     /// Waits until the agent ends by itself, as after `Begin::Delete`.
     pub fn wait(mut self) {
         if let Some(thread) = self.thread.take() {
@@ -213,6 +283,20 @@ fn why(e: &Error) -> String {
     }
 }
 
+/// What a `session/update` says, or nothing if it's of a kind that isn't known here.
+fn read_update(params: &Value) -> Option<Said> {
+    let update = &params["update"];
+    if let Ok(task) = TaskUpdate::deserialize(update) {
+        return Some(Said::Task(task));
+    }
+    // The chat says this itself.
+    let text = update["content"]["text"].as_str().unwrap_or_default();
+    if text.trim_start().starts_with("> **Task stopped by user:**") {
+        return None;
+    }
+    from_value(update.clone()).ok().map(Said::Update)
+}
+
 async fn connect(
     agent: impl ConnectTo<Client> + 'static,
     folder: PathBuf,
@@ -224,16 +308,24 @@ async fn connect(
     say: mpsc::UnboundedSender<Said>,
     closed: oneshot::Receiver<()>,
 ) -> Result<(), Error> {
-    let (updates, asks) = (say.clone(), say.clone());
+    let (updates, asks, questions) = (say.clone(), say.clone(), say.clone());
     let tools = tools.map(|tools| Served::new(tools, say.clone()));
     let servers = tools.as_ref().map(|_| tools::servers());
     let servers = servers.unwrap_or_default();
     Client
         .v1()
         .on_receive_notification(
-            async move |it: SessionNotification, _| {
-                _ = updates.send(Said::Update(it.update));
-                Ok(())
+            async move |it: UntypedMessage, to: ConnectionTo<Agent>| {
+                if it.method != "session/update" {
+                    return Ok(Handled::No {
+                        message: (it, to),
+                        retry: false,
+                    });
+                }
+                if let Some(said) = read_update(&it.params) {
+                    _ = updates.send(said);
+                }
+                Ok(Handled::Yes)
             },
             on_receive_notification!(),
         )
@@ -241,6 +333,20 @@ async fn connect(
             async move |request: RequestPermissionRequest, responder, _| {
                 _ = asks.send(Said::Asks(Approval {
                     request,
+                    responder: Some(responder),
+                }));
+                Ok(())
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: CreateElicitationRequest, responder, _| {
+                let ElicitationMode::Form(form) = request.mode else {
+                    return responder.respond_with_error(Error::invalid_params());
+                };
+                _ = questions.send(Said::Questions(Form {
+                    message: request.message,
+                    schema: form.requested_schema,
                     responder: Some(responder),
                 }));
                 Ok(())
@@ -306,7 +412,14 @@ async fn converse(
     mut asked: mpsc::UnboundedReceiver<Ask>,
     say: mpsc::UnboundedSender<Said>,
 ) -> Result<(), Error> {
-    to.send_request(InitializeRequest::new(ProtocolVersion::V1))
+    // Without forms, Claude can't ask questions.
+    let forms = ElicitationCapabilities::new().form(ElicitationFormCapabilities::new());
+    // The adapter reports background tasks only to a client that says it's JetBrains' own.
+    let tasks = json!({ "air": { "version": 1, "capabilities": ["asyncTasks"] } });
+    let able = ClientCapabilities::new()
+        .elicitation(forms)
+        .meta(json!({ "jetbrains": tasks }).as_object().cloned());
+    to.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(able))
         .block_task()
         .await?;
     // Without this, Claude Code runs the commands that settings in the folder name, and a Place's
@@ -423,6 +536,13 @@ async fn converse(
                 })?;
             }
             Ask::Stop => to.send_notification(CancelNotification::new(id.clone()))?,
+            Ask::StopTask(task) => {
+                to.send_request(UntypedMessage::new(
+                    "_session/async_task/stop",
+                    json!({ "sessionId": id, "asyncTaskId": task }),
+                )?)
+                .on_receiving_result(async |_| Ok(()))?;
+            }
         }
     }
     Ok(())
@@ -465,16 +585,16 @@ pub mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
+    use agent_client_protocol::Channel;
     use agent_client_protocol::v1::schema::{
         ContentChunk, DeleteSessionResponse, InitializeResponse, LoadSessionResponse,
         MessageMcpResponse, NewSessionResponse, PermissionOption, PermissionOptionKind,
         PromptResponse, ResumeSessionResponse, SessionConfigOptionCategory,
-        SessionConfigSelectOption, SetSessionConfigOptionResponse, SetSessionModeResponse,
-        ToolCallUpdate, ToolCallUpdateFields,
+        SessionConfigSelectOption, SessionNotification, SetSessionConfigOptionResponse,
+        SetSessionModeResponse, ToolCallUpdate, ToolCallUpdateFields,
     };
-    use agent_client_protocol::{AcpAgent, AcpAgentConfig, Channel};
 
-    use rmcp::serde_json::{Value, from_str};
+    use rmcp::serde_json::{Value, from_str, to_value};
 
     use super::*;
     use crate::chat::claude;
@@ -501,8 +621,9 @@ pub mod tests {
     }
 
     /// A stand-in for Claude Code. It repeats a prompt, except for "run", which asks to run a
-    /// command and says what was answered, "wait", which goes on until it's stopped, "sign in" and
-    /// "limit", which fail, and "quit", which ends it. It takes every message that's added but
+    /// command and says what was answered, "ask" and "ask more", which ask questions and do the same,
+    /// "wait", which goes on until it's stopped, "task", which starts a task that does, "sign in"
+    /// and "limit", which fail, and "quit", which ends it. It takes every message that's added but
     /// "late". "use" and a tool's name and arguments uses it, and says what came out.
     pub fn agent() -> impl ConnectTo<Client> + 'static {
         let (ours, theirs) = Channel::duplex();
@@ -520,6 +641,12 @@ pub mod tests {
         let option =
             SessionConfigOption::select("model", "Model", now.to_string(), models.to_vec());
         vec![option.category(SessionConfigOptionCategory::Model)]
+    }
+
+    /// An update that the crate has no type for.
+    fn update(update: Value) -> UntypedMessage {
+        let params = json!({ "sessionId": "", "update": update });
+        UntypedMessage::new("session/update", params).unwrap()
     }
 
     async fn serve(channel: Channel) {
@@ -589,9 +716,19 @@ pub mod tests {
                 on_receive_request!(),
             )
             .on_receive_request(
-                async |it: UntypedMessage, to, _| {
+                async |it: UntypedMessage, to, client| {
                     if it.method == "quota/status" {
                         return to.respond_with_error(Error::method_not_found());
+                    }
+                    if it.method == "_session/async_task/stop" {
+                        let task = &it.params["asyncTaskId"];
+                        client.send_notification(update(json!({
+                            "sessionUpdate": "async_task_state_update",
+                            "asyncTaskId": task, "state": "stopped" })))?;
+                        client.send_notification(update(json!({
+                            "sessionUpdate": "agent_message_chunk", "content": { "type": "text",
+                                "text": "\n\n> **Task stopped by user:** bake.\n\n" } })))?;
+                        return to.respond(json!({ "stopped": true }));
                     }
                     assert_eq!(it.method, "_session/steering");
                     to.respond(match it.params["prompt"][0]["text"] == "late" {
@@ -649,9 +786,36 @@ pub mod tests {
                                 _ => "unanswered".into(),
                             };
                         }
+                        "ask" | "ask more" => {
+                            let mut form = json!({ "type": "object", "properties": {
+                                "question_0": { "type": "string", "description": "Which?",
+                                    "oneOf": [{ "const": "a", "title": "a" },
+                                        { "const": "b", "title": "b", "description": "It's b." }] },
+                                "question_0_custom": { "type": "string" },
+                                "question_1": { "type": "array", "description": "What else?",
+                                    "items": { "anyOf": [{ "const": "c", "title": "c" },
+                                        { "const": "d", "title": "d" }] } },
+                                "question_1_custom": { "type": "string" },
+                            } });
+                            if said == "ask more" {
+                                form["properties"]["count"] = json!({ "type": "integer" });
+                            }
+                            let request = from_value(json!({ "mode": "form", "message": "",
+                                "sessionId": it.session_id, "requestedSchema": form }));
+                            let request: CreateElicitationRequest = request.unwrap();
+                            let answer = client.send_request(request).block_task().await?;
+                            said = to_value(answer.action).unwrap().to_string();
+                        }
                         "wait" => {
                             stopped.recv().await;
                             reason = StopReason::Cancelled;
+                        }
+                        "task" => {
+                            client.send_notification(update(json!({
+                                "sessionUpdate": "not_known_yet" })))?;
+                            client.send_notification(update(json!({
+                                "sessionUpdate": "async_task_spawned", "asyncTaskId": "1",
+                                "name": "bake", "taskType": "shell", "description": "bake" })))?;
                         }
                         "sign in" => {
                             to.respond_with_error(Error::auth_required())?;
@@ -814,6 +978,8 @@ pub mod tests {
     #[cfg(unix)]
     #[test]
     fn dropping_the_chat_ends_the_agent_and_what_it_started() {
+        use agent_client_protocol::{AcpAgent, AcpAgentConfig};
+
         let folder = std::env::temp_dir().join(format!("placefinder-chat-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let started = folder.join("started");

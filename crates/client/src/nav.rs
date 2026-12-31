@@ -7,7 +7,7 @@ use ui::{Color as Token, Drawn, Element, Event, EventKind, IconName, Id, Tree, U
 
 use crate::added_portals::OpenPortal;
 use crate::bookmarks::Bookmarks;
-use crate::choices::{self, Choices, ChoicesPlugin};
+use crate::choices::{self, Card, Choices, ChoicesPlugin};
 use crate::history::History;
 use crate::places::{Status, Stop, Travel};
 use crate::portals::PlaceNames;
@@ -329,10 +329,13 @@ pub fn act(
             EventKind::RightClick(at) => {
                 let dropped = list.pressed(event.element).is_some() || nav.drops_shelves;
                 if let Some(to) = To::pressed(&list, shelves, event.element) {
-                    let bookmark = shelves.pressed(event.element).filter(|on| on.1);
-                    let bookmark = bookmark.map(|(address, _)| address.clone());
+                    let card = shelves.pressed(event.element);
+                    let card = card.map(|(address, bookmark)| match bookmark {
+                        true => Card::Bookmark(address.clone()),
+                        false => Card::Recent(address.clone(), event.element),
+                    });
                     let menu = (&ui.tree, drawn, &mut *focus);
-                    choices.open(to, *at, dropped, bookmark, menu);
+                    choices.open(to, *at, dropped, card, menu);
                 }
             }
             EventKind::Activate => match id {
@@ -652,6 +655,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::mcp::tests::{call, load, mcp_app};
+    use crate::places::tests::example;
     use crate::top_bar::TopBar;
 
     #[test]
@@ -869,6 +873,47 @@ pub(crate) mod tests {
             click(&mut app, at, PointerButton::Primary);
             assert_eq!(*app.world().resource::<Asked>(), asks, "{choice}");
         }
+    }
+
+    #[test]
+    fn right_clicking_bookmarks_and_removes_a_place() {
+        let (mut app, port) = asking_app();
+        load(&mut app, port, "ui-test");
+        load(&mut app, port, "meadow");
+        let was = Address::parse(&example("ui-test")).unwrap();
+        let offered = |app: &mut App, shelf: usize| {
+            focus_address(app);
+            (0..2).for_each(|_| app.update());
+            let at = middle(app, |tree| card(tree, shelf));
+            click(app, at, PointerButton::Secondary);
+            (0..2).for_each(|_| app.update());
+            ["choose_forward", "choose_bookmark", "choose_remove"]
+                .map(|id| !element(app, id).hidden)
+        };
+        let choose = |app: &mut App, choice: &str| {
+            let at = middle(app, |tree| find(tree, choice));
+            click(app, at, PointerButton::Primary);
+            (0..2).for_each(|_| app.update());
+            assert!(element(app, "choices").hidden, "{choice}");
+        };
+        let kept = |app: &App| {
+            let recent = app.world().resource::<History>().recent();
+            let recent = recent.iter().any(|r| r.address == was);
+            (recent, app.world().resource::<Bookmarks>().has(&was))
+        };
+        assert_eq!(offered(&mut app, 0), [false, true, true]);
+        choose(&mut app, "choose_bookmark");
+        assert!(
+            !element(&mut app, "recents").hidden,
+            "the drop-down stays open"
+        );
+        assert_eq!(kept(&app), (true, true));
+        assert_eq!(offered(&mut app, 0), [false, false, true]);
+        choose(&mut app, "choose_remove");
+        assert_eq!(kept(&app), (false, true));
+        assert_eq!(offered(&mut app, 1), [true, false, true]);
+        choose(&mut app, "choose_remove");
+        assert_eq!(kept(&app), (false, false));
     }
 
     fn element(app: &mut App, id: &str) -> Element {

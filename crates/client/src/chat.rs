@@ -3,7 +3,9 @@
 mod account;
 mod claude;
 mod connection;
+mod install;
 mod message;
+mod question;
 pub mod saved;
 mod tools;
 
@@ -17,7 +19,7 @@ use std::time::Instant;
 
 use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, MessageId, PermissionOption, PermissionOptionId,
+    ContentBlock, ContentChunk, ElicitationAction, MessageId, PermissionOption, PermissionOptionId,
     PermissionOptionKind, SessionConfigId, SessionConfigKind, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigSelectOptions, SessionUpdate, StopReason, ToolCall,
     ToolCallContent, ToolCallId, ToolCallStatus, ToolKind,
@@ -34,11 +36,13 @@ use ui::{
 
 use crate::keybinds::is_modifier;
 use crate::mcp::{Hands, Known, Server, Tools};
-use crate::menu::{self, BelowMenu, MenuOpen};
+use crate::menu::{self, BelowMenu, Menu, MenuOpen};
 use crate::mouse_capture::grab_cursor;
 use crate::nav::{EscapeCloses, change, find, read, set_tooltips};
 use crate::places::{Status, site};
-use crate::settings::{ChatFolder, ChatMode, ChatOn, shown_folder, typed_folder};
+use crate::settings::{
+    ChatExpanded, ChatFolder, ChatMode, ChatOn, Saving, shown_folder, typed_folder,
+};
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::short;
 use crate::theme::green_islands;
@@ -46,8 +50,10 @@ use crate::toasts::{self, Toast, Toasts};
 use crate::top_bar::{BOTTOM, Pieces};
 use crate::window_mode::{self, Buttons, IsImmersive, show_on};
 use claude::SignIn;
-use connection::{Approval, Begin, Chat, Said};
+use connection::{Approval, Begin, Chat, Form, Said, TaskState, TaskUpdate};
+use install::{Install, Source};
 use message::{Block, Spans, Style};
+use question::Questions;
 use saved::{Chats, Saved};
 use tools::Act;
 
@@ -58,9 +64,10 @@ impl Plugin for ChatPlugin {
         app.init_resource::<Agent>()
             .init_resource::<ChatFolder>()
             .init_resource::<ChatMode>()
+            .init_resource::<Saving>()
             .init_resource::<ChatOn>()
             .init_resource::<Chats>()
-            .add_systems(Startup, (spawn, spawn_box, give_tools))
+            .add_systems(Startup, (spawn, spawn_box, give_tools, install::clean))
             .add_systems(
                 Update,
                 (
@@ -70,9 +77,12 @@ impl Plugin for ChatPlugin {
                     listen,
                     let_act,
                     account::act,
+                    end_install,
                     sign_in,
                     show,
                     show_list,
+                    // In the same frame as the sheet, or the text is squeezed for one.
+                    show_size.after(sheets::show),
                     show_box,
                     account::show,
                     follow,
@@ -97,6 +107,8 @@ struct Agent {
     tools: Option<Tools>,
     /// Starts one of its commands for signing in.
     auth: fn(&[&str]) -> Option<Child>,
+    /// Where to download it from, if it isn't on this computer.
+    offer: fn() -> Option<Source>,
 }
 
 impl Default for Agent {
@@ -115,6 +127,7 @@ impl Default for Agent {
             place: None,
             tools: None,
             auth: claude::auth,
+            offer: || install::source().filter(|_| claude::is_missing()),
         }
     }
 }
@@ -126,8 +139,7 @@ fn give_tools(server: Option<Res<Server>>, mut agent: ResMut<Agent>) {
 /// How many characters of a step or the folder fit on their line.
 const LONGEST_STEP: usize = 72;
 const LONGEST_FOLDER: usize = 40;
-/// How many characters of a chat's title fit in the list, and above the chat.
-const LONGEST_ROW: usize = 13;
+/// How many characters of a chat's title fit above the chat.
 const LONGEST_TITLE: usize = 40;
 /// How many characters of the current step fit beside what the agent is doing.
 const LONGEST_NOW: usize = 42;
@@ -141,6 +153,9 @@ const GLIDE: f32 = 0.06;
 const STILL: f32 = 2.0;
 /// Frames until the chat is no longer drawn or in the way of a press, once it's closed.
 const GONE: u32 = 3;
+/// How long an agent is kept after a task of its ends, in seconds: it may start to work on what came
+/// out of it.
+const AFTER_TASK: u64 = 10;
 /// How many characters of the agent's own name for an answer fit on its button.
 const LONGEST_NAME: usize = 40;
 /// The most lines shown of a file's changes or a command's output.
@@ -169,6 +184,8 @@ struct Panel {
     box_hidden: bool,
     /// How far down the rows were left in the last frame. `None` goes straight to the newest one.
     scrolled: Option<f32>,
+    /// The width and height of what scrolls, before this frame.
+    laid_out: Vec2,
     /// Whether the list of chats is folded away.
     folded: bool,
     /// Whether the list has the archived ones.
@@ -176,6 +193,11 @@ struct Panel {
     /// Whether the button that deletes was pressed once.
     sure: bool,
     list: Vec<Row>,
+    /// What to download when the agent isn't on this computer.
+    offer: Option<Source>,
+    install: Option<Install>,
+    /// Why the last install failed.
+    install_failed: Option<String>,
     sign_in: SignIn,
     /// How much of each of the plan's limits is used, in percent.
     usage: Vec<(String, f64)>,
@@ -252,6 +274,13 @@ struct Talk {
     working: bool,
     /// How many prompts it still has to answer.
     prompts: usize,
+    /// The agent's name for the turn it started by itself, while that goes on.
+    turn: Option<String>,
+    /// What it runs in the background, and what holds the rows of that.
+    tasks: Vec<Task>,
+    task_rows: Id,
+    /// When the last of them ended.
+    task_ended: Option<Instant>,
     /// When the agent last started to work.
     began: Instant,
     /// Whether the agent finished while it wasn't in view, or waits for an answer.
@@ -290,6 +319,11 @@ struct Message {
 
 /// Something the agent did, and its row.
 struct Step {
+    holder: Id,
+    /// Whether it shows what the person answered.
+    answered: bool,
+    /// Whether it goes on in the background.
+    background: bool,
     call: ToolCall,
     row: Id,
     title: Id,
@@ -298,7 +332,18 @@ struct Step {
     details: Id,
 }
 
-/// An approval that waits for the person.
+/// Something the agent runs in the background, and its row.
+struct Task {
+    /// The agent's name for it.
+    id: String,
+    row: Id,
+    title: Id,
+    time: Id,
+    stop: Id,
+    began: Instant,
+}
+
+/// An approval or questions that wait for the person.
 struct Card {
     id: Id,
     // `Approval` can't be shared between threads, and a component has to be.
@@ -312,6 +357,7 @@ enum Asks {
     Act(Act),
     /// To go to this site.
     Site(Act, String),
+    Questions(Box<Questions>),
 }
 
 /// Conversations that are ending, which takes the agent a second or so.
@@ -357,6 +403,7 @@ fn spawn(mut commands: Commands) {
         ("hint", Text::chat_hint),
         ("start_next_text", Text::chat_folder_start),
         ("work_here_text", Text::chat_work_here),
+        ("install_text", Text::install),
         ("sign_in_plan_text", Text::sign_in_plan),
         ("sign_in_console_text", Text::sign_in_console),
         ("sign_in_cancel_text", Text::sign_in_cancel),
@@ -391,10 +438,14 @@ fn spawn(mut commands: Commands) {
         missing: None,
         box_hidden: false,
         scrolled: None,
+        laid_out: Vec2::ZERO,
         folded: false,
         archived: false,
         sure: false,
         list: Vec::new(),
+        offer: None,
+        install: None,
+        install_failed: None,
         sign_in: SignIn::default(),
         usage: Vec::new(),
         ending: Ending::default(),
@@ -588,6 +639,7 @@ impl Panel {
             tree.update(self.talks[left].rows, |e| e.hidden = true);
             tree.update(self.talks[left].later, |e| e.hidden = true);
             tree.update(self.talks[left].asking, |e| e.hidden = true);
+            tree.update(self.talks[left].task_rows, |e| e.hidden = true);
             if !self.talks[left].talked {
                 let left = self.take(tree, left);
                 self.ending.end(left.chat);
@@ -595,6 +647,8 @@ impl Panel {
         }
         let rows = self.rows;
         change(tree, rows, |e| e.hidden = false);
+        let tasks = self.task_rows;
+        change(tree, tasks, |e| e.hidden = false);
         let (later, none) = (self.later, self.waiting.is_empty());
         change(tree, later, |e| e.hidden = none);
         let (asking, none) = (self.asking, self.cards.is_empty());
@@ -609,6 +663,7 @@ impl Panel {
         tree.remove(talk.rows);
         tree.remove(talk.later);
         tree.remove(talk.asking);
+        tree.remove(talk.task_rows);
         if at < self.at {
             self.at -= 1;
         }
@@ -618,7 +673,9 @@ impl Panel {
     /// Ends the agents that nobody needs now: each takes a few hundred megabytes.
     fn rest(&mut self) {
         for (at, talk) in self.talks.iter_mut().enumerate() {
-            let busy = talk.working || talk.loading || talk.adding > 0;
+            let after_task =
+                (talk.task_ended).is_some_and(|it| it.elapsed().as_secs() < AFTER_TASK);
+            let busy = talk.busy() || talk.adding > 0 || after_task;
             let idle = at != self.at && talk.id.is_some() && !busy;
             if talk.ended || idle {
                 self.ending.end(talk.chat.take());
@@ -628,6 +685,11 @@ impl Panel {
 }
 
 impl Talk {
+    /// Whether ending its agent would end something it's doing.
+    fn busy(&self) -> bool {
+        self.working || self.loading || !self.tasks.is_empty()
+    }
+
     fn set_mode(&mut self, mode: &str) {
         self.mode = mode.into();
         if let Some(chat) = &self.chat {
@@ -647,6 +709,10 @@ impl Talk {
             rows: tree.append(messages, holder(false)),
             asking: tree.append(messages, holder(true)),
             later: tree.append(messages, holder(true)),
+            task_rows: tree.append(find(tree, "tasks"), Element::new(Kind::Box)),
+            tasks: Vec::new(),
+            task_ended: None,
+            turn: None,
             waiting: Vec::new(),
             adding: 0,
             id: None,
@@ -772,7 +838,11 @@ impl Talk {
     fn stop(&mut self, tree: &mut Tree) {
         self.drop_cards(tree);
         self.acts.clear();
-        if let Some(chat) = &self.chat {
+        let Some(chat) = &self.chat else { return };
+        if let Some(turn) = &self.turn {
+            chat.stop_task(turn.clone());
+        }
+        if self.prompts > 0 {
             chat.stop();
         }
     }
@@ -809,8 +879,14 @@ impl Talk {
                 SessionUpdate::ToolCall(call) => self.add_step(tree, call),
                 SessionUpdate::ToolCallUpdate(update) => {
                     if let Some(step) = self.steps.get_mut(&update.tool_call_id) {
+                        step.background |= (update.meta.as_ref())
+                            .and_then(|meta| meta.get("jetbrains"))
+                            .is_some_and(|it| it["air"]["asyncTasks"]["backgrounded"] == true);
                         step.call.update(update.fields);
                         step.draw(tree);
+                        if !step.answered {
+                            step.answered = question::add_answers(tree, step.holder, &step.call);
+                        }
                     }
                 }
                 SessionUpdate::CurrentModeUpdate(update) => {
@@ -824,7 +900,9 @@ impl Talk {
                 }
                 _ => {}
             },
+            Said::Task(update) => self.hear_task(tree, update),
             Said::Asks(approval) => self.ask(tree, approval),
+            Said::Questions(form) => self.question(tree, form),
             Said::Acts(_) | Said::Usage(_) => unreachable!("`listen` takes them"),
             Said::Added(taken) => {
                 self.adding -= 1;
@@ -853,6 +931,70 @@ impl Talk {
                 self.ended = true;
             }
         }
+    }
+
+    fn hear_task(&mut self, tree: &mut Tree, update: TaskUpdate) {
+        match update {
+            TaskUpdate::Spawned {
+                async_task_id,
+                task_type,
+                ..
+            } if task_type == "turn" => {
+                self.turn = Some(async_task_id);
+                if !self.working {
+                    (self.working, self.began) = (true, Instant::now());
+                }
+            }
+            TaskUpdate::Spawned {
+                async_task_id,
+                description,
+                ..
+            } => {
+                let task = Task::new(tree, self.task_rows, async_task_id, &description);
+                self.tasks.push(task);
+            }
+            TaskUpdate::Progress {
+                async_task_id,
+                description,
+            } => {
+                let task = self.tasks.iter().find(|task| task.id == async_task_id);
+                if let (Some(task), Some(description)) = (task, description) {
+                    change(tree, task.title, |e| e.text = first_line(&description));
+                }
+            }
+            TaskUpdate::State {
+                state: TaskState::Running | TaskState::Paused,
+                ..
+            } => {}
+            TaskUpdate::State {
+                async_task_id,
+                state,
+                summary,
+            } => {
+                if self.turn.as_ref() == Some(&async_task_id) {
+                    self.turn = None;
+                    let error = summary.unwrap_or_default();
+                    let problem = (state == TaskState::Failed)
+                        .then(|| Text::agent_failed.fill(&[("error", &error)]));
+                    self.end_if_idle(tree, problem);
+                } else if let Some(at) = self.tasks.iter().position(|it| it.id == async_task_id) {
+                    self.end_task(tree, at, state);
+                }
+            }
+        }
+    }
+
+    fn end_task(&mut self, tree: &mut Tree, at: usize, state: TaskState) {
+        let task = self.tasks.remove(at);
+        self.task_ended = Some(Instant::now());
+        let name = tree.element(task.title).text.clone();
+        tree.remove(task.row);
+        let (text, color) = match state {
+            TaskState::Failed => (Text::task_failed, Token::Danger),
+            TaskState::Stopped => (Text::task_stopped, Token::Muted),
+            _ => return,
+        };
+        self.add_line(tree, text.fill(&[("task", &name)]), color);
     }
 
     fn offer_models(&mut self, tree: &mut Tree, options: Vec<SessionConfigOption>) {
@@ -899,7 +1041,12 @@ impl Talk {
     /// The agent answered a prompt, or couldn't.
     fn done(&mut self, tree: &mut Tree, problem: Option<String>) {
         self.prompts = self.prompts.saturating_sub(1);
-        if self.prompts == 0 {
+        self.end_if_idle(tree, problem);
+    }
+
+    /// A prompt or a turn of the agent's own is over, and maybe there's another.
+    fn end_if_idle(&mut self, tree: &mut Tree, problem: Option<String>) {
+        if self.prompts == 0 && self.turn.is_none() {
             return self.end(tree, problem);
         }
         self.close_message(tree);
@@ -911,6 +1058,10 @@ impl Talk {
     /// The agent is gone, and with it what it was doing.
     fn gone(&mut self, tree: &mut Tree, problem: Option<String>) {
         (self.prompts, self.adding, self.loading) = (0, 0, false);
+        self.turn = None;
+        while !self.tasks.is_empty() {
+            self.end_task(tree, 0, TaskState::Stopped);
+        }
         self.end(tree, problem);
     }
 
@@ -929,10 +1080,14 @@ impl Talk {
     }
 
     fn problem(&mut self, tree: &mut Tree, text: String) {
+        self.add_line(tree, text, Token::Danger);
+    }
+
+    fn add_line(&mut self, tree: &mut Tree, text: String, color: Token) {
         tree.append(
             self.rows,
             Element {
-                color: Some(Token::Danger),
+                color: Some(color),
                 ..words(&text)
             },
         );
@@ -1050,6 +1205,9 @@ impl Talk {
             },
         );
         let step = Step {
+            holder,
+            answered: false,
+            background: false,
             row,
             title,
             note,
@@ -1078,6 +1236,36 @@ impl Talk {
         let options = approval.request.options.clone();
         let lines = details(&call, true);
         self.add_card(tree, what, lines, &options, Asks::Agent(approval.into()));
+    }
+
+    /// Shows the agent's questions. A form with a field the card can't show is cancelled.
+    fn question(&mut self, tree: &mut Tree, form: Form) {
+        if !question::can_show(&form.schema) {
+            return;
+        }
+        let id = self.open_card(tree);
+        let questions = Questions::add(tree, id, form);
+        self.cards.push(Card {
+            id,
+            asks: Mutex::new(Asks::Questions(questions.into())),
+            options: Vec::new(),
+        });
+    }
+
+    /// The open questions, and where their cards are.
+    fn questions(&mut self) -> impl Iterator<Item = (usize, &mut Questions)> {
+        self.cards.iter_mut().enumerate().filter_map(|(at, card)| {
+            match card.asks.get_mut().expect("nothing locks it") {
+                Asks::Questions(questions) => Some((at, &mut **questions)),
+                _ => None,
+            }
+        })
+    }
+
+    fn answer(&mut self, tree: &mut Tree, at: usize, action: ElicitationAction) {
+        if let Asks::Questions(questions) = self.close_card(tree, at) {
+            questions.answer(action);
+        }
     }
 
     /// Lets a tool of Placefinder's do something, or asks the person first.
@@ -1131,20 +1319,13 @@ impl Talk {
         }
     }
 
-    fn add_card(
-        &mut self,
-        tree: &mut Tree,
-        what: Text,
-        lines: Vec<(Option<Token>, String)>,
-        options: &[PermissionOption],
-        asks: Asks,
-    ) {
+    fn open_card(&mut self, tree: &mut Tree) -> Id {
         self.close_message(tree);
         self.unseen = true;
         self.news = Some(Toast::AgentAsks);
         let another_is_open = tree.element(self.rows).hidden;
         change(tree, self.asking, |e| e.hidden = another_is_open);
-        let id = tree.append(
+        tree.append(
             self.asking,
             Element {
                 padding: Some(Space::L),
@@ -1154,7 +1335,26 @@ impl Talk {
                 radius: Some(Space::Px(20.0)),
                 ..Element::new(Kind::Box)
             },
-        );
+        )
+    }
+
+    fn close_card(&mut self, tree: &mut Tree, at: usize) -> Asks {
+        let card = self.cards.remove(at);
+        tree.remove(card.id);
+        let none = self.cards.is_empty();
+        change(tree, self.asking, |e| e.hidden = none);
+        card.asks.into_inner().expect("nothing locks it")
+    }
+
+    fn add_card(
+        &mut self,
+        tree: &mut Tree,
+        what: Text,
+        lines: Vec<(Option<Token>, String)>,
+        options: &[PermissionOption],
+        asks: Asks,
+    ) {
+        let id = self.open_card(tree);
         tree.append(
             id,
             Element {
@@ -1189,33 +1389,11 @@ impl Talk {
                     _ => short(&option.name, LONGEST_NAME),
                 };
                 let main = option.kind == PermissionOptionKind::AllowOnce;
-                let button = tree.append(
-                    buttons,
-                    Element {
-                        pressable: true,
-                        focusable: true,
-                        grow: !named,
-                        tooltip: option.name.clone(),
-                        height: Some(Length::Px(32.0)),
-                        radius: Some(Space::Px(16.0)),
-                        align: Some(Align::Center),
-                        justify: Some(Justify::Center),
-                        background: Some(if main { Token::Accent } else { Token::Raised }),
-                        color: main.then_some(Token::Background),
-                        bold: main.then_some(true),
-                        border: Some(Space::Px(1.0)),
-                        border_color: Some(if main { Token::Accent } else { Token::Line }),
-                        ..Element::new(Kind::Box)
-                    },
-                );
-                tree.append(
-                    button,
-                    Element {
-                        text,
-                        font_size: Some(TextSize::S),
-                        ..Element::new(Kind::Text)
-                    },
-                );
+                let button = card_button(tree, buttons, main, text);
+                tree.update(button, |e| {
+                    e.grow = !named;
+                    e.tooltip = option.name.clone();
+                });
                 (button, option.option_id.clone())
             })
             .collect();
@@ -1233,6 +1411,10 @@ impl Talk {
                 Ok(()) => *copied = Some(now),
                 Err(e) => error!("can't copy: {e}"),
             }
+        } else if let Some(task) = self.tasks.iter().find(|task| task.stop == pressed) {
+            if let Some(chat) = &self.chat {
+                chat.stop_task(task.id.clone());
+            }
         } else if let Some(step) = self.steps.values().find(|step| step.row == pressed) {
             let hidden = !tree.element(step.details).hidden;
             tree.update(step.details, |e| e.hidden = hidden);
@@ -1241,12 +1423,8 @@ impl Talk {
             let option = card.options.iter().find(|(button, _)| *button == pressed)?;
             Some((at, option.1.clone()))
         }) {
-            let card = self.cards.remove(at);
-            tree.remove(card.id);
-            let none = self.cards.is_empty();
-            change(tree, self.asking, |e| e.hidden = none);
             let yes = option.0.as_ref() == format!("{:?}", PermissionOptionKind::AllowOnce);
-            match card.asks.into_inner().expect("nothing locks it") {
+            match self.close_card(tree, at) {
                 Asks::Agent(approval) => approval.answer(option),
                 Asks::Act(act) if yes => {
                     self.may_act = true;
@@ -1257,7 +1435,13 @@ impl Talk {
                     self.sites.push(site);
                     self.let_go(act);
                 }
-                Asks::Act(_) | Asks::Site(..) => {}
+                Asks::Act(_) | Asks::Site(..) | Asks::Questions(_) => {}
+            }
+        } else {
+            let answered = (self.questions())
+                .find_map(|(at, questions)| Some((at, questions.press(tree, pressed)?)));
+            if let Some((at, action)) = answered {
+                self.answer(tree, at, action);
             }
         }
     }
@@ -1314,6 +1498,65 @@ impl Message {
     }
 }
 
+impl Task {
+    fn new(tree: &mut Tree, holder: Id, id: String, description: &str) -> Self {
+        let row = tree.append(
+            holder,
+            Element {
+                align: Some(Align::Center),
+                gap: Some(Space::S),
+                font: Some(Font::Mono),
+                font_size: Some(TextSize::S),
+                ..across()
+            },
+        );
+        tree.append(row, room(0.0, 0.0));
+        tree.append(row, icon(IconName::Clock, Token::Muted));
+        let title = Element {
+            text: first_line(description),
+            ..Element::new(Kind::Text)
+        };
+        let title = tree.append(row, title);
+        tree.append(row, growing());
+        let time = Element {
+            color: Some(Token::Muted),
+            ..Element::new(Kind::Text)
+        };
+        let time = tree.append(row, time);
+        let stop = Element {
+            pressable: true,
+            focusable: true,
+            quiet: true,
+            radius: Some(Space::Px(14.0)),
+            align: Some(Align::Center),
+            justify: Some(Justify::Center),
+            tooltip: Text::stop_task.get().into(),
+            ..room(28.0, 28.0)
+        };
+        let stop = tree.append(row, stop);
+        tree.append(stop, icon(IconName::X, Token::Muted));
+        Task {
+            id,
+            row,
+            title,
+            time,
+            stop,
+            began: Instant::now(),
+        }
+    }
+}
+
+/// The first line of a text, as long as a row has room for.
+fn first_line(text: &str) -> String {
+    short(text.lines().next().unwrap_or_default(), LONGEST_STEP)
+}
+
+/// How long ago something began, in minutes and seconds.
+fn time_since(began: Instant) -> String {
+    let seconds = began.elapsed().as_secs();
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
 impl Step {
     fn draw(&self, tree: &mut Tree) {
         let call = &self.call;
@@ -1333,7 +1576,10 @@ impl Step {
             }
             None => (
                 tools::title(call.title.lines().next().unwrap_or_default()).to_string(),
-                String::new(),
+                match self.background {
+                    true => Text::step_in_background.get().into(),
+                    false => String::new(),
+                },
             ),
         };
         change(tree, self.title, |e| e.text = short(&title, LONGEST_STEP));
@@ -1640,6 +1886,38 @@ fn icon(icon: IconName, color: Token) -> Element {
     }
 }
 
+/// A button of a card, filled if it's the main one.
+fn card_button(tree: &mut Tree, holder: Id, main: bool, text: String) -> Id {
+    let button = tree.append(
+        holder,
+        Element {
+            pressable: true,
+            focusable: true,
+            height: Some(Length::Px(32.0)),
+            radius: Some(Space::Px(16.0)),
+            align: Some(Align::Center),
+            justify: Some(Justify::Center),
+            background: Some(if main { Token::Accent } else { Token::Raised }),
+            color: main.then_some(Token::Background),
+            bold: main.then_some(true),
+            border: Some(Space::Px(1.0)),
+            border_color: Some(if main { Token::Accent } else { Token::Line }),
+            ..across()
+        },
+    );
+    tree.append(button, room(16.0, 0.0));
+    tree.append(
+        button,
+        Element {
+            text,
+            font_size: Some(TextSize::S),
+            ..Element::new(Kind::Text)
+        },
+    );
+    tree.append(button, room(16.0, 0.0));
+    button
+}
+
 fn code_box() -> Element {
     Element {
         padding: Some(Space::M),
@@ -1675,7 +1953,13 @@ fn offer(tree: &mut Tree, menu: &str, choices: impl Iterator<Item = (String, Str
 /// Does what's pressed or typed asks for.
 fn act(
     mut events: MessageReader<Event>,
-    bars: Query<&UiRoot, (Or<(With<Buttons>, With<ChatBox>)>, Without<Panel>)>,
+    bars: Query<
+        &UiRoot,
+        (
+            Or<(With<Buttons>, With<Menu>, With<ChatBox>)>,
+            Without<Panel>,
+        ),
+    >,
     panel: Single<(Entity, &mut UiRoot, &Drawn, &mut Panel)>,
     mut agent: ResMut<Agent>,
     status: Res<Status>,
@@ -1683,6 +1967,7 @@ fn act(
     mut clipboard: ResMut<Clipboard>,
     mut inputs: Query<&mut EditableText>,
     (own, mode, on, mut chats): (Res<ChatFolder>, Res<ChatMode>, Res<ChatOn>, ResMut<Chats>),
+    (mut expanded, mut saving): (ResMut<ChatExpanded>, ResMut<Saving>),
     immersive: IsImmersive,
     mut sheet: ResMut<OpenSheet>,
     mut focus: ResMut<InputFocus>,
@@ -1762,6 +2047,10 @@ fn act(
                     panel.begin(tree, folder);
                 }
                 (EventKind::Activate, "fold" | "unfold") => panel.folded = id == "fold",
+                (EventKind::Activate, "expand") => {
+                    expanded.0 = !expanded.0;
+                    saving.flag("chat_expanded", expanded.0);
+                }
                 (EventKind::Activate, "archived") => panel.archived = !panel.archived,
                 (EventKind::Activate, "archive") => {
                     let mut archived = false;
@@ -1823,7 +2112,14 @@ fn act(
                 (EventKind::Activate, "sign_in_console") => {
                     panel.sign_in.start(agent.auth, "--console");
                 }
-                (EventKind::Activate, "sign_in_cancel") => panel.sign_in.cancel(),
+                (EventKind::Activate, "install") => {
+                    panel.install_failed = None;
+                    panel.install = panel.offer.clone().map(Install::start);
+                }
+                (EventKind::Activate, "sign_in_cancel") => {
+                    panel.install = None;
+                    panel.sign_in.cancel();
+                }
                 (EventKind::Activate, _)
                     if let Some(row) = panel.list.iter().find(|row| row.row == event.element) =>
                 {
@@ -1834,6 +2130,19 @@ fn act(
                 (EventKind::Activate, _) => {
                     panel.press(tree, event.element, &mut clipboard, now);
                     continue;
+                }
+                (EventKind::Change(_), _) => {
+                    panel.questions().for_each(|(_, it)| it.draw(tree));
+                    continue;
+                }
+                (EventKind::Submit(_), _) => {
+                    let answered = panel.questions().find_map(|(at, questions)| {
+                        Some((at, questions.submit(tree, event.element)?))
+                    });
+                    let Some((at, action)) = answered else {
+                        continue;
+                    };
+                    panel.answer(tree, at, action);
                 }
                 _ => continue,
             }
@@ -1893,6 +2202,7 @@ fn turn_off(
             panel.ending.end(talk.chat);
         }
         panel.chosen = None;
+        panel.install = None;
         panel.sign_in.cancel();
         if sheet.is(Sheet::Chat) {
             sheet.0 = None;
@@ -1998,6 +2308,31 @@ fn listen(
     panel.rest();
 }
 
+/// Starts the conversations that had no agent once it's installed.
+fn end_install(panel: Single<(&mut UiRoot, &mut Panel)>, agent: Res<Agent>) {
+    let (mut ui, mut panel) = panel.into_inner();
+    let Some(ended) = panel.install.as_mut().and_then(Install::poll) else {
+        return;
+    };
+    panel.install = None;
+    panel.install_failed = ended.err().map(|e| e.to_string());
+    if panel.install_failed.is_some() {
+        return;
+    }
+    panel.offer = None;
+    panel.sign_in.check(agent.auth);
+    for talk in panel.talks.iter_mut().filter(|talk| talk.unstarted) {
+        for row in ui.tree.children(talk.rows).to_vec() {
+            ui.tree.remove(row);
+        }
+        talk.unstarted = false;
+        if let Some(id) = talk.id.clone() {
+            talk.loading = true;
+            talk.start(&mut ui.tree, &agent, Begin::Load(id));
+        }
+    }
+}
+
 /// Finds out whether the person is signed in when they open the chat, and when they sign in or out.
 fn sign_in(
     panel: Single<(&mut UiRoot, &mut Panel)>,
@@ -2008,6 +2343,7 @@ fn sign_in(
     let (mut ui, mut panel) = panel.into_inner();
     let was = std::mem::replace(&mut *open, sheet.is(Sheet::Chat));
     if *open && !was {
+        panel.offer = (agent.offer)();
         panel.sign_in.check(agent.auth);
     }
     if panel.sign_in.poll() {
@@ -2023,7 +2359,7 @@ fn sign_in(
                 continue;
             }
             panel.ending.end(talk.chat.take());
-            if talk.working {
+            if talk.busy() {
                 talk.gone(&mut ui.tree, None);
             }
             if !talk.talked {
@@ -2073,6 +2409,9 @@ fn show(
     let (empty, blank) = (typed.is_empty(), typed.trim().is_empty());
     let modes = !tree.children(find(tree, "agent_mode")).is_empty();
     let step = panel.current_step(tree).to_string();
+    for task in &panel.tasks {
+        change(tree, task.time, |e| e.text = time_since(task.began));
+    }
     if panel.working {
         light_dots(tree, panel.cards.is_empty().then_some(panel.began));
     }
@@ -2141,12 +2480,40 @@ fn show(
         panel.sign_in.waits(),
         claude::is_remote(),
     );
-    set("talk", &|e| e.hidden = out && !panel.talked);
-    set("typing", &|e| e.hidden = out);
+    let megabytes = |bytes: u64| bytes / 1_000_000;
+    let size = panel.offer.as_ref().map(|offer| megabytes(offer.size));
+    let (offers, installs) = (size.is_some(), panel.install.is_some());
+    let size = size.unwrap_or_default();
+    set("talk", &|e| e.hidden = offers || out && !panel.talked);
+    set("typing", &|e| e.hidden = offers || out);
     set("sign_in", &|e| {
-        (e.hidden, e.grow) = (!out, !panel.talked);
+        (e.hidden, e.grow) = (!offers && !out, offers || !panel.talked);
     });
     set("sign_in_note", &|e| {
+        if offers {
+            let bytes = panel.install.as_ref().map(Install::bytes);
+            (e.text, e.color) = match (bytes, &panel.install_failed) {
+                (Some(Some(bytes)), _) => {
+                    let done = megabytes(bytes);
+                    let slots: &[(&str, &dyn std::fmt::Display)] =
+                        &[("done", &done), ("size", &size)];
+                    (Text::install_progress.fill(slots), Some(Token::Foreground))
+                }
+                (Some(None), _) => (
+                    Text::install_unpacking.get().into(),
+                    Some(Token::Foreground),
+                ),
+                (None, Some(error)) => (
+                    Text::install_failed.fill(&[("error", error)]),
+                    Some(Token::Danger),
+                ),
+                (None, None) => (
+                    Text::install_note.fill(&[("size", &size)]),
+                    Some(Token::Muted),
+                ),
+            };
+            return;
+        }
         let (text, color) = match () {
             _ if waits => (Text::sign_in_waits, Token::Foreground),
             _ if remote => (Text::sign_in_remote, Token::Foreground),
@@ -2156,9 +2523,10 @@ fn show(
         (e.text, e.color) = (text.get().into(), Some(color));
     });
     for id in ["sign_in_plan", "sign_in_console"] {
-        set(id, &|e| e.hidden = waits || remote);
+        set(id, &|e| e.hidden = offers || waits || remote);
     }
-    set("sign_in_cancel", &|e| e.hidden = !waits);
+    set("install", &|e| e.hidden = !offers || installs);
+    set("sign_in_cancel", &|e| e.hidden = !waits && !installs);
     set("hint", &|e| e.hidden = !empty);
     set("agent_mode", &|e| {
         e.hidden = !modes;
@@ -2176,8 +2544,6 @@ fn show(
         e.hidden = context.is_none();
         let (used, size) = context.unwrap_or_default();
         e.tooltip = format!("{}k / {}k", used / 1000, size / 1000);
-    });
-    set("context_text", &|e| {
         let percent = percent.as_deref().unwrap_or_default();
         e.text = Text::context_used.fill(&[("percent", &percent)]);
     });
@@ -2191,8 +2557,6 @@ fn show(
         let limits = panel.usage.iter();
         let limits = limits.map(|(name, used)| format!("{name}: {used:.0}%"));
         e.tooltip = limits.collect::<Vec<_>>().join("\n");
-    });
-    set("usage_text", &|e| {
         e.text = Text::usage_used.fill(&[("percent", &format!("{most:.0}"))]);
     });
     let working = panel.working;
@@ -2201,8 +2565,8 @@ fn show(
         e.border_color = Some(if working { Token::Accent } else { Token::Line });
     });
     set("work", &|e| e.hidden = !working);
+    set("tasks", &|e| e.hidden = panel.tasks.is_empty());
     if working {
-        let worked = panel.began.elapsed().as_secs();
         set("work_text", &|e| {
             let text = if asks {
                 Text::agent_asks
@@ -2212,9 +2576,7 @@ fn show(
             e.text = text.get().into();
         });
         set("work_step", &|e| e.text = short(&step, LONGEST_NOW));
-        set("work_time", &|e| {
-            e.text = format!("{}:{:02}", worked / 60, worked % 60)
-        });
+        set("work_time", &|e| e.text = time_since(panel.began));
     }
     let able = panel.chat.is_some() || panel.id.is_some() || !panel.talked;
     let ready = able && !panel.ended && !panel.loading && !blank;
@@ -2260,8 +2622,12 @@ fn show_list(panel: Single<(&mut UiRoot, &mut Panel)>, chats: Res<Chats>, sheet:
         let open = panel.id.as_ref() == Some(&row.id);
         let talk = (panel.talks.iter()).find(|talk| talk.id.as_ref() == Some(&row.id));
         let news = !open && talk.is_some_and(|talk| talk.unseen);
-        let worked = (talk.filter(|talk| talk.working && !news))
-            .map(|talk| talk.began.elapsed().as_millis() / DOT % 3);
+        let working = talk.is_some_and(|talk| talk.working);
+        let began = talk.filter(|_| !news).and_then(|talk| match working {
+            true => Some(talk.began),
+            false => talk.tasks.first().map(|task| task.began),
+        });
+        let worked = began.map(|began| began.elapsed().as_millis() / DOT % 3);
         elsewhere |= news;
         change(tree, row.row, |e| {
             e.background = open.then_some(Token::Raised);
@@ -2280,7 +2646,8 @@ fn show_list(panel: Single<(&mut UiRoot, &mut Panel)>, chats: Res<Chats>, sheet:
             change(tree, dot, |e| {
                 e.hidden = worked.is_none();
                 e.background = Some(match worked == Some(at) {
-                    true => Token::Accent,
+                    true if working => Token::Accent,
+                    true => Token::Muted,
                     false => Token::Line,
                 });
             });
@@ -2310,6 +2677,57 @@ fn show_list(panel: Single<(&mut UiRoot, &mut Panel)>, chats: Res<Chats>, sheet:
     set("archive_icon", &|e| {
         e.color = (archived == Some(true)).then_some(Token::Accent);
     });
+}
+
+/// The list's width, and how many characters of a chat's name fit in it.
+const LIST: (f32, usize) = (216.0, 13);
+const EXPANDED_LIST: (f32, usize) = (sheets::EXPANDED_LIST, 20);
+
+/// Shows the button that expands the chat if there's room, widens the list with it, and keeps the
+/// conversation in the middle.
+fn show_size(
+    panel: Single<(&mut UiRoot, &Panel, &ComputedNode, Has<UiTargetCamera>)>,
+    expanded: Res<ChatExpanded>,
+    sheet: Res<OpenSheet>,
+) {
+    if !sheet.is(Sheet::Chat) {
+        return;
+    }
+    let (mut ui, panel, root, on_panel) = panel.into_inner();
+    let size = |expanded| sheets::size(root, on_panel, expanded);
+    let room = size(true) != size(false);
+    let (list, longest) = match expanded.0 && room {
+        true => EXPANDED_LIST,
+        false => LIST,
+    };
+    let Some(Length::Px(width)) = ui.tree.element(find(&ui.tree, "sheet")).width else {
+        return;
+    };
+    // With the line beside the list, and the sheet's own.
+    let beside_list = if panel.folded { 2.0 } else { list + 3.0 };
+    let beside = ((width - beside_list - sheets::WIDEST_TALK) / 2.0).max(16.0);
+    let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
+        let id = find(&ui.tree, id);
+        change(&mut ui.tree, id, to);
+    };
+    set("list_inside", &|e| e.width = Some(Length::Px(list)));
+    for id in ["left_of_talk", "right_of_talk"] {
+        set(id, &|e| e.width = Some(Length::Px(beside)));
+    }
+    let (icon, tooltip) = match expanded.0 {
+        true => (IconName::Minimize2, Text::shrink_chat),
+        false => (IconName::Maximize2, Text::expand_chat),
+    };
+    set("expand", &|e| {
+        e.hidden = !room;
+        e.tooltip = tooltip.get().into();
+    });
+    set("expand_icon", &|e| e.icon = Some(icon));
+    for row in &panel.list {
+        // It would go on to a second line at a normal space.
+        let text = short(&row.title, longest).replace(' ', "\u{a0}");
+        change(&mut ui.tree, row.text, |e| e.text = text);
+    }
 }
 
 impl Row {
@@ -2358,12 +2776,7 @@ impl Row {
             ..round(8.0)
         };
         let dot = tree.append(marks, dot);
-        let text = Element {
-            // It would go on to a second line at a normal space.
-            text: short(&chat.title, LONGEST_ROW).replace(' ', "\u{a0}"),
-            ..Element::new(Kind::Text)
-        };
-        let text = tree.append(row, text);
+        let text = tree.append(row, Element::new(Kind::Text));
         Row {
             id: chat.id.clone(),
             title: chat.title.clone(),
@@ -2386,15 +2799,16 @@ fn end_of(folder: &Path) -> String {
     }
 }
 
-/// Keeps the newest row in view, unless the person scrolled up.
+/// Keeps the newest row in view, or the top of what waits for an answer, unless the person scrolled up.
 fn follow(
     panel: Single<(&UiRoot, &Drawn, &mut Panel)>,
-    mut scrolled: Query<(&ComputedNode, &mut ScrollPosition)>,
+    mut scrolled: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition)>,
+    cards: Query<(&ComputedNode, &UiGlobalTransform)>,
     time: Res<Time<Real>>,
 ) {
     let (ui, drawn, mut panel) = panel.into_inner();
     let area = drawn.scrolled(find(&ui.tree, "messages"));
-    let Some((node, mut at)) = area.and_then(|area| scrolled.get_mut(area).ok()) else {
+    let Some((node, middle, mut at)) = area.and_then(|area| scrolled.get_mut(area).ok()) else {
         return;
     };
     if node.size().y == 0.0 {
@@ -2403,17 +2817,34 @@ fn follow(
     let pixel = node.inverse_scale_factor();
     let height = node.size().y * pixel;
     let furthest = (node.content_size().y * pixel - height).max(0.0);
-    if at.y >= furthest - 2.0 {
+    let top = |node: &ComputedNode, middle: &UiGlobalTransform| {
+        (middle.translation.y - node.size().y / 2.0) * pixel
+    };
+    let card = panel.cards.first().and_then(|card| drawn.entity(card.id));
+    let card = card.and_then(|card| cards.get(card).ok());
+    let card = card.filter(|(card, _)| card.size().y > 0.0);
+    // At another width the lines break elsewhere, so what was in view is higher or lower.
+    let before = std::mem::replace(&mut panel.laid_out, node.content_size());
+    if !panel.following && before.y > 0.0 && before.x != panel.laid_out.x {
+        at.y *= panel.laid_out.y / before.y;
+        panel.scrolled = Some(at.y);
+    }
+    // Its place on the screen is from before this frame's scrolling.
+    let scrolled = panel.scrolled.unwrap_or(at.y);
+    let newest = card.map_or(furthest, |(card, there)| {
+        (top(card, there) - top(node, middle) + scrolled).min(furthest)
+    });
+    if at.y >= newest - 2.0 {
         panel.following = true;
     } else if panel.scrolled.is_some_and(|before| at.y < before) {
         panel.following = false;
     }
-    let left = furthest - at.y;
-    if panel.following && left != 0.0 {
+    let left = newest - at.y;
+    if panel.following && (left > 0.0 || at.y > furthest) {
         let step = (left * (1.0 - (-time.delta_secs() / GLIDE).exp())).max(pixel);
         at.y = match panel.scrolled {
             Some(_) if left > step && left < height => at.y + step,
-            _ => furthest,
+            _ => newest,
         };
     }
     panel.scrolled = Some(at.y);
@@ -2421,6 +2852,7 @@ fn follow(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
     use bevy::ecs::system::RunSystemOnce;
@@ -2449,6 +2881,7 @@ mod tests {
                 place: None,
                 tools: None,
                 auth: |_| None,
+                offer: || None,
             })
             .insert_resource(ChatFolder(std::env::temp_dir().join("placefinder-chats")))
             .add_plugins((ChatPlugin, McpPlugin { port: None }));
@@ -2668,6 +3101,108 @@ mod tests {
         assert_eq!(said(&mut app), ["run", "no"]);
     }
 
+    #[test]
+    fn questions_wait_and_what_was_picked_and_typed_reaches_the_agent() {
+        let mut app = chatting(false);
+        let asks = |app: &mut App, presses: &[&str], typed: Option<&str>| {
+            say(app, "ask");
+            run_until(app, |panel| !panel.cards.is_empty());
+            for press in presses {
+                let (_, ui, _, talks) = panel(app);
+                let button = pressable(&ui.tree, talks.asking, press);
+                send(app, button, EventKind::Activate);
+            }
+            if let Some(typed) = typed {
+                let (_, ui, _, talks) = panel(app);
+                let input = inputs(&ui.tree, talks.asking)[0];
+                let typed = Value::Text(typed.into());
+                app.world_mut()
+                    .query::<(&mut UiRoot, &Panel)>()
+                    .single_mut(app.world_mut())
+                    .unwrap()
+                    .0
+                    .tree
+                    .update(input, |e| e.value = typed.clone());
+                send(app, input, EventKind::Change(typed));
+            }
+            let (_, ui, _, talks) = panel(app);
+            let button = pressable(&ui.tree, talks.asking, Text::send_answers.get());
+            (button, ui.tree.element(button).disabled)
+        };
+        let answered = |app: &mut App, pressed: Id| {
+            send(app, pressed, EventKind::Activate);
+            run_until(app, |panel| !panel.working);
+            assert!(panel(app).3.cards.is_empty());
+            let said = said(app).pop().unwrap();
+            rmcp::serde_json::from_str::<rmcp::serde_json::Value>(&said).unwrap()
+        };
+
+        let (button, off) = asks(&mut app, &["a", "b", "c", "d", "c"], Some(" note "));
+        assert!(!off);
+        let content = json!({ "question_0": "b", "question_0_custom": "note",
+            "question_1": ["d"] });
+        let expected = json!({ "action": "accept", "content": content });
+        assert_eq!(answered(&mut app, button), expected);
+
+        let (_, off) = asks(&mut app, &["a", "a"], None);
+        assert!(off, "nothing is picked any more");
+        let (_, ui, _, talks) = panel(&mut app);
+        let skip = pressable(&ui.tree, talks.asking, Text::skip_question.get());
+        assert_eq!(answered(&mut app, skip), json!({ "action": "decline" }));
+
+        asks(&mut app, &["a"], None);
+        let stop = find(&panel(&mut app).1.tree, "send");
+        assert_eq!(answered(&mut app, stop), json!({ "action": "cancel" }));
+
+        say(&mut app, "ask more");
+        run_until(&mut app, |panel| !panel.working);
+        let last = said(&mut app).pop().unwrap();
+        assert!(
+            last.contains("cancel"),
+            "it has a field the card can't show"
+        );
+    }
+
+    #[test]
+    fn enter_in_a_questions_field_sends_once_every_question_has_an_answer() {
+        let mut app = chatting(false);
+        say(&mut app, "ask");
+        run_until(&mut app, |panel| !panel.cards.is_empty());
+        for (pick, waits) in [("a", true), ("c", false)] {
+            let (_, ui, _, talks) = panel(&mut app);
+            let button = pressable(&ui.tree, talks.asking, pick);
+            let input = inputs(&ui.tree, talks.asking)[0];
+            send(&mut app, button, EventKind::Activate);
+            send(&mut app, input, EventKind::Submit(String::new()));
+            assert_eq!(!panel(&mut app).3.cards.is_empty(), waits);
+        }
+    }
+
+    fn below(tree: &Tree, id: Id) -> Vec<Id> {
+        let children = tree.children(id).iter();
+        children
+            .flat_map(|&id| [vec![id], below(tree, id)].concat())
+            .collect()
+    }
+
+    /// The innermost thing to press that says `text`.
+    fn pressable(tree: &Tree, holder: Id, text: &str) -> Id {
+        let says = |id: &Id| {
+            below(tree, *id)
+                .iter()
+                .any(|id| tree.element(*id).text == text)
+        };
+        let mut all = below(tree, holder).into_iter();
+        all.find(|id| tree.element(*id).pressable && says(id))
+            .unwrap()
+    }
+
+    fn inputs(tree: &Tree, holder: Id) -> Vec<Id> {
+        let mut all = below(tree, holder);
+        all.retain(|id| tree.element(*id).kind == Kind::TextInput);
+        all
+    }
+
     /// Has the agent use a tool of Placefinder's, and gives back whether it asked, and what came out.
     fn uses(
         app: &mut App,
@@ -2763,6 +3298,53 @@ mod tests {
             run_until(&mut app, |panel| !panel.working);
             assert!(said(&mut app).contains(&"hello".to_string()));
         }
+    }
+
+    #[test]
+    fn someone_without_the_agent_installs_it_and_their_saved_chat_opens() {
+        static SOURCE: OnceLock<Source> = OnceLock::new();
+        SOURCE.get_or_init(|| install::tests::source("panel"));
+        fn missing() -> Option<Source> {
+            let source = SOURCE.get().unwrap();
+            let installed = std::fs::read_dir(&source.folder).unwrap().next().is_some();
+            (!installed).then(|| source.clone())
+        }
+        let mut app = chatting(false);
+        tap(&mut app, KeyCode::Escape);
+        let mut agent = app.world_mut().resource_mut::<Agent>();
+        agent.offer = missing;
+        agent.start = |folder, mode, begin, place, tools| {
+            if missing().is_some() {
+                return None;
+            }
+            let agent = connection::tests::agent();
+            Some(Chat::start(agent, folder, mode.into(), begin, place, tools))
+        };
+        app.world_mut().resource_mut::<Chats>().put(Saved {
+            id: "saved".into(),
+            folder: std::env::temp_dir(),
+            title: "saved".into(),
+            archived: false,
+        });
+        tap(&mut app, KeyCode::KeyG);
+        (0..3).for_each(|_| app.update());
+        open(&mut app, "saved");
+        (0..3).for_each(|_| app.update());
+        let shown = |app: &mut App| {
+            let (_, ui, _, _) = panel(app);
+            let shown = |id: &&str| !ui.tree.element(find(&ui.tree, id)).hidden;
+            let ids = ["talk", "typing", "sign_in", "install", "sign_in_cancel"];
+            ids.into_iter().filter(shown).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&mut app), ["sign_in", "install"]);
+
+        press(&mut app, "install");
+        assert!(panel(&mut app).3.install.is_some());
+        run_until(&mut app, |panel| panel.offer.is_none() && !panel.loading);
+        app.update();
+        assert_eq!(shown(&mut app), ["talk", "typing"]);
+        assert!(said(&mut app).contains(&"asked".to_string()));
+        std::fs::remove_dir_all(&SOURCE.get().unwrap().folder).unwrap();
     }
 
     #[cfg(unix)]
@@ -2895,6 +3477,71 @@ mod tests {
     }
 
     #[test]
+    fn a_task_goes_on_after_the_answer_until_its_row_stops_it() {
+        let mut app = chatting(false);
+        say(&mut app, "task");
+        run_until(&mut app, |panel| !panel.working);
+        press(&mut app, "new");
+        app.update();
+        let (_, ui, _, shown) = panel(&mut app);
+        assert!(ui.tree.element(find(&ui.tree, "tasks")).hidden);
+        let kept = shown.talks.iter().find(|talk| !talk.tasks.is_empty());
+        assert!(kept.unwrap().chat.is_some());
+
+        open(&mut app, "task");
+        app.update();
+        let (_, ui, _, shown) = panel(&mut app);
+        assert!(!ui.tree.element(find(&ui.tree, "tasks")).hidden);
+        let stop = shown.tasks[0].stop;
+        send(&mut app, stop, EventKind::Activate);
+        run_until(&mut app, |panel| panel.tasks.is_empty());
+        (0..20).for_each(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+        });
+        let line = Text::task_stopped.fill(&[("task", &"bake")]);
+        assert_eq!(said(&mut app), ["task", "task", &line]);
+    }
+
+    #[test]
+    fn the_agent_works_until_its_own_turn_and_every_prompt_ended() {
+        let mut app = chatting(false);
+        say(&mut app, "hello");
+        run_until(&mut app, |panel| !panel.working);
+        let root = panel(&mut app).0;
+        let mut query = app.world_mut().query::<(&mut UiRoot, &mut Panel)>();
+        let (mut ui, mut talk) = query.get_mut(app.world_mut(), root).unwrap();
+        let tree = &mut ui.tree;
+        let begins = || {
+            Said::Task(TaskUpdate::Spawned {
+                async_task_id: "turn".into(),
+                task_type: "turn".into(),
+                description: String::new(),
+            })
+        };
+        let ends = || {
+            Said::Task(TaskUpdate::State {
+                async_task_id: "turn".into(),
+                state: TaskState::Completed,
+                summary: None,
+            })
+        };
+
+        talk.hear(tree, begins());
+        assert!(talk.working && talk.tasks.is_empty());
+        talk.prompts = 1;
+        talk.hear(tree, ends());
+        assert!(talk.working, "a prompt goes on after the turn");
+        talk.hear(tree, begins());
+        talk.hear(tree, Said::Done(StopReason::EndTurn));
+        assert!(talk.working, "the turn goes on after a prompt");
+        talk.adding = 1;
+        talk.hear(tree, Said::Added(Ok(())));
+        talk.hear(tree, ends());
+        assert!(!talk.working, "the turn took the message in");
+    }
+
+    #[test]
     fn a_chat_from_before_opens_with_what_was_said() {
         let mut app = chatting(false);
         app.world_mut().resource_mut::<Chats>().put(Saved {
@@ -2962,6 +3609,30 @@ mod tests {
     }
 
     #[test]
+    fn the_chat_expands_where_the_window_has_room() {
+        let mut app = chatting(false);
+        let resize = |app: &mut App, width, height| {
+            menu::tests::resize(app, width, height);
+            (0..3).for_each(|_| app.update());
+        };
+        let shown = |app: &mut App| {
+            let tree = &panel(app).1.tree;
+            let of = |id: &str| tree.element(find(tree, id));
+            let (sheet, beside) = (of("sheet"), of("left_of_talk").width);
+            let hidden = of("expand").hidden;
+            (sheet.width, sheet.height, beside, hidden)
+        };
+        let px = |length| Some(Length::Px(length));
+        resize(&mut app, 1920.0, 1080.0);
+        assert_eq!(shown(&mut app), (px(880.0), px(576.0), px(16.0), false));
+        press(&mut app, "expand");
+        app.update();
+        assert_eq!(shown(&mut app), (px(1195.0), px(864.0), px(16.0), false));
+        resize(&mut app, 900.0, 700.0);
+        assert_eq!(shown(&mut app), (px(868.0), px(564.0), px(16.0), true));
+    }
+
+    #[test]
     fn the_agent_keeps_working_while_the_chat_is_closed_and_the_button_says_when_its_done() {
         for immersive in [false, true] {
             let mut app = chatting(immersive);
@@ -3018,6 +3689,31 @@ mod tests {
         assert_eq!(at(&app), furthest - 50.0);
         let (_, furthest) = answered(&mut app);
         assert_eq!(at(&app), furthest);
+    }
+
+    #[test]
+    fn expanding_keeps_the_place_in_the_conversation() {
+        let mut app = chatting(false);
+        menu::tests::resize(&mut app, 1920.0, 1080.0);
+        say(&mut app, &format!("{}\n\n", "word ".repeat(100)).repeat(20));
+        run_until(&mut app, |panel| !panel.working);
+        run_for(&mut app, Duration::from_millis(500));
+        let (_, ui, drawn, _) = panel(&mut app);
+        let area = drawn.scrolled(find(&ui.tree, "messages")).unwrap();
+        let place = |app: &App| {
+            let node = app.world().get::<ComputedNode>(area).unwrap();
+            let height = node.content_size().y * node.inverse_scale_factor();
+            let at = app.world().get::<ScrollPosition>(area).unwrap().y;
+            (height, at / height)
+        };
+        let (height, _) = place(&app);
+        (app.world_mut().get_mut::<ScrollPosition>(area).unwrap()).y = height * 0.4;
+        (0..4).for_each(|_| app.update());
+        press(&mut app, "expand");
+        (0..4).for_each(|_| app.update());
+        let (expanded, at) = place(&app);
+        assert!(expanded < height * 0.9, "{height} {expanded}");
+        assert!((at - 0.4).abs() < 0.01, "{at}");
     }
 
     fn run_for(app: &mut App, time: Duration) {

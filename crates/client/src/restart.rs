@@ -65,7 +65,13 @@ impl SwitchVr<'_> {
 }
 
 pub fn start(args: Vec<String>) -> std::io::Result<()> {
-    let mut command = Command::new(std::env::current_exe()?);
+    let app = std::env::current_exe()?;
+    // What Linux adds once an update has replaced the app's file.
+    let app = match app.to_string_lossy().strip_suffix(" (deleted)") {
+        Some(updated) => updated.into(),
+        None => app,
+    };
+    let mut command = Command::new(app);
     command.args(args);
     // In the same process, so a terminal or an AppImage that's waiting on this one keeps going.
     #[cfg(unix)]

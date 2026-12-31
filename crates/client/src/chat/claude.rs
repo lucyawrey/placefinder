@@ -3,10 +3,13 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::{AcpAgent, AcpAgentConfig};
 use rmcp::serde_json::{Value, from_reader};
+
+use super::install::{self, OLDEST_CLAUDE};
 
 /// In milliseconds.
 const A_DAY: &str = "86400000";
@@ -17,7 +20,36 @@ const PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// The adapter, `claude-agent-acp`, which runs Claude Code.
 fn adapter() -> Option<PathBuf> {
     let named = std::env::var_os("PLACEFINDER_CLAUDE_AGENT");
-    named.map_or_else(|| find("claude-agent-acp"), |path| Some(path.into()))
+    (named.map(PathBuf::from))
+        .or_else(|| find("claude-agent-acp"))
+        .or_else(install::adapter)
+}
+
+pub fn is_missing() -> bool {
+    adapter().is_none()
+}
+
+/// The person's own Claude Code, unless it's too old for the downloaded adapter. Asking its version
+/// can take a moment, so `install` does it first, on its own thread.
+pub fn own() -> Option<&'static PathBuf> {
+    static OWN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    OWN.get_or_init(|| find("claude").filter(|path| !is_old(path)))
+        .as_ref()
+}
+
+fn is_old(claude: &Path) -> bool {
+    let mut command = Command::new(claude);
+    install::hide_console(&mut command);
+    let Ok(said) = command.arg("--version").output() else {
+        return true;
+    };
+    says_old(&String::from_utf8_lossy(&said.stdout))
+}
+
+/// Whether what it says, such as "2.1.358 (Claude Code)", is too old a version.
+fn says_old(said: &str) -> bool {
+    let version = said.split([' ', '.']).map_while(|part| part.parse().ok());
+    version.take(3).collect::<Vec<u32>>() < OLDEST_CLAUDE.to_vec()
 }
 
 /// A program in the `PATH`, or in a folder that a `PATH` often lacks when an app wasn't started
@@ -59,8 +91,12 @@ fn environment(path: &Path) -> Vec<(&'static str, OsString)> {
     if let Ok(folders) = std::env::join_paths(folders) {
         environment.push(("PATH", folders));
     }
+    let claude = match install::adapter().as_deref() == Some(path) {
+        true => own().cloned(),
+        false => find("claude"),
+    };
     if std::env::var_os("CLAUDE_CODE_EXECUTABLE").is_none()
-        && let Some(claude) = find("claude")
+        && let Some(claude) = claude
     {
         environment.push(("CLAUDE_CODE_EXECUTABLE", claude.into()));
     }
@@ -83,7 +119,9 @@ pub fn agent_at(path: PathBuf) -> AcpAgent {
 /// Starts one of Claude Code's own sign-in commands. `None` if it can't be.
 pub fn auth(arguments: &[&str]) -> Option<Child> {
     let path = adapter()?;
-    Command::new(&path)
+    let mut command = Command::new(&path);
+    install::hide_console(&mut command);
+    command
         .envs(environment(&path))
         .args(["--cli", "auth"])
         .args(arguments)
@@ -264,6 +302,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         false
+    }
+
+    #[test]
+    fn a_claude_code_the_adapter_doesnt_work_with_is_too_old() {
+        let [major, minor, patch] = OLDEST_CLAUDE;
+        let says =
+            |major, minor, patch| says_old(&format!("{major}.{minor}.{patch} (Claude Code)\n"));
+        assert!(!says(major, minor, patch) && !says(major, minor + 1, 0) && !says(major + 1, 0, 0));
+        assert!(says(major, minor, patch - 1) && says(major - 1, minor + 1, patch));
+        assert!(says_old("") && says_old("not a version"));
     }
 
     #[test]

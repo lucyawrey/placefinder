@@ -10,6 +10,7 @@ use crate::menu::MenuOpen;
 use crate::nav::{self, Nav, change, find};
 use crate::places::Travel;
 use crate::portals::Portal;
+use crate::settings::ChatExpanded;
 use crate::settings_screen::SettingsScreenPlugin;
 use crate::suggestions::Suggestions;
 use crate::theme::green_islands;
@@ -22,6 +23,7 @@ impl Plugin for SheetsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<OpenSheet>()
             .init_resource::<MenuOpen>()
+            .init_resource::<ChatExpanded>()
             .add_plugins((SettingsScreenPlugin, BookmarksScreenPlugin))
             .add_systems(Update, (close, show, hide_labels).chain().before(nav::act));
     }
@@ -57,9 +59,30 @@ const SIZE: Vec2 = Vec2::new(880.0, 576.0);
 /// The least space beside it.
 const BESIDE: f32 = 16.0;
 
-/// A sheet's size in a window, or one on a panel, with `above` kept free above and below it.
-fn size_in(space: Vec2, above: f32) -> Vec2 {
-    (SIZE.min(space - 2.0 * Vec2::new(BESIDE, above))).max(Vec2::ZERO)
+/// How much of the window an expanded one takes, if that's more than `SIZE`.
+const EXPANDED: f32 = 0.8;
+/// The width of the expanded chat's list.
+pub const EXPANDED_LIST: f32 = 280.0;
+/// How wide the chat's conversation gets, so its lines stay easy to read.
+pub const WIDEST_TALK: f32 = 880.0;
+/// Both, with the space beside the conversation and the lines around them.
+const WIDEST: f32 = EXPANDED_LIST + WIDEST_TALK + 35.0;
+
+/// A sheet's size on a root this big. It never expands on the headset's panel.
+pub fn size(root: &ComputedNode, on_panel: bool, expanded: bool) -> Vec2 {
+    let space = root.size() * root.inverse_scale_factor();
+    // It isn't laid out yet in the frame it opens.
+    if space == Vec2::ZERO {
+        return SIZE;
+    }
+    let most = (space * EXPANDED).round();
+    let size = match expanded && !on_panel {
+        true => SIZE.max(Vec2::new(most.x.min(WIDEST), most.y)),
+        false => SIZE,
+    };
+    let above = if on_panel { BESIDE } else { HEIGHT };
+    size.min(space - 2.0 * Vec2::new(BESIDE, above))
+        .max(Vec2::ZERO)
 }
 
 /// The root of a sheet, whose file has the elements `sheet` and `done`.
@@ -119,7 +142,7 @@ pub fn close(
     }
 }
 
-fn show(
+pub fn show(
     mut sheets: Query<(
         &Sheet,
         &mut UiRoot,
@@ -129,6 +152,7 @@ fn show(
         Has<UiTargetCamera>,
     )>,
     open: Res<OpenSheet>,
+    expanded: Res<ChatExpanded>,
 ) {
     for (sheet, mut ui, mut node, computed, mut behind, on_panel) in &mut sheets {
         let shown = open.is(*sheet);
@@ -140,17 +164,9 @@ fn show(
             continue;
         }
         // Nothing is behind it on the headset's panel, which has no bar either.
-        let (color, bar) = match on_panel {
-            true => (Color::NONE, BESIDE),
-            false => (dim(), HEIGHT),
-        };
+        let color = if on_panel { Color::NONE } else { dim() };
         behind.set_if_neq(BackgroundColor(color));
-        let space = computed.size() * computed.inverse_scale_factor();
-        // It isn't laid out yet in the frame it opens.
-        let size = match space {
-            Vec2::ZERO => SIZE,
-            space => size_in(space, bar),
-        };
+        let size = size(computed, on_panel, *sheet == Sheet::Chat && expanded.0);
         let sheet = find(&ui.tree, "sheet");
         change(&mut ui.tree, sheet, |e| {
             e.width = Some(Length::Px(size.x));

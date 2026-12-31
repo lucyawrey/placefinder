@@ -30,7 +30,7 @@ These can't be changed:
 | Click on the Place | Starts looking around with the mouse |
 | Escape | Releases the mouse, or closes what's open. In immersive mode it opens the menu |
 | Tab | Goes to the next control |
-| Enter | Presses the focused control. In the address, goes there or opens a Portal, as Travel Mode says |
+| Enter | Presses the focused control. In the address, goes there or opens a Portal, as Portal Mode says |
 | Shift+Enter in the address | Does the other of the two |
 | Right-click or Shift+F10 | Opens a Place's context menu |
 

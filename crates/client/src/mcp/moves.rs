@@ -461,14 +461,14 @@ mod tests {
     fn moving_past_an_open_portal_does_not_go_through_it() {
         let (mut app, port) = mcp_app();
         load(&mut app, port, "");
-        put(&mut app, port, [0.0, 0.0, -5.9]);
+        put(&mut app, port, [0.0, 0.0, -7.9]);
         let open = |app: &mut App| {
             let scene = call(app, port, "inspect_scene", json!({}));
             scene["structuredContent"]["portals"][0]["state"] == "open"
         };
         assert!((0..500).any(|_| open(&mut app)));
-        put(&mut app, port, [0.0, 0.0, -6.1]);
-        assert_eq!(player(&mut app).xz(), Vec2::new(0.0, -6.1));
+        put(&mut app, port, [0.0, 0.0, -8.1]);
+        assert_eq!(player(&mut app).xz(), Vec2::new(0.0, -8.1));
         assert_eq!(current(&app), example(""));
     }
 
