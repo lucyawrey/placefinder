@@ -83,6 +83,11 @@
                 <Select id="agent_model" background=Clear color=Muted font_size=S/>
               </Box>
             </Box>
+            <Box grow=true/>
+            <Text id="context" color=Muted font_size=S/>
+            <Box width=Px(12.0)/>
+            <Text id="usage" color=Muted font_size=S/>
+            <Box width=Px(12.0)/>
             <Box id="send" pressable=true focusable=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center>
               <Box id="send_arrow"><Icon icon=ArrowUp font_size=Px(18.0)/></Box>
               <Box id="stop_square" width=Px(10.0) height=Px(10.0) background=Foreground radius=Px(2.0)/>

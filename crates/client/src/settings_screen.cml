@@ -381,6 +381,18 @@
               </Box>
               <Box height=Px(1.0) background=Line/>
               <Toggle id="external_mcp" justify=Between height=Px(56.0)/>
+              <Box id="account" hidden=true>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Box><Text id="account_label"/><Text id="account_note" color=Muted font_size=S/></Box>
+                <Box direction=Horizontal gap=S>
+                  <Box id="account_plan" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(36.0) background=Background border=Px(1.0) border_color=Line radius=Px(18.0)><Box width=Px(12.0)/><Text id="account_plan_text" font_size=S/><Box width=Px(12.0)/></Box>
+                  <Box id="account_console" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(36.0) background=Background border=Px(1.0) border_color=Line radius=Px(18.0)><Box width=Px(12.0)/><Text id="account_console_text" font_size=S/><Box width=Px(12.0)/></Box>
+                  <Box id="account_cancel" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(36.0) background=Background border=Px(1.0) border_color=Line radius=Px(18.0)><Box width=Px(12.0)/><Text id="account_cancel_text" font_size=S/><Box width=Px(12.0)/></Box>
+                  <Box id="account_leave" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(36.0) background=Background border=Px(1.0) border_color=Line radius=Px(18.0)><Box width=Px(12.0)/><Text id="account_leave_text" font_size=S/><Box width=Px(12.0)/></Box>
+                </Box>
+              </Box>
+              </Box>
               </Box><Box width=Px(16.0)/></Box>
               <Box id="reset_ai" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="reset_ai_text"/></Box>
             </Box>

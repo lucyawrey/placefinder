@@ -174,6 +174,11 @@ fn read() -> Tree {
         ("chat_mode_label", Text::default_chat_mode),
         ("ai_chat", Text::turn_chat_on),
         ("external_mcp", Text::external_mcp),
+        ("account_label", Text::account),
+        ("account_plan_text", Text::sign_in_plan),
+        ("account_console_text", Text::sign_in_console),
+        ("account_cancel_text", Text::sign_in_cancel),
+        ("account_leave_text", Text::sign_out),
     ] {
         let id = find(&tree, id);
         tree.update(id, |e| e.text = text.get().into());

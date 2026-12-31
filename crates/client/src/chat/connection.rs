@@ -18,7 +18,7 @@ use agent_client_protocol::{
     Agent, Client, ConnectTo, Error, ErrorCode, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
-use rmcp::serde_json::json;
+use rmcp::serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use super::tools::{self, Act, Served};
@@ -49,6 +49,8 @@ pub enum Said {
     /// What else can be chosen, such as the model, and what is.
     Options(Vec<SessionConfigOption>),
     Update(SessionUpdate),
+    /// How much of each of the plan's limits is used, in percent.
+    Usage(Vec<(String, f64)>),
     Asks(Approval),
     /// The agent wants to use a tool of Placefinder's that does something.
     Acts(Act),
@@ -366,10 +368,12 @@ async fn converse(
     let modes = modes.map(|modes| modes.available_modes);
     _ = say.send(Said::Ready(id.to_string(), modes.unwrap_or_default()));
     _ = say.send(Said::Options(options.unwrap_or_default()));
+    ask_usage(to, &say)?;
     while let Some(ask) = asked.recv().await {
         match ask {
             Ask::Prompt(text) => {
                 let say = say.clone();
+                let agent = to.clone();
                 to.send_request(PromptRequest::new(
                     id.clone(),
                     vec![ContentBlock::from(text)],
@@ -380,7 +384,7 @@ async fn converse(
                         Err(e) if e.code == ErrorCode::AUTH_REQUIRED => Said::SignedOut,
                         Err(e) => Said::Failed(why(&e)),
                     });
-                    Ok(())
+                    ask_usage(&agent, &say)
                 })?;
             }
             Ask::Add(text) => {
@@ -422,6 +426,38 @@ async fn converse(
         }
     }
     Ok(())
+}
+
+fn ask_usage(to: &ConnectionTo<Agent>, say: &mpsc::UnboundedSender<Said>) -> Result<(), Error> {
+    let say = say.clone();
+    to.send_request(UntypedMessage::new("quota/status", json!({}))?)
+        .on_receiving_result(async move |answer| {
+            // An account without a plan has no limits to say.
+            if let Ok(answer) = answer {
+                _ = say.send(Said::Usage(limits(&answer)));
+            }
+            Ok(())
+        })
+}
+
+fn limits(quota: &Value) -> Vec<(String, f64)> {
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let mut limits = Vec::new();
+    for pool in list(&quota["pools"]) {
+        // The other pools each hold one limit, which only the pool's name tells apart.
+        let plan = pool["poolId"] == "plan";
+        for meter in list(&pool["meters"]) {
+            let label = if plan {
+                &meter["label"]
+            } else {
+                &pool["label"]
+            };
+            if let (Some(label), Some(used)) = (label.as_str(), meter["usedPercent"].as_f64()) {
+                limits.push((label.into(), used));
+            }
+        }
+    }
+    limits
 }
 
 #[cfg(test)]
@@ -551,6 +587,9 @@ pub mod tests {
             )
             .on_receive_request(
                 async |it: UntypedMessage, to, _| {
+                    if it.method == "quota/status" {
+                        return to.respond_with_error(Error::method_not_found());
+                    }
                     assert_eq!(it.method, "_session/steering");
                     to.respond(match it.params["prompt"][0]["text"] == "late" {
                         true => json!({ "outcome": "promptRequired" }),
@@ -644,6 +683,21 @@ pub mod tests {
         assert!(matches!(next(&mut chat), Said::Ready(..)));
         assert!(matches!(next(&mut chat), Said::Options(_)));
         chat
+    }
+
+    #[test]
+    fn each_limit_goes_by_the_name_that_tells_it_apart() {
+        let quota = json!({ "pools": [
+            { "poolId": "plan", "label": "Plan usage", "meters": [
+                { "label": "5-hour limit", "usedPercent": 12.5 },
+                { "label": "Weekly limit" },
+            ] },
+            { "poolId": "seven_day_opus", "label": "Opus weekly", "meters": [
+                { "label": "Weekly limit", "usedPercent": 40 },
+            ] },
+        ] });
+        let expected = [("5-hour limit".into(), 12.5), ("Opus weekly".into(), 40.0)];
+        assert_eq!(limits(&quota), expected);
     }
 
     #[test]

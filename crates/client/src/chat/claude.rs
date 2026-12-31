@@ -109,6 +109,9 @@ pub struct SignIn {
     signed_in: Option<bool>,
     status: Option<Child>,
     login: Option<(Child, Instant)>,
+    logout: Option<Child>,
+    /// Who is signed in and their plan, once Claude Code has said.
+    pub account: Option<String>,
     /// Whether the last sign-in ended without one.
     pub failed: bool,
 }
@@ -123,9 +126,15 @@ impl SignIn {
         self.login.is_some()
     }
 
-    /// Asks Claude Code again whether they are, unless they were.
+    pub fn signed_in(&self) -> bool {
+        self.signed_in == Some(true)
+    }
+
+    /// Asks Claude Code again whether they are and as whom, unless it has said both.
     pub fn check(&mut self, auth: fn(&[&str]) -> Option<Child>) {
-        if self.signed_in != Some(true) && self.status.is_none() && self.login.is_none() {
+        let known = self.signed_in() && self.account.is_some();
+        let busy = self.status.is_some() || self.login.is_some() || self.logout.is_some();
+        if !known && !busy {
             self.status = auth(&["status"]);
         }
     }
@@ -133,6 +142,11 @@ impl SignIn {
     /// Claude Code refused to answer until they sign in.
     pub fn refused(&mut self) {
         self.signed_in = Some(false);
+    }
+
+    /// Signs out of Claude Code on the whole computer.
+    pub fn leave(&mut self, auth: fn(&[&str]) -> Option<Child>) {
+        self.logout = auth(&["logout"]);
     }
 
     /// Opens the browser to sign in to `account`, which is one of the command's options.
@@ -149,8 +163,18 @@ impl SignIn {
         }
     }
 
-    /// Gives back whether the person just signed in.
+    /// Gives back whether the person just signed in or out.
     pub fn poll(&mut self) -> bool {
+        if let Some(logout) = &mut self.logout {
+            let Ok(Some(ended)) = logout.try_wait() else {
+                return false;
+            };
+            self.logout = None;
+            if ended.success() {
+                (self.signed_in, self.account) = (Some(false), None);
+            }
+            return ended.success();
+        }
         if let Some((child, began)) = &mut self.login {
             let ended = child.try_wait().ok().flatten();
             if ended.is_none() && began.elapsed() < PATIENCE {
@@ -160,7 +184,7 @@ impl SignIn {
             self.cancel();
             self.failed = !done;
             if done {
-                self.signed_in = Some(true);
+                (self.signed_in, self.account) = (Some(true), None);
             }
             return done;
         }
@@ -173,9 +197,14 @@ impl SignIn {
         let said = self.status.take().and_then(|status| status.stdout);
         let said: Option<Value> = said.and_then(|said| from_reader(said).ok());
         // If it doesn't say, the first message will tell.
-        let Some(now) = said.and_then(|said| said["loggedIn"].as_bool()) else {
+        let Some(said) = said else {
             return false;
         };
+        let Some(now) = said["loggedIn"].as_bool() else {
+            return false;
+        };
+        let parts = ["email", "subscriptionType"].map(|part| said[part].as_str());
+        self.account = now.then(|| parts.into_iter().flatten().collect::<Vec<_>>().join(" · "));
         self.signed_in.replace(now) == Some(false) && now
     }
 }
@@ -227,7 +256,7 @@ mod tests {
 
     fn settle(sign_in: &mut SignIn) -> bool {
         let start = Instant::now();
-        while sign_in.status.is_some() || sign_in.login.is_some() {
+        while sign_in.status.is_some() || sign_in.login.is_some() || sign_in.logout.is_some() {
             if sign_in.poll() {
                 return true;
             }
@@ -253,6 +282,21 @@ mod tests {
         // They signed in with a terminal meanwhile.
         sign_in.check(|_| run("echo '{\"loggedIn\": true}'"));
         assert!(settle(&mut sign_in) && !sign_in.needed());
+    }
+
+    #[test]
+    fn says_who_is_signed_in_until_they_sign_out() {
+        let mut sign_in = SignIn::default();
+        sign_in.check(|_| {
+            run("echo '{\"loggedIn\": true, \"email\": \"a@b.c\", \"subscriptionType\": \"pro\"}'")
+        });
+        settle(&mut sign_in);
+        assert_eq!(sign_in.account.as_deref(), Some("a@b.c · pro"));
+
+        sign_in.leave(|_| run("exit 1"));
+        assert!(!settle(&mut sign_in) && sign_in.signed_in());
+        sign_in.leave(|_| run("exit 0"));
+        assert!(settle(&mut sign_in) && sign_in.needed() && sign_in.account.is_none());
     }
 
     #[test]

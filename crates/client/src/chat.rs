@@ -1,5 +1,6 @@
 //! The built-in agent chat, in a panel in the middle of the window.
 
+mod account;
 mod claude;
 mod connection;
 mod message;
@@ -63,7 +64,17 @@ impl Plugin for ChatPlugin {
             .add_systems(
                 Update,
                 (
-                    act, turn_off, take_over, listen, let_act, sign_in, show, show_list, show_box,
+                    act,
+                    turn_off,
+                    take_over,
+                    listen,
+                    let_act,
+                    account::act,
+                    sign_in,
+                    show,
+                    show_list,
+                    show_box,
+                    account::show,
                     follow,
                 )
                     .chain()
@@ -166,6 +177,8 @@ struct Panel {
     sure: bool,
     list: Vec<Row>,
     sign_in: SignIn,
+    /// How much of each of the plan's limits is used, in percent.
+    usage: Vec<(String, f64)>,
     ending: Ending,
     /// When a key was last pressed in the chat, in seconds.
     typed: f32,
@@ -230,6 +243,8 @@ struct Talk {
     mode: String,
     /// The agent's option for its model, and the model in use.
     model: Option<(SessionConfigId, String)>,
+    /// How many tokens of the conversation the agent keeps in mind, and the most it can.
+    context: Option<(u64, u64)>,
     /// Whether anything was sent in this conversation.
     talked: bool,
     working: bool,
@@ -377,6 +392,7 @@ fn spawn(mut commands: Commands) {
         sure: false,
         list: Vec::new(),
         sign_in: SignIn::default(),
+        usage: Vec::new(),
         ending: Ending::default(),
         typed: 0.0,
         closed: 0,
@@ -639,6 +655,7 @@ impl Talk {
             folder,
             mode,
             model: None,
+            context: None,
             talked: false,
             working: false,
             began: Instant::now(),
@@ -783,13 +800,16 @@ impl Talk {
                 SessionUpdate::CurrentModeUpdate(update) => {
                     self.mode = update.current_mode_id.to_string();
                 }
+                SessionUpdate::UsageUpdate(update) => {
+                    self.context = Some((update.used, update.size));
+                }
                 SessionUpdate::ConfigOptionUpdate(update) => {
                     self.offer_models(tree, update.config_options);
                 }
                 _ => {}
             },
             Said::Asks(approval) => self.ask(tree, approval),
-            Said::Acts(_) => unreachable!("`listen` judges them"),
+            Said::Acts(_) | Said::Usage(_) => unreachable!("`listen` takes them"),
             Said::Added(taken) => {
                 self.adding -= 1;
                 // It came too late for the last prompt, so it's one of its own.
@@ -1914,10 +1934,12 @@ fn listen(
 ) {
     let (mut ui, mut panel) = panel.into_inner();
     let mut refused = false;
+    let mut usage = None;
     for talk in &mut panel.talks {
         while let Some(said) = talk.chat.as_mut().and_then(Chat::next) {
             match said {
                 Said::Acts(act) => talk.judge(&mut ui.tree, act, &known),
+                Said::Usage(now) => usage = Some(now),
                 said => {
                     refused |= matches!(said, Said::SignedOut);
                     talk.hear(&mut ui.tree, said);
@@ -1943,13 +1965,16 @@ fn listen(
             });
         }
     }
+    if let Some(usage) = usage {
+        panel.usage = usage;
+    }
     if refused {
         panel.sign_in.refused();
     }
     panel.rest();
 }
 
-/// Finds out whether the person is signed in when they open the chat, and when they sign in.
+/// Finds out whether the person is signed in when they open the chat, and when they sign in or out.
 fn sign_in(
     mut panel: Single<&mut Panel>,
     agent: Res<Agent>,
@@ -1961,8 +1986,12 @@ fn sign_in(
         panel.sign_in.check(agent.auth);
     }
     if panel.sign_in.poll() {
-        // The agents that run started without an account.
+        // The agents that run started without this account.
         let panel = &mut **panel;
+        panel.usage.clear();
+        if panel.sign_in.signed_in() {
+            panel.sign_in.check(agent.auth);
+        }
         for talk in &mut panel.talks {
             panel.ending.end(talk.chat.take());
             if !talk.talked {
@@ -2107,6 +2136,25 @@ fn show(
         e.hidden = panel.model.is_none();
         if let Some((_, model)) = &panel.model {
             e.value = Value::Text(model.clone());
+        }
+    });
+    let context = panel.context.filter(|(_, size)| *size > 0);
+    set("context", &|e| {
+        e.hidden = context.is_none();
+        if let Some((used, size)) = context {
+            let percent = (used * 100 / size).to_string();
+            e.text = Text::context_used.fill(&[("percent", &percent)]);
+            e.tooltip = format!("{}k / {}k", used / 1000, size / 1000);
+        }
+    });
+    let most = panel.usage.iter().map(|(_, used)| *used).reduce(f64::max);
+    set("usage", &|e| {
+        e.hidden = most.is_none();
+        if let Some(most) = most {
+            e.text = Text::usage_used.fill(&[("percent", &format!("{most:.0}"))]);
+            let limits = panel.usage.iter();
+            let limits = limits.map(|(name, used)| format!("{name}: {used:.0}%"));
+            e.tooltip = limits.collect::<Vec<_>>().join("\n");
         }
     });
     let working = panel.working;
@@ -2639,6 +2687,37 @@ mod tests {
             run_until(&mut app, |panel| !panel.working);
             assert!(said(&mut app).contains(&"hello".to_string()));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_settings_say_who_is_signed_in_and_sign_them_out() {
+        let mut app = chatting(false);
+        let auth: fn(&[&str]) -> Option<Child> = |arguments| {
+            let said = r#"{"loggedIn": true, "email": "a@b.c"}"#;
+            let mut command = std::process::Command::new("echo");
+            let status = arguments == ["status"];
+            let command = command.arg(if status { said } else { "" });
+            command.stdout(std::process::Stdio::piped()).spawn().ok()
+        };
+        app.world_mut().resource_mut::<Agent>().auth = auth;
+        app.world_mut().resource_mut::<OpenSheet>().0 = Some(Sheet::Settings);
+        run_until(&mut app, |panel| panel.sign_in.account.is_some());
+        app.update();
+        let mut settings = (app.world_mut())
+            .query_filtered::<(Entity, &UiRoot), With<crate::settings_screen::SettingsScreen>>();
+        let (root, ui) = settings.single(app.world()).unwrap();
+        let shown = |id| ui.tree.element(find(&ui.tree, id));
+        assert_eq!(shown("account_note").text, "a@b.c");
+        assert!(shown("account_plan").hidden && !shown("account_leave").hidden);
+        let element = find(&ui.tree, "account_leave");
+        let kind = EventKind::Activate;
+        app.world_mut().write_message(Event {
+            root,
+            element,
+            kind,
+        });
+        run_until(&mut app, |panel| panel.sign_in.needed());
     }
 
     #[test]
