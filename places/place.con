@@ -17,4 +17,5 @@ portals = [
     (target = "materials/transmission#home", name = "transmission", center = (8.0, 1.0, 2.0), size = (1.5, 2.0), yaw = -90.0)
     (target = "materials/unlit#home", name = "unlit", center = (8.0, 1.0, 5.0), size = (1.5, 2.0), yaw = -90.0)
     (target = "materials/volume#home", name = "volume", center = (8.0, 1.0, 8.0), size = (1.5, 2.0), yaw = -90.0)
+    (target = "round-the-year#home", name = "round-the-year", center = (0.0, 1.0, 8.0), size = (1.5, 2.0), yaw = 180.0)
 ]
