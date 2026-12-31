@@ -92,7 +92,7 @@ fn spawn(mut commands: Commands) {
             ("back_to_place", Text::back_to_place),
             ("settings", Text::settings),
             ("chat", Text::chat),
-            ("portals", Text::menu_travel_mode),
+            ("portals", Text::menu_portal_mode),
             ("mode", Text::browser_mode),
             ("quit", Text::quit),
         ],
@@ -546,7 +546,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn travel_mode_switches_and_keeps_the_menu_open() {
+    fn portal_mode_switches_and_keeps_the_menu_open() {
         let mut app = exploring(true);
         escape(&mut app);
         let was = app.world().resource::<EnterOpens>().0;

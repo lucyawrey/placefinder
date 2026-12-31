@@ -130,7 +130,7 @@ texts! {
     menu,
     menu_hint,
     back_to_place,
-    menu_travel_mode,
+    menu_portal_mode,
     quit,
     load_failed,
     try_again,
