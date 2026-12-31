@@ -4,9 +4,9 @@ scene = "scene.gltf"
 capture_mouse = true
 spawn = (center = (0.0, 0.0, 3.5))
 portals = [
-    (target = "meadow#home", name = "meadow", center = (0.0, 1.0, -6.0), size = (1.5, 2.0))
-    (target = "collision-test#home", name = "collision-test", center = (4.0, 1.0, -6.0), size = (1.5, 2.0))
-    (target = "ui-test", name = "ui-test", center = (-4.0, 1.0, -6.0), size = (1.5, 2.0))
+    (target = "meadow#home", name = "meadow", center = (0.0, 1.0, -8.0), size = (1.5, 2.0))
+    (target = "collision-test#home", name = "collision-test", center = (4.0, 1.0, -8.0), size = (1.5, 2.0))
+    (target = "ui-test", name = "ui-test", center = (-4.0, 1.0, -8.0), size = (1.5, 2.0))
     (target = "materials/anisotropy#home", name = "anisotropy", center = (-8.0, 1.0, -4.0), size = (1.5, 2.0), yaw = 90.0)
     (target = "materials/clearcoat#home", name = "clearcoat", center = (-8.0, 1.0, -1.0), size = (1.5, 2.0), yaw = 90.0)
     (target = "materials/emissive-strength#home", name = "emissive-strength", center = (-8.0, 1.0, 2.0), size = (1.5, 2.0), yaw = 90.0)
@@ -17,4 +17,5 @@ portals = [
     (target = "materials/transmission#home", name = "transmission", center = (8.0, 1.0, 2.0), size = (1.5, 2.0), yaw = -90.0)
     (target = "materials/unlit#home", name = "unlit", center = (8.0, 1.0, 5.0), size = (1.5, 2.0), yaw = -90.0)
     (target = "materials/volume#home", name = "volume", center = (8.0, 1.0, 8.0), size = (1.5, 2.0), yaw = -90.0)
+    (target = "round-the-year#home", name = "round-the-year", center = (0.0, 1.0, 8.0), size = (1.5, 2.0), yaw = 180.0)
 ]
