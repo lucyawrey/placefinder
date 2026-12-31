@@ -25,7 +25,7 @@ impl Plugin for MouseCapturePlugin {
 #[derive(Message)]
 pub struct Capture;
 
-fn grab_cursor(
+pub fn grab_cursor(
     status: Res<Status>,
     mouse: Res<ButtonInput<MouseButton>>,
     keys: Res<ButtonInput<KeyCode>>,

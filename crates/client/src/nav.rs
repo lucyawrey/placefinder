@@ -1,6 +1,7 @@
 use bevy::input_focus::InputFocus;
 use bevy::prelude::*;
 use bevy::text::EditableText;
+use bevy::ui_widgets::MenuItem;
 use place::{Address, Text};
 use ui::{Color as Token, Drawn, Element, Event, EventKind, IconName, Id, Tree, UiRoot, Value};
 
@@ -13,6 +14,7 @@ use crate::portals::PlaceNames;
 use crate::recents::{self, Frames, Shelves};
 use crate::reorder::{Reorder, ReorderPlugin, Shown};
 use crate::settings::{EnterOpens, Home};
+use crate::sheets;
 use crate::suggestions::{ADDRESS, Ask, LONGEST_NAME, Suggestion, Suggestions, pick, short};
 
 /// The ways to go somewhere that the top bar and the Escape menu share: back, forward and Home,
@@ -28,7 +30,17 @@ impl Plugin for NavPlugin {
             .init_resource::<EnterOpens>()
             .add_plugins((recents::RecentsPlugin, ChoicesPlugin, ReorderPlugin))
             .init_resource::<WasFocused>()
-            .add_systems(Update, (leave_input, pick, act, show, move_line).chain())
+            .add_systems(
+                Update,
+                (
+                    leave_input.before(sheets::close),
+                    pick,
+                    act,
+                    show,
+                    move_line,
+                )
+                    .chain(),
+            )
             .add_systems(Last, note_focus);
     }
 }
@@ -56,22 +68,30 @@ fn note_focus(
     }
 }
 
-/// Escape in a text input only ends typing, and an address's error with it. Bevy takes the input's
-/// focus before any system sees the key.
+/// On a text input that Escape doesn't only end typing in, but closes the sheet it's on.
+#[derive(Component)]
+pub struct EscapeCloses;
+
+/// Escape in a text input only ends typing, and an address's error with it, and in a select's list
+/// only closes the list. Bevy takes their focus before any system sees the key.
 fn leave_input(
     was: Res<WasFocused>,
-    inputs: Query<(), With<EditableText>>,
+    inputs: Query<(), (With<EditableText>, Without<EscapeCloses>)>,
+    items: Query<(), With<MenuItem>>,
     navs: Query<(&Drawn, &Suggestions), With<Nav>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut focus: ResMut<InputFocus>,
     mut status: ResMut<Status>,
 ) {
-    let Some(input) = was.0.filter(|&was| inputs.contains(was)) else {
-        return;
-    };
     if !keys.just_pressed(KeyCode::Escape) {
         return;
     }
+    if was.0.is_some_and(|was| items.contains(was)) {
+        keys.clear_just_pressed(KeyCode::Escape);
+    }
+    let Some(input) = was.0.filter(|&was| inputs.contains(was)) else {
+        return;
+    };
     keys.clear_just_pressed(KeyCode::Escape);
     focus.clear();
     if navs.iter().any(|(drawn, list)| list.is_input(drawn, input)) {
@@ -150,6 +170,7 @@ pub fn read(path: &str, text: &str) -> Tree {
     let text = [
         ("{steps}", include_str!("steps.cml")),
         ("{address}", include_str!("address.cml")),
+        ("{app_buttons}", include_str!("app_buttons.cml")),
         ("{window_buttons}", include_str!("window_buttons.cml")),
         ("{choices}", include_str!("choices.cml")),
     ]

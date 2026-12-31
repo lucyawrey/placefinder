@@ -371,7 +371,12 @@ mod tests {
     fn player(app: &mut App) -> Vec3 {
         let scene = call(
             app,
-            app.world().resource::<super::super::McpPort>().0,
+            (app.world()
+                .resource::<super::super::Server>()
+                .running
+                .as_ref())
+            .unwrap()
+            .port,
             "inspect_scene",
             json!({}),
         );

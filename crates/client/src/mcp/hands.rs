@@ -19,6 +19,7 @@ use ui::{Screen, Shown};
 use super::screenshot::Offscreen;
 use super::{Inbox, Reply};
 use crate::places::Traveling;
+use crate::top_bar::Pieces;
 
 /// Lets agents use the UI, with a pointer of their own.
 pub struct HandsPlugin;
@@ -41,13 +42,21 @@ pub enum Request {
     Type { text: String, submit: bool },
 }
 
+pub struct Asked {
+    pub request: Request,
+    /// Whether the chat's own agent asks, which only gets the Place's page: it could answer its own
+    /// approvals otherwise.
+    pub chat: bool,
+    pub reply: Reply<Value>,
+}
+
 const HAND: PointerId = PointerId::Custom(Uuid::from_u128(0x6861_6e64));
 /// Frames until what a press or Enter sets off, such as a travel, has begun.
 const SETTLED: u32 = 4;
 
 #[derive(Resource, Default)]
 pub struct Hands {
-    waiting: VecDeque<(Request, Reply<Value>)>,
+    waiting: VecDeque<Asked>,
     acting: Option<Acting>,
 }
 
@@ -66,22 +75,23 @@ struct Acting {
 }
 
 fn act(
-    inbox: Res<Inbox<(Request, Reply<Value>)>>,
+    inbox: Res<Inbox<Asked>>,
     headset: Option<Res<XrState>>,
     mut hands: ResMut<Hands>,
     window: Single<(Entity, &Window), With<PrimaryWindow>>,
     offscreen: Query<(), With<Offscreen>>,
     mut screen: ParamSet<(Screen, Query<&mut EditableText>)>,
+    own: Query<(), With<Pieces>>,
     focus: Res<InputFocus>,
     mut pointer: MessageWriter<PointerInput>,
     mut keys: MessageWriter<KeyboardInput>,
 ) {
     let headset = session_running(headset);
-    for (request, reply) in inbox.0.lock().unwrap().try_iter() {
+    for asked in inbox.0.lock().unwrap().try_iter() {
         if headset {
-            _ = reply.send(Err(Text::mcp_headset.get().into()));
+            _ = asked.reply.send(Err(Text::mcp_headset.get().into()));
         } else {
-            hands.waiting.push_back((request, reply));
+            hands.waiting.push_back(asked);
         }
     }
     let mut send = |location: &Location, action| {
@@ -102,9 +112,28 @@ fn act(
     if !offscreen.is_empty() {
         return;
     }
-    let Some((request, reply)) = hands.waiting.pop_front() else {
+    let Some(Asked {
+        request,
+        chat,
+        reply,
+    }) = hands.waiting.pop_front()
+    else {
         return;
     };
+    let off_limits = |shown: &Shown| chat && own.contains(shown.root);
+    let refused = match &request {
+        Request::List => false,
+        Request::Press(at) | Request::Scroll { at, .. } => {
+            screen.p0().at(*at).as_ref().is_some_and(off_limits)
+        }
+        Request::Type { .. } => {
+            (screen.p0().elements().iter()).any(|shown| shown.focused && off_limits(shown))
+        }
+    };
+    if refused {
+        _ = reply.send(Err(Text::mcp_own_ui.get().into()));
+        return;
+    }
     let (window, scale) = (window.0, window.1.scale_factor());
     let location = |at: Vec2| Location {
         target: NormalizedRenderTarget::Window(
@@ -118,7 +147,9 @@ fn act(
     let mut hit = |at| json!({ "hit": screen.p0().at(at).map(describe) });
     let (answer, pressed) = match request {
         Request::List => {
-            let elements: Vec<Value> = screen.p0().elements().into_iter().map(describe).collect();
+            let elements = screen.p0().elements().into_iter();
+            let elements = elements.filter(|shown| !off_limits(shown)).map(describe);
+            let elements: Vec<Value> = elements.collect();
             _ = reply.send(Ok(json!({ "elements": elements })));
             return;
         }

@@ -50,6 +50,8 @@ struct Node {
 /// An element as it's shown now.
 #[derive(Clone, Debug)]
 pub struct Shown {
+    /// The one with the `UiRoot` it's in.
+    pub root: Entity,
     /// Empty if the element has none.
     pub id: String,
     pub role: Role,
@@ -113,6 +115,7 @@ impl Screen<'_, '_> {
                     == Some((root, id))
         });
         Some(Shown {
+            root,
             id: element.id.clone(),
             role,
             words: label(&ui.tree, id),

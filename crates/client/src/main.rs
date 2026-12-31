@@ -6,6 +6,8 @@ mod added_portals;
 mod bookmarks;
 mod bookmarks_screen;
 mod bridge;
+#[cfg(feature = "agent-chat")]
+mod chat;
 mod choices;
 mod controllers;
 mod cuts;
@@ -49,15 +51,19 @@ mod vr_ui;
 mod window_mode;
 
 use bevy::asset::AssetMetaCheck;
+use bevy::audio::AudioPlugin;
+use bevy::gilrs::GilrsPlugin;
 use bevy::log::{DEFAULT_FILTER, LogPlugin};
 use bevy::prelude::*;
 use bevy::window::PresentMode;
+use bevy::winit::WinitPlugin;
 use bevy_mod_xr::session::XrState;
 
-/// `placefinder [--vr] [--mcp [port]] [open <address> | mcp [port]]`. With no command, opens the
+/// `placefinder [--vr] [--mcp [port]] [open <address> | mcp [port] | headless]`. With no command, opens the
 /// Placefinder prototype at the home Place, or `open` at the address, in a headset if `--vr` is
 /// given and serving the developer MCP if `--mcp` is. `mcp` runs the stdio bridge to a client's
-/// developer MCP instead.
+/// developer MCP instead. `headless` runs a client without a window that keeps nothing, with its
+/// developer MCP on its stdio, for agents to try Places in.
 fn main() {
     let launch = parse(std::env::args().skip(1)).unwrap_or_else(|e| {
         #[cfg(all(windows, not(debug_assertions)))]
@@ -65,6 +71,7 @@ fn main() {
         eprintln!("{e}");
         std::process::exit(1);
     });
+    let headless = launch == Launch::Headless;
     let (address, mcp_port, vr) = match launch {
         // Without attaching a console: the agent's pipes are its stdio, and attaching could
         // replace them.
@@ -74,18 +81,28 @@ fn main() {
             mcp_port,
             vr,
         } => (address, mcp_port, vr || settings::starts_in_vr()),
+        Launch::Headless => (None, None, false),
     };
     #[cfg(all(windows, not(debug_assertions)))]
-    attach_console();
+    if !headless {
+        attach_console();
+    }
 
     let mut app = App::new();
     source::register(&mut app);
-    if mcp_port.is_some() {
+    let has_mcp = mcp_port.is_some() || headless || cfg!(feature = "agent-chat");
+    if has_mcp {
         // Before `LogPlugin`, whose `custom_layer` reads it.
         app.init_resource::<mcp::Logs>();
     }
     let plugins = if vr {
         bevy_mod_openxr::add_xr_plugins(DefaultPlugins)
+    } else if headless {
+        DefaultPlugins
+            .build()
+            .disable::<WinitPlugin>()
+            .disable::<AudioPlugin>()
+            .disable::<GilrsPlugin>()
     } else {
         DefaultPlugins.build()
     };
@@ -112,7 +129,11 @@ fn main() {
             })
             .set(LogPlugin {
                 filter: format!("{DEFAULT_FILTER}rmcp=warn"),
-                custom_layer: log_file::layers,
+                custom_layer: if headless {
+                    mcp::log_layer
+                } else {
+                    log_file::layers
+                },
                 ..default()
             }),
     )
@@ -137,8 +158,18 @@ fn main() {
         app.add_plugins(vr::VrPlugin);
     }
     app.add_plugins(headset::HeadsetPlugin);
-    if let Some(port) = mcp_port {
-        app.add_plugins(mcp::McpPlugin { port });
+    #[cfg(feature = "agent-chat")]
+    if !headless {
+        app.add_plugins(chat::ChatPlugin);
+    }
+    if has_mcp {
+        app.add_plugins(mcp::McpPlugin { port: mcp_port });
+    }
+    if headless {
+        app.insert_resource(settings::ChatOn(false))
+            .add_plugins(mcp::HeadlessPlugin)
+            .run();
+        return;
     }
     // After `LogPlugin`, so a broken settings file is logged.
     let mut settings = settings::read();
@@ -150,10 +181,18 @@ fn main() {
     }
     app.insert_resource(history::History::read());
     app.insert_resource(bookmarks::Bookmarks::read());
+    #[cfg(feature = "agent-chat")]
+    app.insert_resource(chat::saved::Chats::read());
     app.insert_resource(settings.panels);
     app.insert_resource(settings.portals);
     app.insert_resource(settings.keybinds);
     app.insert_resource(settings.look_speed);
+    app.insert_resource(settings.chat_folder);
+    app.insert_resource(settings.chat_mode);
+    app.insert_resource(settings.chat_on);
+    if settings.external_mcp {
+        app.world_mut().resource_mut::<mcp::Server>().on = true;
+    }
     app.insert_resource(settings.saving);
     app.insert_resource(settings.enter);
     app.insert_resource(settings.immersive);
@@ -194,6 +233,8 @@ enum Launch {
     },
     /// The stdio bridge to the developer MCP on `port`.
     Bridge { port: u16, vr: bool },
+    /// A client without a window.
+    Headless,
 }
 
 /// Reads the arguments after the program's name. Flags can come anywhere; the first other word
@@ -240,6 +281,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
             },
             vr,
         },
+        Some("headless") => Launch::Headless,
         Some(other) => return Err(unknown(other)),
     };
     match words.next() {

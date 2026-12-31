@@ -8,10 +8,13 @@ use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::ui::IsDefaultUiCamera;
 use bevy::window::{PrimaryWindow, WindowOccluded};
+use ui::UiRoot;
 
 use super::scene::Scene;
-use super::{Reply, TIMEOUT};
+use super::{Headless, Reply, Shot, TIMEOUT};
+use crate::sheets::{OpenSheet, Sheet};
 use crate::sky;
+use crate::top_bar::Pieces;
 use crate::views::Viewer;
 
 /// What taking a screenshot needs.
@@ -23,6 +26,10 @@ pub struct View<'w, 's> {
     covered: Local<'s, bool>,
     images: ResMut<'w, Assets<Image>>,
     offscreen: Query<'w, 's, (Entity, &'static mut Offscreen)>,
+    /// Places' pages, which can be drawn without the app's own UI.
+    pages: Query<'w, 's, Entity, (With<UiRoot>, Without<Pieces>, Without<UiTargetCamera>)>,
+    sheet: Option<Res<'w, OpenSheet>>,
+    headless: Option<Res<'w, Headless>>,
     time: Res<'w, Time>,
 }
 
@@ -33,7 +40,7 @@ impl View<'_, '_> {
     pub fn screenshot(
         &mut self,
         commands: &mut Commands,
-        waiting: &mut VecDeque<Reply<Vec<u8>>>,
+        waiting: &mut VecDeque<Shot>,
         scene: &Scene,
         ui_busy: bool,
     ) {
@@ -47,26 +54,34 @@ impl View<'_, '_> {
         for (camera, mut offscreen) in &mut self.offscreen {
             if self.time.elapsed() - offscreen.spawned > TIMEOUT {
                 commands.entity(camera).despawn();
+                for &page in &offscreen.pages {
+                    commands.entity(page).try_remove::<UiTargetCamera>();
+                }
                 continue;
             }
             offscreen.frames += 1;
             if offscreen.frames < VIEWS_READY {
                 continue;
             }
-            let Some((image, reply)) = offscreen.capture.take() else {
+            let Some((target, reply)) = offscreen.capture.take() else {
                 continue;
             };
             let mut send = sender(reply);
-            commands.spawn(Screenshot::image(image)).observe(
+            let pages = std::mem::take(&mut offscreen.pages);
+            // Bevy finds what draws to the target by its scale too, which `Screenshot::image` sets to 1.
+            commands.spawn(Screenshot(target)).observe(
                 move |captured: On<ScreenshotCaptured>, mut commands: Commands| {
                     send(&captured);
                     // The UI goes back to the window's camera.
                     commands.entity(camera).try_despawn();
+                    for &page in &pages {
+                        commands.entity(page).try_remove::<UiTargetCamera>();
+                    }
                 },
             );
         }
         let mut borrowed = ui_busy || !self.offscreen.is_empty();
-        while !borrowed && let Some(reply) = waiting.pop_front() {
+        while !borrowed && let Some(Shot { chat, reply }) = waiting.pop_front() {
             let (Some((_, window)), Ok(eye)) = (window, scene.camera.single()) else {
                 _ = reply.send(Err(place::Text::mcp_no_view.get().into()));
                 continue;
@@ -75,14 +90,17 @@ impl View<'_, '_> {
                 _ = reply.send(Err(place::Text::mcp_minimized.get().into()));
                 continue;
             }
-            if !*self.covered {
+            // The Place's page is drawn without the chat, which leaves the window for a moment.
+            let clean = chat && self.sheet.as_ref().is_some_and(|s| s.is(Sheet::Chat));
+            if !*self.covered && !clean && self.headless.is_none() {
                 let mut send = sender(reply);
                 commands
                     .spawn(Screenshot::primary_window())
                     .observe(move |captured: On<ScreenshotCaptured>| send(&captured));
                 continue;
             }
-            // macOS doesn't draw a covered window, so a window capture would come back empty.
+            // macOS doesn't draw a covered window, so a window capture would come back empty, and
+            // without a window there's nothing to capture.
             // A camera following the player's renders into an image instead, borrowing the UI
             // while nobody can see the window.
             let image = self.images.add(Image::new_target_texture(
@@ -91,24 +109,36 @@ impl View<'_, '_> {
                 TextureFormat::Rgba8UnormSrgb,
                 None,
             ));
-            commands.spawn((
+            let pages = match clean {
+                true => self.pages.iter().collect(),
+                false => Vec::new(),
+            };
+            // The window's own scale, so the UI is drawn at the size it has there.
+            let target = RenderTarget::Image(ImageRenderTarget {
+                handle: image,
+                scale_factor: window.scale_factor(),
+            });
+            let mut camera = commands.spawn((
                 Viewer,
                 sky::camera(default()),
                 Projection::custom(PerspectiveProjection::default()),
-                // The window's own scale, so the UI is drawn at the size it has there.
-                RenderTarget::Image(ImageRenderTarget {
-                    handle: image.clone(),
-                    scale_factor: window.scale_factor(),
-                }),
+                target.clone(),
                 eye.compute_transform(),
                 scene.layers.single().cloned().unwrap_or_default(),
                 Offscreen {
                     spawned: self.time.elapsed(),
                     frames: 0,
-                    capture: Some((image, reply)),
+                    capture: Some((target, reply)),
+                    pages: pages.clone(),
                 },
-                IsDefaultUiCamera,
             ));
+            if !clean {
+                camera.insert(IsDefaultUiCamera);
+            }
+            let camera = camera.id();
+            for page in pages {
+                commands.entity(page).insert(UiTargetCamera(camera));
+            }
             borrowed = true;
         }
     }
@@ -120,7 +150,9 @@ pub struct Offscreen {
     spawned: Duration,
     frames: u32,
     /// What to capture and who asked, until it's captured.
-    capture: Option<(Handle<Image>, Reply<Vec<u8>>)>,
+    capture: Option<(RenderTarget, Reply<Vec<u8>>)>,
+    /// The pages it draws, which the window gets back.
+    pages: Vec<Entity>,
 }
 
 /// Frames until a new camera's Portal views draw: they're made in the frame after the camera is.

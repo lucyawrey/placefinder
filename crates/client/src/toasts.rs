@@ -8,6 +8,7 @@ use crate::nav::{change, find, read};
 use crate::panels::Panel;
 use crate::places::Arrived;
 use crate::settings::Immersive;
+use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::green_islands;
 use crate::top_bar::Pieces;
 use crate::window_mode::{self, IsImmersive};
@@ -18,6 +19,7 @@ pub struct ToastsPlugin;
 impl Plugin for ToastsPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<Toast>()
+            .init_resource::<OpenSheet>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
@@ -35,6 +37,10 @@ pub enum Toast {
     /// Opening the headset's menu, with the button it names.
     OpenPanel(&'static str),
     MovementLocked,
+    #[cfg_attr(not(feature = "agent-chat"), expect(dead_code))]
+    AgentDone,
+    #[cfg_attr(not(feature = "agent-chat"), expect(dead_code))]
+    AgentAsks,
     TeleportingLocked,
 }
 
@@ -43,6 +49,8 @@ impl Toast {
         match self {
             Toast::OpenMenu | Toast::OpenPanel(_) => Text::menu_hint,
             Toast::MovementLocked => Text::flying_locked,
+            Toast::AgentDone => Text::agent_done,
+            Toast::AgentAsks => Text::agent_asks,
             Toast::TeleportingLocked => Text::teleporting_locked,
         }
     }
@@ -52,7 +60,10 @@ impl Toast {
         match self {
             Toast::OpenMenu => Some("Esc"),
             Toast::OpenPanel(button) => Some(button),
-            Toast::MovementLocked | Toast::TeleportingLocked => None,
+            Toast::MovementLocked
+            | Toast::TeleportingLocked
+            | Toast::AgentDone
+            | Toast::AgentAsks => None,
         }
     }
 }
@@ -125,6 +136,7 @@ pub fn show(
     mut root: Single<&mut UiRoot, With<Toasts>>,
     immersive: IsImmersive,
     menu: Res<MenuOpen>,
+    sheet: Res<OpenSheet>,
     panel: Option<Res<Panel>>,
     time: Res<Time<Real>>,
     mut asked: MessageReader<Toast>,
@@ -138,6 +150,7 @@ pub fn show(
                 !immersive.in_headset() || panel.is_some_and(|panel| panel.shows_menu())
             }
             Toast::MovementLocked | Toast::TeleportingLocked => false,
+            Toast::AgentDone | Toast::AgentAsks => sheet.is(Sheet::Chat),
         };
         if done || *left <= 0.0 {
             *showing = None;

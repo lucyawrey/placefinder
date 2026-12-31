@@ -1,0 +1,5 @@
+<Box id="settings" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="settings_icon" icon=Settings2 font_size=Px(18.0)/></Box>
+<Box id="chat" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="chat_icon" icon=MessageSquare font_size=Px(18.0)/><Box id="chat_dot" position=Absolute top=Px(4.0) right=Px(4.0) width=Px(8.0) height=Px(8.0) background=Accent radius=Px(4.0)/></Box>
+<Box id="portals" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="portals_icon" icon=Portal font_size=Px(18.0)/></Box>
+<Box id="mode" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="mode_icon" icon=SquareChevronUp font_size=Px(18.0)/></Box>
+<Box id="switch_vr" pressable=true focusable=true quiet=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center><Icon id="switch_vr_icon" icon=Monitor font_size=Px(18.0)/></Box>

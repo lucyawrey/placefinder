@@ -12,8 +12,8 @@ use bevy::picking::hover::Hovered;
 use bevy::picking::pointer::{PointerButton, PointerId};
 use bevy::prelude::*;
 use bevy::text::{
-    EditableText, EditableTextSystems, FontSize, FontSource, FontWeight, LineHeight,
-    TextCursorStyle, TextEdit,
+    EditableText, EditableTextSystems, FontSize, FontSource, FontWeight, LineBreak, LineHeight,
+    TextCursorStyle, TextEdit, TextLayoutInfo,
 };
 use bevy::ui::{Checked, InteractionDisabled, OverrideClip, Pressed, UiSystems};
 use bevy::ui_widgets::popover::{Popover, PopoverAlign, PopoverPlacement, PopoverSide};
@@ -28,6 +28,7 @@ use crate::element::{
     self, Align, Direction, Element, Justify, Kind, Length, Position, Scroll, Space, Value,
 };
 use crate::icon;
+use crate::selection::{self, Selection};
 use crate::theme::Theme;
 use crate::tree::{Id, Tree};
 
@@ -46,12 +47,15 @@ impl Plugin for UiPlugin {
             .add_message::<Event>()
             .init_resource::<LastPress>()
             .init_resource::<Dragged>()
+            .init_resource::<Selection>()
+            .init_resource::<UiScale>()
             .add_systems(Startup, icon::load)
             .add_systems(
                 PostUpdate,
                 (
                     start,
                     read_typing,
+                    grow_inputs,
                     show_state,
                     draw,
                     show_focus,
@@ -66,6 +70,13 @@ impl Plugin for UiPlugin {
                     .before(VisibilitySystems::VisibilityPropagate),
             )
             .add_systems(PostUpdate, select_from_end.before(EditableTextSystems))
+            .add_systems(
+                PostUpdate,
+                (show_caret, (selection::drag, selection::highlight).chain())
+                    .after(UiSystems::PostLayout),
+            )
+            .add_observer(selection::press)
+            .add_observer(selection::copy)
             .add_observer(note_press)
             .add_observer(undo_press)
             .add_observer(right_click)
@@ -119,6 +130,18 @@ fn select_from_end(mut inputs: Query<&mut EditableText, With<SelectAllOnFocus>>)
         if let Some(at) = all {
             let backward = [TextEdit::TextEnd(false), TextEdit::TextStart(true)];
             input.pending_edits.splice(at..=at, backward);
+        }
+    }
+}
+
+/// Bevy scrolls to the caret as an input gets the focus, at the width it had until then. One that got
+/// wider with the focus would keep that offset, with the caret left of what shows.
+fn show_caret(mut inputs: Query<(&mut EditableText, &TextLayoutInfo)>) {
+    for (mut input, layout) in &mut inputs {
+        if let Some((_, caret)) = layout.cursor
+            && caret.min.x < input.viewport.offset.x
+        {
+            input.viewport.offset.x = caret.min.x.max(0.0);
         }
     }
 }
@@ -297,6 +320,7 @@ impl Shape {
             Shape::Select => {
                 let label = part(Node::default());
                 let popup = part(Node::default());
+                let icon = part(hidden());
                 let below = |side| PopoverPlacement {
                     side,
                     align: PopoverAlign::Start,
@@ -304,6 +328,7 @@ impl Shape {
                 };
                 commands.entity(popup).insert((
                     MenuPopup::default(),
+                    ScrollArea,
                     Visibility::Hidden,
                     GlobalZIndex(SELECT_LAYER),
                     OverrideClip,
@@ -312,7 +337,7 @@ impl Shape {
                         window_margin: theme.space(Space::S),
                     },
                 ));
-                vec![label, popup]
+                vec![label, popup, icon]
             }
         }
     }
@@ -320,6 +345,9 @@ impl Shape {
 
 /// A scrollbar's thickness, in pixels.
 const BAR: f32 = 8.0;
+
+/// How tall a select's open list gets before it scrolls, in pixels.
+const LONGEST_LIST: f32 = 300.0;
 
 /// A select's open list draws above all other UI.
 const SELECT_LAYER: i32 = 100;
@@ -602,6 +630,12 @@ fn draw_element(
         if words_inside {
             entity.insert(Text::new(element.text.clone()));
         }
+        if kind == Kind::Item {
+            entity.insert(TextLayout::no_wrap());
+        }
+        if element.break_words {
+            entity.insert(TextLayout::linebreak(LineBreak::WordOrCharacter));
+        }
         let fill = fill_look.shade(fill);
         let mut shadows = vec![];
         if element.shadow {
@@ -648,7 +682,11 @@ fn draw_element(
             let value = element.value.text().to_string();
             match current.text {
                 None => {
-                    entity.insert((EditableText::new(value), TextLayout::no_wrap()));
+                    let layout = match element.lines > 1 {
+                        true => TextLayout::linebreak(LineBreak::WordOrCharacter),
+                        false => TextLayout::no_wrap(),
+                    };
+                    entity.insert((EditableText::new(value), layout));
                 }
                 Some(shown) if !current.focused && shown != value => {
                     entity.entry::<EditableText>().and_modify(move |mut text| {
@@ -837,23 +875,9 @@ fn draw_parts(
             ));
         }
         Shape::Choice => {
-            let glyph = element.icon.map(|i| i.glyph());
-            let icon = match glyph {
-                Some(_) => Node::default(),
-                None => hidden(),
-            };
-            let (font, color) = words;
-            commands.entity(drawing.parts[0]).insert((
-                icon,
-                Text::new(glyph.unwrap_or_default()),
-                TextFont {
-                    font: FontSource::family(icon::FAMILY),
-                    weight: FontWeight::NORMAL,
-                    ..font.clone()
-                },
-                *color,
-                LineHeight::RelativeToFont(1.0),
-            ));
+            commands
+                .entity(drawing.parts[0])
+                .insert(icon_part(element, words));
             commands
                 .entity(drawing.parts[1])
                 .insert((Text::new(element.text.clone()), words.clone()));
@@ -862,11 +886,16 @@ fn draw_parts(
             commands
                 .entity(drawing.parts[0])
                 .insert((Text::new(chosen_text(tree, id)), words.clone()));
+            commands
+                .entity(drawing.parts[2])
+                .insert(icon_part(element, words));
             commands.entity(drawing.parts[1]).insert((
                 Node {
                     position_type: PositionType::Absolute,
                     flex_direction: FlexDirection::Column,
                     min_width: percent(100),
+                    max_height: px(LONGEST_LIST),
+                    overflow: Overflow::scroll_y(),
                     padding: match theme.rounded {
                         true => UiRect::all(px(theme.space(Space::Xs))),
                         false => UiRect::vertical(px(theme.space(Space::Xs))),
@@ -881,6 +910,22 @@ fn draw_parts(
         }
         Shape::Plain | Shape::Scroll(_) => {}
     }
+}
+
+/// The icon beside an element's text.
+fn icon_part(element: &Element, (font, color): &(TextFont, TextColor)) -> impl Bundle {
+    let glyph = element.icon.map(|i| i.glyph());
+    (
+        glyph.map_or(hidden(), |_| Node::default()),
+        Text::new(glyph.unwrap_or_default()),
+        TextFont {
+            font: FontSource::family(icon::FAMILY),
+            weight: FontWeight::NORMAL,
+            ..font.clone()
+        },
+        *color,
+        LineHeight::RelativeToFont(1.0),
+    )
 }
 
 fn hidden() -> Node {
@@ -1036,6 +1081,9 @@ fn node(element: &Element, theme: &Theme) -> Node {
         Kind::Toggle if element.text.is_empty() => (Direction::Horizontal, None, Align::Center),
         Kind::Toggle => (Direction::Horizontal, Some(Space::S), Align::Center),
         Kind::Select if element.row => (Direction::Horizontal, None, Align::Stretch),
+        Kind::Select if element.icon.is_some() => {
+            (Direction::Horizontal, Some(Space::Xs), Align::Center)
+        }
         _ => (Direction::Vertical, None, Align::Stretch),
     };
     let default_radius = match element.kind {
@@ -1109,7 +1157,20 @@ fn scroll_nodes(node: Node, scroll: Scroll) -> (Node, Node, Node) {
             MaxTrackSizingFunction::Fraction(1.0),
         )
     };
+    let edges = [node.top, node.bottom, node.left, node.right];
+    let fixed = node.position_type == PositionType::Absolute && !edges.contains(&Val::Auto);
+    let (position_type, edge) = match fixed {
+        true => (PositionType::Absolute, px(0)),
+        false => (PositionType::Relative, Val::Auto),
+    };
     let area = Node {
+        // The content can't change a size set by its edges. Taffy would still ask for the content's
+        // own size, in more ways than it remembers answers for, and lay it all out again each time.
+        position_type,
+        top: edge,
+        bottom: edge,
+        left: edge,
+        right: edge,
         overflow: match scroll {
             Scroll::Vertical => Overflow::scroll_y(),
             Scroll::Horizontal => Overflow::scroll_x(),
@@ -1210,6 +1271,24 @@ fn read_typing(
             element: draws.id,
             kind: EventKind::Change(value),
         });
+    }
+}
+
+/// Makes text inputs that wrap as tall as their text, up to their most lines.
+fn grow_inputs(roots: Query<&UiRoot>, mut inputs: Query<(&Draws, &mut EditableText)>) {
+    for (draws, mut input) in &mut inputs {
+        let most = match roots.get(draws.root) {
+            Ok(ui) if ui.tree.contains(draws.id) => ui.tree.element(draws.id).lines,
+            _ => continue,
+        };
+        // It has no layout in the frame after a change.
+        let Some(lines) = input.editor().try_layout().map(|layout| layout.len()) else {
+            continue;
+        };
+        let lines = Some(lines.clamp(1, most.max(1) as usize) as f32);
+        if input.visible_lines != lines {
+            input.visible_lines = lines;
+        }
     }
 }
 
@@ -1580,15 +1659,24 @@ fn activate(
 
 fn submit(
     input: On<FocusedInput<KeyboardInput>>,
-    inputs: Query<(&Draws, &EditableText)>,
+    keys: Res<ButtonInput<KeyCode>>,
+    roots: Query<&UiRoot>,
+    mut inputs: Query<(&Draws, &mut EditableText)>,
     mut events: MessageWriter<Event>,
 ) {
     let key = &input.input;
     if key.state.is_pressed()
         && !key.repeat
         && key.key_code == KeyCode::Enter
-        && let Ok((draws, typed)) = inputs.get(input.focused_entity)
+        && let Ok((draws, mut typed)) = inputs.get_mut(input.focused_entity)
+        // Enter then picks what an input method offers.
+        && !typed.is_composing()
     {
+        let wraps = (roots.get(draws.root)).is_ok_and(|ui| ui.tree.element(draws.id).lines > 1);
+        if wraps && keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) {
+            typed.queue_edit(TextEdit::Insert("\n".into()));
+            return;
+        }
         events.write(Event {
             root: draws.root,
             element: draws.id,

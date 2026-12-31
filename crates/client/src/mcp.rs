@@ -1,4 +1,5 @@
 mod hands;
+mod headless;
 mod moves;
 mod scene;
 mod screenshot;
@@ -6,9 +7,11 @@ mod screenshot;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use base64::Engine;
+use bevy::ecs::system::SystemParam;
 use bevy::log::BoxedLayer;
 use bevy::log::tracing::field::{Field, Visit};
 use bevy::log::tracing::{Event, Subscriber};
@@ -27,9 +30,16 @@ use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, Stream
 use rmcp::{tool, tool_router};
 use tokio::sync::oneshot;
 
+use crate::added_portals::{OpenPortal, Opened};
+use crate::bookmarks::Bookmarks;
+use crate::history::{History, Named};
 use crate::loading::Loading;
-use crate::places::{Status, Travel, Traveling};
-use hands::{Hands, HandsPlugin};
+use crate::places::{DropPlaces, Sites, Status, Travel, Traveling};
+use crate::portals::Portal;
+use crate::settings::Home;
+pub use hands::Hands;
+use hands::HandsPlugin;
+pub use headless::{Headless, HeadlessPlugin};
 use moves::{MovesPlugin, Target};
 use scene::Scene;
 use screenshot::View;
@@ -38,43 +48,115 @@ pub const PORT: u16 = 7414;
 const KEPT_LINES: usize = 1000;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Serves the developer MCP on `127.0.0.1:<port>`; port 0 picks a free one.
+/// Serves the developer MCP on `127.0.0.1` while `Server` is on.
 pub struct McpPlugin {
-    pub port: u16,
+    /// The port to serve it on from the start; 0 picks a free one. `None` leaves it off.
+    pub port: Option<u16>,
 }
 
-/// The port the MCP server listens on, for tests that ask for a free one.
-#[cfg(test)]
+/// The developer MCP's server.
 #[derive(Resource)]
-pub(crate) struct McpPort(pub u16);
+pub struct Server {
+    pub on: bool,
+    /// Why it couldn't start last.
+    pub problem: Option<String>,
+    port: u16,
+    tools: Tools,
+    running: Option<Running>,
+}
+
+struct Running {
+    port: u16,
+    stop: oneshot::Sender<()>,
+    thread: JoinHandle<()>,
+    /// How the app ran without an agent.
+    before: WinitSettings,
+}
+
+impl Server {
+    /// Where agents reach it while it runs.
+    pub fn address(&self) -> Option<String> {
+        let port = self.running.as_ref()?.port;
+        Some(format!("http://127.0.0.1:{port}/mcp"))
+    }
+
+    /// The tools for the chat's own agent, which leave the app's own UI alone.
+    #[cfg(feature = "agent-chat")]
+    pub fn for_chat(&self) -> Tools {
+        Tools {
+            chat: true,
+            ..self.tools.clone()
+        }
+    }
+
+    fn start(&mut self, winit: &mut WinitSettings) -> Result<(), String> {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", self.port))
+            .and_then(|l| l.set_nonblocking(true).map(|_| l))
+            .map_err(|e| {
+                let slots: [(&str, &dyn std::fmt::Display); 2] =
+                    [("port", &self.port), ("error", &e)];
+                Text::mcp_listen_failed.fill(&slots)
+            })?;
+        let port = listener.local_addr().unwrap().port();
+        let (stop, stopped) = oneshot::channel();
+        let tools = self.tools.clone();
+        let thread = std::thread::spawn(move || serve_http(listener, port, tools, stopped));
+        // Agents drive the client from another window, so it keeps running unfocused.
+        let before = std::mem::replace(winit, WinitSettings::continuous());
+        self.running = Some(Running {
+            port,
+            stop,
+            thread,
+            before,
+        });
+        info!("serving the developer MCP at http://127.0.0.1:{port}/mcp");
+        Ok(())
+    }
+}
+
+/// Starts or stops the server when it's turned on or off.
+fn serve(mut server: ResMut<Server>, mut winit: ResMut<WinitSettings>) {
+    if server.on == server.running.is_some() {
+        return;
+    }
+    if let Some(running) = server.running.take() {
+        _ = running.stop.send(());
+        // Its port is free again once it ends.
+        _ = running.thread.join();
+        *winit = running.before;
+    } else {
+        server.problem = server.start(&mut winit).err();
+        server.on = server.problem.is_none();
+    }
+}
 
 impl Plugin for McpPlugin {
     fn build(&self, app: &mut App) {
-        // Bound here rather than on the server thread, so a taken port stops the client at
-        // startup instead of failing silently.
-        let listener = std::net::TcpListener::bind(("127.0.0.1", self.port))
-            .and_then(|l| l.set_nonblocking(true).map(|_| l))
-            .unwrap_or_else(|e| {
-                let slots: [(&str, &dyn std::fmt::Display); 2] =
-                    [("port", &self.port), ("error", &e)];
-                eprintln!("{}", Text::mcp_listen_failed.fill(&slots));
-                std::process::exit(1);
-            });
-        let port = listener.local_addr().unwrap().port();
         let tools = Tools {
             requests: channel(app),
             moves: channel(app),
             hands: channel(app),
+            chat: false,
             logs: app.world_mut().get_resource_or_init::<Logs>().clone(),
         };
-        std::thread::spawn(move || serve_http(listener, port, tools));
-        info!("serving the developer MCP at http://127.0.0.1:{port}/mcp");
-        #[cfg(test)]
-        app.insert_resource(McpPort(port));
-        app.add_plugins((MovesPlugin, HandsPlugin))
-            // Agents drive the client from another window, so it keeps running unfocused.
-            .insert_resource(WinitSettings::continuous())
-            .add_systems(Update, answer.before(Traveling));
+        let mut server = Server {
+            on: self.port.is_some(),
+            problem: None,
+            port: self.port.unwrap_or(PORT),
+            tools,
+            running: None,
+        };
+        let mut winit = app.world_mut().get_resource_or_init::<WinitSettings>();
+        // A taken port stops a client launched with the MCP, instead of failing silently.
+        if server.on
+            && let Err(e) = server.start(&mut winit)
+        {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        app.insert_resource(server)
+            .add_plugins((MovesPlugin, HandsPlugin))
+            .add_systems(Update, (serve, answer.before(Traveling)));
     }
 }
 
@@ -85,7 +167,12 @@ fn channel<T: Send + 'static>(app: &mut App) -> mpsc::Sender<T> {
     sender
 }
 
-fn serve_http(listener: std::net::TcpListener, port: u16, tools: Tools) {
+fn serve_http(
+    listener: std::net::TcpListener,
+    port: u16,
+    tools: Tools,
+    stopped: oneshot::Receiver<()>,
+) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -104,9 +191,11 @@ fn serve_http(listener: std::net::TcpListener, port: u16, tools: Tools) {
             config,
         );
         let listener = tokio::net::TcpListener::from_std(listener).unwrap();
-        axum::serve(listener, axum::Router::new().nest_service("/mcp", service))
-            .await
-            .unwrap();
+        let served = axum::serve(listener, axum::Router::new().nest_service("/mcp", service));
+        tokio::select! {
+            ended = served => ended.unwrap(),
+            _ = stopped => {}
+        }
     });
 }
 
@@ -115,26 +204,38 @@ type Reply<T> = oneshot::Sender<Result<T, String>>;
 
 enum Request {
     Load(String, Reply<String>),
+    Portal(String, Reply<String>),
+    Drop(Reply<Value>),
+    Places(Reply<Value>),
     Inspect(Reply<Value>),
-    Screenshot(Reply<Vec<u8>>),
+    Screenshot(Shot),
+}
+
+/// A screenshot someone waits for.
+pub struct Shot {
+    /// Whether to leave out the chat, while it's open.
+    chat: bool,
+    reply: Reply<Vec<u8>>,
 }
 
 #[derive(Resource)]
 struct Inbox<T: Send + 'static>(Mutex<mpsc::Receiver<T>>);
 
 #[derive(Clone)]
-struct Tools {
+pub struct Tools {
     requests: mpsc::Sender<Request>,
     moves: mpsc::Sender<(moves::Request, Reply<Value>)>,
-    hands: mpsc::Sender<(hands::Request, Reply<Value>)>,
+    hands: mpsc::Sender<hands::Asked>,
+    /// Whether they're for the chat's own agent.
+    chat: bool,
     logs: Logs,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(crate = "rmcp::serde")]
 #[schemars(crate = "rmcp::schemars")]
-struct LoadPlace {
-    /// A Place folder path, a `.con` or `.json` manifest path, or a `place://` address.
+struct AnAddress {
+    /// A Place's absolute folder path, a `.con` or `.json` manifest path, or a `place://` address.
     address: String,
 }
 
@@ -217,11 +318,11 @@ struct TypeText {
 #[tool_router(server_handler)]
 impl Tools {
     #[tool(
-        description = "Travel to a Place and wait until it has loaded and can be seen. Returns the Place's address, or why it failed to load; on failure the current Place stays."
+        description = "Travel to a Place and wait until it has loaded and can be seen. Returns the Place's address, or why it failed to load; on failure the current Place stays. The current Place's own address loads it again from its files, and so do the Places its Portals lead to."
     )]
     async fn load_place(
         &self,
-        Parameters(LoadPlace { address }): Parameters<LoadPlace>,
+        Parameters(AnAddress { address }): Parameters<AnAddress>,
     ) -> CallToolResult {
         match self
             .ask(&self.requests, |reply| Request::Load(address, reply))
@@ -230,6 +331,47 @@ impl Tools {
             Ok(address) => CallToolResult::success(vec![ContentBlock::text(address)]),
             Err(e) => failure(e),
         }
+    }
+
+    #[tool(
+        description = "Open a Portal to a Place in front of the player, who can look through it and walk in. It replaces the last one opened this way. Returns the Place's address, or why there's no Portal, such as no room for one. Doesn't wait for the Place to load: `inspect_scene` tells how that goes."
+    )]
+    async fn open_portal(
+        &self,
+        Parameters(AnAddress { address }): Parameters<AnAddress>,
+    ) -> CallToolResult {
+        match self
+            .ask(&self.requests, |reply| Request::Portal(address, reply))
+            .await
+        {
+            Ok(address) => CallToolResult::success(vec![ContentBlock::text(address)]),
+            Err(e) => failure(e),
+        }
+    }
+
+    #[tool(
+        description = "Drop every Place that's loaded beside the current one, so each loads again from its files when it's next near or visited."
+    )]
+    async fn drop_loaded_places(&self) -> CallToolResult {
+        structured(self.ask(&self.requests, Request::Drop).await)
+    }
+
+    #[tool(
+        description = "List the Places the person knows, each with its address and name: `home`, their `bookmarks` in their own order, and the `recent` ones, latest first. There's no wider directory of Places."
+    )]
+    async fn list_places(&self) -> CallToolResult {
+        structured(self.ask(&self.requests, Request::Places).await)
+    }
+
+    #[tool(
+        description = "Read the schemas of the files a Place is made of, for the version of Placefinder that's running: `place.con`, and the `.cml` file of a page. Read them before writing either."
+    )]
+    async fn read_formats(&self) -> CallToolResult {
+        let place = include_str!("../../place/src/place.check");
+        let page = include_str!("../../ui/src/ui.check");
+        let theme = include_str!("../../ui/src/theme.check");
+        let text = format!("# place.con\n{place}\n# A page's .cml\n{page}\n# Its theme\n{theme}");
+        CallToolResult::success(vec![ContentBlock::text(text)])
     }
 
     #[tool(
@@ -260,7 +402,11 @@ impl Tools {
         description = "Take a screenshot of the client's window (the player's view, with the address bar and any UI) as a PNG image."
     )]
     async fn screenshot(&self) -> CallToolResult {
-        match self.ask(&self.requests, Request::Screenshot).await {
+        let shot = |reply| {
+            let chat = self.chat;
+            Request::Screenshot(Shot { chat, reply })
+        };
+        match self.ask(&self.requests, shot).await {
             Ok(png) => CallToolResult::success(vec![ContentBlock::image(
                 base64::engine::general_purpose::STANDARD.encode(png),
                 "image/png",
@@ -357,7 +503,13 @@ impl Tools {
     }
 
     async fn hands(&self, request: hands::Request) -> CallToolResult {
-        structured(self.ask(&self.hands, |reply| (request, reply)).await)
+        let chat = self.chat;
+        let asked = |reply| hands::Asked {
+            request,
+            chat,
+            reply,
+        };
+        structured(self.ask(&self.hands, asked).await)
     }
 
     /// Sends a request to the Bevy app and waits for its answer.
@@ -401,10 +553,18 @@ fn answer(
     mut commands: Commands,
     inbox: Res<Inbox<Request>>,
     mut loads: Local<Vec<(String, Reply<String>)>>,
-    mut screenshots: Local<VecDeque<Reply<Vec<u8>>>>,
+    mut opens: Local<Vec<(String, Reply<String>)>>,
+    mut screenshots: Local<VecDeque<Shot>>,
     status: Res<Status>,
     loading: Res<Loading>,
-    mut travel: MessageWriter<Travel>,
+    (mut travel, mut open, mut drop, mut sites): (
+        MessageWriter<Travel>,
+        MessageWriter<OpenPortal>,
+        MessageWriter<DropPlaces>,
+        Option<ResMut<Sites>>,
+    ),
+    opened: Query<&Portal, Added<Opened>>,
+    known: Known,
     scene: Scene,
     hands: Res<Hands>,
     mut view: View,
@@ -415,20 +575,100 @@ fn answer(
             None => loads.push((address, reply)),
         }
     }
+    for (target, reply) in std::mem::take(&mut *opens) {
+        match opening(&status, &opened, &target) {
+            Some(result) => _ = reply.send(result),
+            None => opens.push((target, reply)),
+        }
+    }
     for request in inbox.0.lock().unwrap().try_iter() {
         match request {
             Request::Load(target, reply) => match Address::parse(&target) {
                 Ok(address) => {
+                    // The chat has asked by now, where it has to.
+                    if let Some(sites) = &mut sites {
+                        sites.allow(&address);
+                    }
                     travel.write(Travel::to(target));
                     loads.push((address.to_string(), reply));
                 }
                 Err(e) => _ = reply.send(Err(e.to_string())),
             },
+            Request::Portal(target, reply) => match &status.current {
+                Some(current) if current.manifest.spawn.is_some() => {
+                    if let Some(sites) = &mut sites
+                        && let Ok(address) = current.address.resolve(&target)
+                    {
+                        sites.allow(&address);
+                    }
+                    open.write(OpenPortal(target.clone()));
+                    opens.push((target, reply));
+                }
+                _ => _ = reply.send(Err(Text::mcp_no_portals_here.get().into())),
+            },
+            Request::Drop(reply) => {
+                drop.write(DropPlaces);
+                _ = reply.send(Ok(json!({})));
+            }
+            Request::Places(reply) => _ = reply.send(Ok(known.list())),
             Request::Inspect(reply) => _ = reply.send(Ok(scene.inspect(&status))),
-            Request::Screenshot(reply) => screenshots.push_back(reply),
+            Request::Screenshot(shot) => screenshots.push_back(shot),
         }
     }
     view.screenshot(&mut commands, &mut screenshots, &scene, hands.busy());
+}
+
+/// The Places the person knows.
+#[derive(SystemParam)]
+pub struct Known<'w> {
+    home: Option<Res<'w, Home>>,
+    bookmarks: Option<Res<'w, Bookmarks>>,
+    history: Option<Res<'w, History>>,
+}
+
+impl Known<'_> {
+    fn list(&self) -> Value {
+        let named = |it: &Named| json!({ "address": it.address.to_string(), "name": it.name });
+        json!({
+            "home": self.home.as_ref().map(|home| &home.0),
+            "bookmarks": self.bookmarks().iter().map(named).collect::<Vec<_>>(),
+            "recent": self.recent().iter().map(named).collect::<Vec<_>>(),
+        })
+    }
+
+    fn bookmarks(&self) -> &[Named] {
+        self.bookmarks.as_ref().map_or(&[], |it| it.list())
+    }
+
+    fn recent(&self) -> &[Named] {
+        self.history.as_ref().map_or(&[], |it| it.recent())
+    }
+
+    #[cfg(feature = "agent-chat")]
+    pub fn has(&self, address: &Address) -> bool {
+        let same = |other: &Address| other.without_fragment() == address.without_fragment();
+        let home = self.home.as_ref().and_then(|h| Address::parse(&h.0).ok());
+        home.is_some_and(|home| same(&home))
+            || (self.bookmarks().iter().chain(self.recent())).any(|it| same(&it.address))
+    }
+}
+
+/// How opening a Portal ended, checked from the frame after it was asked for. `None` until then.
+fn opening(
+    status: &Status,
+    opened: &Query<&Portal, Added<Opened>>,
+    target: &str,
+) -> Option<Result<String, String>> {
+    if status.no_room.as_deref() == Some(target) {
+        return Some(Err(Text::mcp_no_room.get().into()));
+    }
+    let address = match Address::parse(target) {
+        Ok(address) => address.to_string(),
+        Err(e) => return Some(Err(e.to_string())),
+    };
+    (opened.iter())
+        .any(|portal| portal.target == address)
+        .then_some(Ok(address))
 }
 
 /// How a load the MCP asked for ended, checked after the travel systems have seen its
@@ -500,7 +740,6 @@ pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::OnceLock;
-    use std::thread::JoinHandle;
     use std::time::Instant;
 
     use bevy::log::tracing_subscriber::Registry;
@@ -542,10 +781,16 @@ pub(crate) mod tests {
                     HistoryPlugin,
                     TopBarPlugin,
                     FramePlugin,
-                    McpPlugin { port: 0 },
+                    McpPlugin { port: Some(0) },
                 ));
         });
-        let port = app.world().resource::<McpPort>().0;
+        let port = app
+            .world()
+            .resource::<Server>()
+            .running
+            .as_ref()
+            .unwrap()
+            .port;
         (app, port)
     }
 
@@ -650,6 +895,25 @@ pub(crate) mod tests {
             text(&unparsable),
             Address::parse("place:///x").unwrap_err().to_string()
         );
+    }
+
+    #[test]
+    fn turning_the_server_off_frees_its_port_and_a_taken_port_keeps_it_off() {
+        let (mut app, port) = mcp_app();
+        let turn = |app: &mut App, on: bool| {
+            let mut server = app.world_mut().resource_mut::<Server>();
+            (server.on, server.port) = (on, port);
+            app.update();
+            let server = app.world().resource::<Server>();
+            (server.on, server.problem.is_some())
+        };
+        assert_eq!(turn(&mut app, false), (false, false));
+        let taken = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        assert_eq!(turn(&mut app, true), (false, true));
+        drop(taken);
+        assert_eq!(turn(&mut app, true), (true, false));
+        let scene = call(&mut app, port, "inspect_scene", json!({}));
+        assert_eq!(scene["isError"], false);
     }
 
     #[test]

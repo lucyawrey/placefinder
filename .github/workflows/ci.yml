@@ -30,4 +30,6 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      - run: cargo clippy -p client --features agent-chat --all-targets -- -D warnings
+      - run: cargo test -p client --features agent-chat
       - run: cargo build -p place --target wasm32-unknown-unknown

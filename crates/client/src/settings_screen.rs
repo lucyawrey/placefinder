@@ -9,18 +9,20 @@ use crate::frame::Fullscreen;
 use crate::history::History;
 use crate::keybinds::{Action, Input, Keybind, Keybinds, just_pressed, shortcuts};
 use crate::last_place::LastPlace;
+use crate::mcp::Server;
 use crate::menu::{Menu, MenuOpen};
 use crate::nav::{change, find};
-use crate::places::Status;
+use crate::places::{DropPlaces, Status};
 use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
-    EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances, Saving, Seated,
-    SmoothTurning, VrMovement, VrPreview,
+    ChatFolder, ChatMode, ChatOn, EnterOpens, Home, Immersive, LookSpeed, PanelSizes,
+    PortalDistances, Saving, Seated, SmoothTurning, VrMovement, VrPreview, shown_folder,
+    typed_folder,
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
-use crate::top_bar::TopBar;
+use crate::window_mode::Buttons;
 
 /// The settings, on a sheet over the dimmed Place, drawn by the UI system from
 /// `settings_screen.cml`.
@@ -39,6 +41,9 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<SmoothTurning>()
             .init_resource::<Seated>()
             .init_resource::<LookSpeed>()
+            .init_resource::<ChatFolder>()
+            .init_resource::<ChatMode>()
+            .init_resource::<ChatOn>()
             .init_resource::<MenuOpen>()
             .add_message::<Fullscreen>()
             .add_systems(Startup, spawn)
@@ -74,11 +79,12 @@ fn start_at_top(
 /// How many of the address's characters fit in a suggestion without a name.
 const LONGEST_ADDRESS: usize = 35;
 /// Each group's id, and its name.
-const GROUPS: [(&str, Text); 4] = [
+const GROUPS: [(&str, Text); 5] = [
     ("general", Text::settings_general),
     ("movement", Text::settings_movement),
     ("controls", Text::settings_controls),
     ("vr", Text::settings_vr),
+    ("ai", Text::settings_ai),
 ];
 
 #[derive(Component, Default)]
@@ -97,6 +103,10 @@ pub struct SettingsScreen {
     editing: bool,
     /// What's wrong with the home address typed.
     bad_home: Option<String>,
+    /// Whether the chat's folder has focus.
+    editing_folder: bool,
+    /// Whether the folder typed isn't there.
+    bad_folder: bool,
     /// The profile of the controller picked to list the buttons of, in place of the one in use.
     controller: Option<String>,
 }
@@ -157,9 +167,24 @@ fn read() -> Tree {
         ("forward_label", Text::forward),
         ("reload_label", Text::reload),
         ("fullscreen_label", Text::fullscreen),
+        ("chat_label", Text::chat),
+        ("chat_folder_label", Text::default_chat_folder),
+        ("chat_mode_label", Text::default_chat_mode),
+        ("ai_chat", Text::turn_chat_on),
+        ("external_mcp", Text::external_mcp),
+        ("drop_places_text", Text::drop_places),
+        ("account_label", Text::account),
+        ("account_plan_text", Text::sign_in_plan),
+        ("account_console_text", Text::sign_in_console),
+        ("account_cancel_text", Text::sign_in_cancel),
+        ("account_leave_text", Text::sign_out),
     ] {
         let id = find(&tree, id);
         tree.update(id, |e| e.text = text.get().into());
+    }
+    for id in ["chat_row", "to_ai"] {
+        let row = find(&tree, id);
+        tree.update(row, |e| e.hidden = !cfg!(feature = "agent-chat"));
     }
     tree
 }
@@ -244,7 +269,7 @@ fn homes(status: &Status, history: &History, home: &str) -> Vec<Suggestion> {
 /// Starts the app again in VR or on the desktop when asked, where the player is.
 fn restart(
     mut events: MessageReader<Event>,
-    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<TopBar>, With<Menu>)>>,
+    roots: Query<&UiRoot, Or<(With<SettingsScreen>, With<Buttons>, With<Menu>)>>,
     status: Res<Status>,
     last: Res<LastPlace>,
     restart: Res<Restart>,
@@ -279,6 +304,12 @@ fn act(
     mut focus: ResMut<InputFocus>,
     mut player: Single<&mut Player>,
     mut home: ResMut<Home>,
+    (mut folder, mut chat_mode, mut chat_on, mut mcp): (
+        ResMut<ChatFolder>,
+        ResMut<ChatMode>,
+        ResMut<ChatOn>,
+        Option<ResMut<Server>>,
+    ),
     mut last: ResMut<LastPlace>,
     mut enter: ResMut<EnterOpens>,
     (mut immersive, mut preview, mut moving, mut smooth, mut seated, mut look, mut binds): (
@@ -293,10 +324,13 @@ fn act(
     mut distances: ResMut<PortalDistances>,
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
+    mut drop_places: MessageWriter<DropPlaces>,
 ) {
     let (root, ui, drawn, mut screen, list) = screen.into_inner();
     let typed_home = find(&ui.tree, "home");
     let mut new_home = None;
+    let typed_path = find(&ui.tree, "chat_folder");
+    let mut new_folder = None;
     let group = GROUPS[screen.group].0;
     screen.resetting =
         screen.resetting && drawn.entity(find(&ui.tree, &format!("reset_{group}"))) == focus.get();
@@ -309,6 +343,16 @@ fn act(
                 preview.0 = *on;
                 saving.flag(id, *on);
             }
+            EventKind::Change(Value::Bool(on)) if id == "ai_chat" => {
+                chat_on.0 = *on;
+                saving.flag(id, *on);
+            }
+            EventKind::Change(Value::Bool(on)) if id == "external_mcp" => {
+                if let Some(mcp) = &mut mcp {
+                    mcp.on = *on;
+                }
+                saving.flag(id, *on);
+            }
             EventKind::Change(Value::Bool(on)) if id == "seated" => {
                 seated.0 = *on;
                 saving.flag(id, *on);
@@ -319,6 +363,13 @@ fn act(
             EventKind::Change(Value::Bool(on)) => {
                 last.turn(*on);
                 saving.flag(id, *on);
+            }
+            EventKind::Change(value) if id == "chat_mode" => {
+                let chosen = ChatMode::ALL.iter().find(|(_, id, _)| *id == value.text());
+                if let Some((name, _, chosen)) = chosen {
+                    *chat_mode = *chosen;
+                    saving.choice(id, name);
+                }
             }
             EventKind::Change(value) if id == "moving" => {
                 let chosen = VrMovement::ALL
@@ -340,6 +391,8 @@ fn act(
                 enter.turn(value.text() == "open", &mut saving);
             }
             EventKind::Change(_) if id == "home" => screen.bad_home = None,
+            EventKind::Change(_) if id == "chat_folder" => screen.bad_folder = false,
+            EventKind::Submit(text) if id == "chat_folder" => new_folder = Some(&**text),
             EventKind::Submit(text) => {
                 if list.picked().is_some() {
                     focus.clear();
@@ -369,6 +422,9 @@ fn act(
             EventKind::Activate if id.starts_with("reset_") => {
                 screen.reset = screen.resetting;
                 screen.resetting = !screen.resetting;
+            }
+            EventKind::Activate if id == "drop_places" => {
+                drop_places.write(DropPlaces);
             }
             EventKind::Activate => match id {
                 _ if key_buttons().any(|(.., button)| button == id) => {
@@ -407,6 +463,16 @@ fn act(
                     "portal_load_distance",
                     "opened_portal_distance",
                 ]);
+            }
+            "ai" => {
+                *folder = ChatFolder::default();
+                *chat_mode = ChatMode::default();
+                *chat_on = ChatOn::default();
+                screen.bad_folder = false;
+                if let Some(mcp) = &mut mcp {
+                    mcp.on = false;
+                }
+                fields.extend(["chat_folder", "chat_mode", "ai_chat", "external_mcp"]);
             }
             "controls" => {
                 *binds = Keybinds::default();
@@ -449,6 +515,24 @@ fn act(
             Err(e) => screen.bad_home = Some(e.to_string()),
         }
     }
+    let editing_folder = drawn
+        .entity(typed_path)
+        .is_some_and(|e| focus.get() == Some(e));
+    if screen.editing_folder && !editing_folder {
+        new_folder = new_folder.or(Some(ui.tree.element(typed_path).value.text()));
+    }
+    screen.editing_folder = editing_folder;
+    if let Some(text) = new_folder {
+        let typed = typed_folder(text).map(ChatFolder);
+        screen.bad_folder = typed.is_none();
+        if let Some(typed) = typed.filter(|typed| *typed != *folder) {
+            match typed == ChatFolder::default() {
+                true => saving.forget(&["chat_folder"]),
+                false => saving.text("chat_folder", &typed.0.to_string_lossy()),
+            }
+            *folder = typed;
+        }
+    }
     if editing && !list.shown.is_empty() && keys.just_pressed(KeyCode::Escape) {
         // It only closes the list this time.
         keys.clear_just_pressed(KeyCode::Escape);
@@ -464,6 +548,12 @@ fn show(
     player: Single<&Player>,
     binds: Res<Keybinds>,
     home: Res<Home>,
+    (folder, chat_mode, chat_on, mcp): (
+        Res<ChatFolder>,
+        Res<ChatMode>,
+        Res<ChatOn>,
+        Option<Res<Server>>,
+    ),
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
@@ -477,8 +567,7 @@ fn show(
     distances: Res<PortalDistances>,
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
-    headset: Option<Res<XrState>>,
-    controllers: Query<&Controller>,
+    (headset, controllers): (Option<Res<XrState>>, Query<&Controller>),
 ) {
     let in_vr = in_vr(headset.as_ref().map(Res::clone));
     let (mut ui, mut screen, mut list) = screen.into_inner();
@@ -643,6 +732,19 @@ fn show(
             e.value = Value::Text(home.0.clone());
         }
     });
+    set("ai_chat", &|e| e.checked = chat_on.0);
+    set("chat_mode", &|e| {
+        e.value = Value::Text(chat_mode.id().into())
+    });
+    let address = mcp.as_ref().and_then(|mcp| mcp.address());
+    set("external_mcp", &|e| {
+        e.checked = mcp.as_ref().is_some_and(|mcp| mcp.on);
+    });
+    set("chat_folder", &|e| {
+        if !screen.editing_folder && !screen.bad_folder {
+            e.value = Value::Text(shown_folder(&folder.0));
+        }
+    });
     let typed = tree.element(find(tree, "home")).value.text();
     let offered = match screen.editing && typed == home.0 {
         true => homes(&status, &history, &home.0),
@@ -654,6 +756,11 @@ fn show(
         change(tree, id, to);
     };
     let (note, color) = match GROUPS[screen.group].0 {
+        "ai" if screen.bad_folder => (Text::chat_folder_missing.get(), Token::Danger),
+        "ai" => match mcp.as_ref().and_then(|mcp| mcp.problem.as_deref()) {
+            Some(problem) => (problem, Token::Danger),
+            None => (address.as_deref().unwrap_or_default(), Token::Muted),
+        },
         "general" => (
             screen.bad_home.as_deref().unwrap_or_default(),
             Token::Danger,
@@ -705,7 +812,8 @@ mod tests {
     use crate::history::HistoryPlugin;
     use crate::places::tests::{add_walking, app_with, example, tap, travel};
     use crate::sheets::SheetsPlugin;
-    use crate::top_bar::TopBarPlugin;
+    use crate::top_bar::{TopBar, TopBarPlugin};
+    use crate::window_mode::Corner;
 
     fn opened(place: &str) -> App {
         let mut app = app_with(|app| {
@@ -813,7 +921,7 @@ mod tests {
                 assert_eq!(hidden, vr.is_none(), "{headset:?}");
             }
             let Some(vr) = vr else { continue };
-            for send_on in [send_on::<TopBar>, send_on::<Menu>] {
+            for send_on in [send_on::<TopBar>, send_on::<Corner>, send_on::<Menu>] {
                 send_on(&mut app, "switch_vr", EventKind::Activate);
                 assert_eq!(
                     crate::parse(restart.try_recv().unwrap()),
@@ -944,6 +1052,14 @@ mod tests {
     }
 
     #[test]
+    fn loaded_places_are_dropped_with_a_button() {
+        let mut app = opened("");
+        send(&mut app, "drop_places", EventKind::Activate);
+        let asked = app.world().resource::<Messages<DropPlaces>>();
+        assert_eq!(asked.len(), 1);
+    }
+
+    #[test]
     fn immersive_mode_is_a_setting_and_has_a_key() {
         let mut app = opened("");
         let on = |app: &App| app.world().resource::<Immersive>().0;
@@ -1033,6 +1149,18 @@ mod tests {
         let (ui, drawn) = bars.single(app.world()).unwrap();
         let address = drawn.entity(find(&ui.tree, "address"));
         assert_eq!(app.world().resource::<InputFocus>().get(), address);
+    }
+
+    #[test]
+    fn a_chat_folder_that_isnt_there_isnt_kept() {
+        let mut app = opened("");
+        let folder = |app: &App| app.world().resource::<ChatFolder>().0.clone();
+        let here = std::env::current_dir().unwrap();
+        let typed = |path: &std::path::Path| EventKind::Submit(path.to_str().unwrap().into());
+        send(&mut app, "chat_folder", typed(&here));
+        assert_eq!(folder(&app), here);
+        send(&mut app, "chat_folder", typed(&here.join("missing")));
+        assert_eq!(folder(&app), here);
     }
 
     #[test]

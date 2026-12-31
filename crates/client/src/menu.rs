@@ -11,9 +11,10 @@ use crate::nav::{Nav, change, find, read};
 use crate::places::{Arrived, Status};
 use crate::recents::Shelves;
 use crate::restart::SwitchVr;
+use crate::settings::ChatOn;
 use crate::sheets::{OpenSheet, dim};
 use crate::theme::green_islands;
-use crate::top_bar::{ADDRESS_WIDTH, BOTTOM, Over, Pieces};
+use crate::top_bar::{self, ADDRESS_WIDTH, BOTTOM, Over, Pieces};
 use crate::window_mode::{self, IsImmersive, fullscreen_icon, fullscreen_text, is_fullscreen};
 
 /// The menu that Escape opens over the dimmed Place in immersive mode, drawn by the UI system
@@ -25,6 +26,8 @@ impl Plugin for MenuPlugin {
         app.add_message::<CloseMenu>()
             .add_message::<Capture>()
             .init_resource::<MenuOpen>()
+            .init_resource::<BelowMenu>()
+            .init_resource::<ChatOn>()
             .init_resource::<Loading>()
             .add_systems(Startup, spawn)
             .add_systems(
@@ -37,6 +40,10 @@ impl Plugin for MenuPlugin {
 /// A sheet opened from the menu covers it, and goes back to it.
 #[derive(Resource, Default)]
 pub struct MenuOpen(pub bool);
+
+/// Whether something shows at the window's bottom, below the menu.
+#[derive(Resource, Default, PartialEq)]
+pub struct BelowMenu(pub bool);
 
 /// Asks to go from the menu back to the Place.
 #[derive(Message)]
@@ -65,10 +72,11 @@ const CARD: f32 = 104.0;
 const BESIDE_IN_PIECE: f32 = 132.0;
 const AROUND_SHELVES: f32 = 34.0;
 /// The least height of a window with room for both shelves, and for one, in logical pixels.
-const ROOM_FOR_SHELVES: f32 = 610.0;
+const ROOM_FOR_SHELVES: f32 = 600.0;
 const ROOM_FOR_SHELF: f32 = 430.0;
-/// The room the window's buttons take from the window's right edge, in logical pixels.
-const WINDOW_BUTTONS: f32 = 260.0;
+/// The room the buttons at the top right take from the window's right edge, in logical pixels,
+/// without those for the chat and VR.
+const TOP_RIGHT: f32 = 260.0;
 
 fn spawn(mut commands: Commands) {
     let mut tree = read("menu.cml", include_str!("menu.cml"));
@@ -133,7 +141,7 @@ pub fn fill(tree: &mut Tree, buttons: &[(&str, Text)]) {
 
 /// Opens the menu with Escape, and closes it with Escape, a click beside its pieces, or once the
 /// player got where they asked to go. In a Place that captures the mouse, it's open whenever the mouse is free.
-fn keep(
+pub fn keep(
     immersive: IsImmersive,
     sheet: Res<OpenSheet>,
     status: Res<Status>,
@@ -191,6 +199,8 @@ fn show(
     menu: Res<MenuOpen>,
     sheet: Res<OpenSheet>,
     switch_vr: SwitchVr,
+    chat_on: Res<ChatOn>,
+    below: Res<BelowMenu>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let (mut ui, mut node, mut background, mut shelves) = screen.into_inner();
@@ -210,8 +220,11 @@ fn show(
     };
     let address = (window.width() - BESIDE_ADDRESS).clamp(0.0, ADDRESS_WIDTH);
     let width = address + BESIDE_IN_PIECE;
-    let under_buttons = window.width() < width + 2.0 * WINDOW_BUTTONS;
-    let height = window.height() - if under_buttons { 2.0 * BOTTOM } else { 0.0 };
+    let more = usize::from(switch_vr.shows()) + usize::from(chat_on.0);
+    let top_right = TOP_RIGHT + more as f32 * top_bar::BUTTON;
+    let under_buttons = window.width() < width + 2.0 * top_right;
+    let beside = under_buttons || below.0;
+    let height = window.height() - if beside { 2.0 * BOTTOM } else { 0.0 };
     set("menu_cards", &|e| {
         e.width = Some(ui::Length::Px(width));
         e.hidden = height < ROOM_FOR_SHELF;
@@ -271,6 +284,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::added_portals::AddedPortalsPlugin;
     use crate::frame::FramePlugin;
+    use crate::headset::Connected;
     use crate::history::HistoryPlugin;
     use crate::keybinds::{Action, Keybind, Keybinds};
     use crate::mouse_capture::MouseCapturePlugin;
@@ -284,6 +298,10 @@ pub(crate) mod tests {
 
     /// An app in a Place that captures the mouse, with it captured.
     pub(crate) fn exploring(immersive: bool) -> App {
+        exploring_with(immersive, |_| {})
+    }
+
+    pub(crate) fn exploring_with(immersive: bool, setup: impl FnOnce(&mut App)) -> App {
         let mut app = app_with(|app| {
             add_walking(app);
             app.insert_resource(Immersive(immersive)).add_plugins((
@@ -294,6 +312,7 @@ pub(crate) mod tests {
                 FramePlugin,
                 MouseCapturePlugin,
             ));
+            setup(app);
         });
         travel(&mut app, &example(""));
         app.update();
@@ -454,18 +473,32 @@ pub(crate) mod tests {
         assert!(app.world().resource::<MenuOpen>().0);
     }
 
-    #[test]
-    fn a_click_on_the_address_reaches_it_level_with_the_window_buttons() {
-        let mut app = exploring(true);
+    fn resize(app: &mut App, width: f32, height: f32) {
         let mut windows = app.world_mut().query::<(Entity, &mut Window)>();
         let (window, mut resized) = windows.single_mut(app.world_mut()).unwrap();
-        let (width, height) = (1280.0, ROOM_FOR_SHELF);
         resized.resolution.set(width, height);
         app.world_mut().write_message(WindowResized {
             window,
             width,
             height,
         });
+    }
+
+    #[test]
+    fn both_shelves_show_at_the_windows_first_size_with_every_button_at_the_top_right() {
+        let mut app = exploring(true);
+        app.insert_resource(Connected(true));
+        app.insert_resource(ChatOn(true));
+        resize(&mut app, 1280.0, 720.0);
+        escape(&mut app);
+        let mut menus = app.world_mut().query_filtered::<&Shelves, With<Menu>>();
+        assert!(!menus.single(app.world()).unwrap().low);
+    }
+
+    #[test]
+    fn a_click_on_the_address_reaches_it_level_with_the_window_buttons() {
+        let mut app = exploring(true);
+        resize(&mut app, 1280.0, ROOM_FOR_SHELF);
         escape(&mut app);
         let address = click_on(&mut app, "address");
         assert_eq!(app.world().resource::<InputFocus>().get(), Some(address));

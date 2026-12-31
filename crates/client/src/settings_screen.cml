@@ -8,6 +8,7 @@
       <Box id="to_movement" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(44.0) radius=Px(22.0)><Box width=Px(4.0)/><Icon id="movement_icon" icon=Navigation font_size=Px(18.0)/><Text id="movement_name"/></Box>
       <Box id="to_controls" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(44.0) radius=Px(22.0)><Box width=Px(4.0)/><Icon id="controls_icon" icon=Keyboard font_size=Px(18.0)/><Text id="controls_name"/></Box>
       <Box id="to_vr" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(44.0) radius=Px(22.0)><Box width=Px(4.0)/><Icon id="vr_icon" icon=RectangleGoggles font_size=Px(18.0)/><Text id="vr_name"/></Box>
+      <Box id="to_ai" pressable=true focusable=true quiet=true direction=Horizontal align=Center gap=M height=Px(44.0) radius=Px(22.0)><Box width=Px(4.0)/><Icon id="ai_icon" icon=MessageSquare font_size=Px(18.0)/><Text id="ai_name"/></Box>
       <Box grow=true/>
       <Text id="problem" color=Danger font_size=S/>
     </Box>
@@ -171,6 +172,16 @@
                   <Box id="fullscreen_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="fullscreen_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
                 </Box>
               </Box>
+              <Box id="chat_row">
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="chat_label"/>
+                <Box direction=Horizontal gap=S>
+                  <Box id="chat_key" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="chat_key_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                  <Box id="chat_key_2" pressable=true focusable=true direction=Horizontal height=Px(32.0) align=Center background=Background border=Px(1.0) border_color=Line radius=Px(16.0)><Box width=Px(11.0)/><Text id="chat_key_2_shown" font=Mono font_size=S/><Box width=Px(11.0)/></Box>
+                </Box>
+              </Box>
+              </Box>
               </Box><Box width=Px(16.0)/></Box>
               <Box direction=Horizontal align=Center height=Px(44.0)><Box width=Px(16.0)/><Text id="fixed_keys_label" bold=true/></Box>
               <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
@@ -243,6 +254,7 @@
                 <Box direction=Horizontal align=Center><Slider id="opened_portal_distance" width=Px(280.0) min=1.5 max=5.0 step=0.5/><Box width=Px(56.0) align=End><Text id="opened_portal_distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
               </Box>
               </Box><Box width=Px(16.0)/></Box>
+              <Box id="drop_places" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="drop_places_text"/></Box>
               <Box id="reset_general" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="reset_general_text"/></Box>
             </Box>
             <Box id="vr" gap=S>
@@ -341,6 +353,48 @@
               </Box>
               </Box><Box width=Px(16.0)/></Box>
               <Box id="reset_vr" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="reset_vr_text"/></Box>
+            </Box>
+            <Box id="ai" gap=S>
+              <Box direction=Horizontal background=Raised radius=Px(20.0)><Box width=Px(16.0)/><Box grow=true>
+              <Toggle id="ai_chat" justify=Between height=Px(56.0)/>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="chat_folder_label"/>
+                <Box direction=Horizontal align=Center width=Px(380.0) height=Px(32.0) background=Background radius=Px(16.0)>
+                  <Box width=Px(8.0)/>
+                  <TextInput id="chat_folder" grow=true background=Clear color=Rgb(203,208,196) font=Mono font_size=S/>
+                  <Box width=Px(8.0)/>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="chat_mode_label"/>
+                <Box width=Px(232.0) height=Px(36.0) justify=Center background=Background border=Px(1.0) border_color=Line radius=Px(18.0)>
+                  <Box position=Absolute right=Px(12.0) top=Px(9.0)><Icon icon=ChevronDown color=Muted font_size=Px(16.0)/></Box>
+                  <Select id="chat_mode" width=Px(230.0) background=Clear>
+                    <Item value="default" text="Manual"/>
+                    <Item value="acceptEdits" text="Accept edits"/>
+                    <Item value="plan" text="Plan"/>
+                    <Item value="auto" text="Auto"/>
+                  </Select>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Toggle id="external_mcp" justify=Between height=Px(56.0)/>
+              <Box id="account" hidden=true>
+              <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Box><Text id="account_label"/><Text id="account_note" color=Muted font_size=S/></Box>
+                <Box direction=Horizontal gap=S>
+                  <Box id="account_plan" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(36.0) background=Background border=Px(1.0) border_color=Line radius=Px(18.0)><Box width=Px(12.0)/><Text id="account_plan_text" font_size=S/><Box width=Px(12.0)/></Box>
+                  <Box id="account_console" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(36.0) background=Background border=Px(1.0) border_color=Line radius=Px(18.0)><Box width=Px(12.0)/><Text id="account_console_text" font_size=S/><Box width=Px(12.0)/></Box>
+                  <Box id="account_cancel" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(36.0) background=Background border=Px(1.0) border_color=Line radius=Px(18.0)><Box width=Px(12.0)/><Text id="account_cancel_text" font_size=S/><Box width=Px(12.0)/></Box>
+                  <Box id="account_leave" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(36.0) background=Background border=Px(1.0) border_color=Line radius=Px(18.0)><Box width=Px(12.0)/><Text id="account_leave_text" font_size=S/><Box width=Px(12.0)/></Box>
+                </Box>
+              </Box>
+              </Box>
+              </Box><Box width=Px(16.0)/></Box>
+              <Box id="reset_ai" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="reset_ai_text"/></Box>
             </Box>
           </Box>
           <Box width=Px(2.0)/>

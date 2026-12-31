@@ -49,6 +49,83 @@ struct File {
     settings_key: Option<String>,
     immersive_key: Option<String>,
     fullscreen_key: Option<String>,
+    chat_key: Option<String>,
+    chat_folder: Option<PathBuf>,
+    chat_mode: ChatMode,
+    ai_chat: bool,
+    external_mcp: bool,
+}
+
+/// Whether the agent chat is on. It never is in a build without it.
+#[derive(Resource)]
+pub struct ChatOn(pub bool);
+
+#[cfg_attr(not(feature = "agent-chat"), expect(clippy::derivable_impls))]
+impl Default for ChatOn {
+    fn default() -> Self {
+        ChatOn(cfg!(feature = "agent-chat"))
+    }
+}
+
+/// The folder that holds the person's own Places, where the agent chat works.
+#[derive(Resource, Debug, PartialEq)]
+pub struct ChatFolder(pub PathBuf);
+
+impl Default for ChatFolder {
+    fn default() -> Self {
+        ChatFolder(home_folder().join("Placefinder"))
+    }
+}
+
+/// What the agent may do without asking, in a conversation that's opened.
+#[derive(Resource, Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+pub enum ChatMode {
+    Manual,
+    AcceptEdits,
+    Plan,
+    #[default]
+    Auto,
+}
+
+impl ChatMode {
+    /// Each with its name in the settings file and the agent's own name for it.
+    pub const ALL: [(&str, &str, ChatMode); 4] = [
+        ("Manual", "default", ChatMode::Manual),
+        ("AcceptEdits", "acceptEdits", ChatMode::AcceptEdits),
+        ("Plan", "plan", ChatMode::Plan),
+        ("Auto", "auto", ChatMode::Auto),
+    ];
+
+    pub fn id(self) -> &'static str {
+        ChatMode::ALL.iter().find(|(.., m)| *m == self).unwrap().1
+    }
+}
+
+fn home_folder() -> PathBuf {
+    std::env::home_dir().unwrap_or_default()
+}
+
+/// The folder a typed path means: `~` is the home folder, and nothing is `ChatFolder`'s default.
+/// `None` if it isn't there.
+pub fn typed_folder(text: &str) -> Option<PathBuf> {
+    let default = ChatFolder::default().0;
+    let text = text.trim();
+    let path = match text.strip_prefix('~') {
+        _ if text.is_empty() => return Some(default),
+        Some("") => home_folder(),
+        Some(rest) if rest.starts_with(std::path::is_separator) => home_folder().join(&rest[1..]),
+        _ => text.into(),
+    };
+    (path.is_absolute() && (path.is_dir() || path == default)).then_some(path)
+}
+
+/// The folder's path, from the home folder if it's in it.
+pub fn shown_folder(folder: &Path) -> String {
+    let path = match folder.strip_prefix(home_folder()) {
+        Ok(inside) => Path::new("~").join(inside),
+        Err(_) => folder.into(),
+    };
+    path.display().to_string()
 }
 
 /// The address the Home button goes to.
@@ -159,6 +236,11 @@ pub struct Settings {
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
     pub look_speed: LookSpeed,
+    pub chat_folder: ChatFolder,
+    pub chat_mode: ChatMode,
+    pub chat_on: ChatOn,
+    /// Whether to serve the developer MCP without being launched with it.
+    pub external_mcp: bool,
     pub saving: Saving,
 }
 
@@ -426,6 +508,12 @@ fn from_file(file: File, path: &Path) -> Settings {
         vr: file.vr,
         immersive: Immersive(file.immersive),
         vr_preview: VrPreview(file.vr_preview),
+        chat_folder: file
+            .chat_folder
+            .map_or_else(ChatFolder::default, ChatFolder),
+        chat_mode: file.chat_mode,
+        chat_on: ChatOn(file.ai_chat && cfg!(feature = "agent-chat")),
+        external_mcp: file.external_mcp && cfg!(feature = "agent-chat"),
         vr_movement: file.vr_movement,
         smooth_turning: SmoothTurning(file.smooth_turning),
         seated: Seated(file.seated),
@@ -450,6 +538,7 @@ fn from_file(file: File, path: &Path) -> Settings {
                 file.settings_key,
                 file.immersive_key,
                 file.fullscreen_key,
+                file.chat_key,
             ],
             path,
         ),
@@ -607,6 +696,17 @@ mod tests {
             ),
             "// Mine\nfly_key = \"G\"\n  home = \"C:\\\\a\" // work\nmenu_panel_width = 0.9"
         );
+    }
+
+    #[test]
+    fn the_chats_mode_is_auto_until_another_is_saved() {
+        let mut saving = settings_from("chat-mode", None).saving;
+        assert_eq!(settings_from("chat-auto", None).chat_mode, ChatMode::Auto);
+        for (name, _, mode) in ChatMode::ALL {
+            saving.choice("chat_mode", name);
+            assert_eq!(saving.problem, None);
+            assert_eq!(read_from(saving.path.as_ref().unwrap()).chat_mode, mode);
+        }
     }
 
     #[test]

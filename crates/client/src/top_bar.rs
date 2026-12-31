@@ -1,20 +1,20 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy::ui::UiGlobalTransform;
+use bevy::ui::{CalculatedClip, UiGlobalTransform};
 use bevy::window::PrimaryWindow;
 use place::Text;
 use ui::{Drawn, Element, IconName, Id, Kind, Tree, UiRoot};
 
 use crate::frame::edge;
-use crate::nav::{Nav, NavPlugin, change, find, read, set_tooltips};
+use crate::nav::{Nav, NavPlugin, change, find, read};
 use crate::player::{Mode, Player};
 use crate::recents::Shelves;
 use crate::restart::SwitchVr;
-use crate::settings::EnterOpens;
-use crate::sheets::{OpenSheet, Sheet};
+use crate::settings::ChatOn;
+use crate::sheets::OpenSheet;
 use crate::theme::{ThemeFonts, green_islands};
 use crate::vr_ui::PanelMenu;
-use crate::window_mode::{Buttons, IsImmersive, WindowModePlugin, show_on};
+use crate::window_mode::{Buttons, IsImmersive, WindowModePlugin};
 
 /// The floating bar over the Place, drawn by the UI system from `top_bar.cml`.
 pub struct TopBarPlugin;
@@ -24,6 +24,7 @@ impl Plugin for TopBarPlugin {
         app.add_plugins((NavPlugin, WindowModePlugin))
             .init_resource::<ThemeFonts>()
             .init_resource::<OpenSheet>()
+            .init_resource::<ChatOn>()
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
@@ -53,7 +54,7 @@ pub struct TopBar;
 pub const ADDRESS_WIDTH: f32 = 560.0;
 const BESIDE_ADDRESS: f32 = 436.0;
 const BADGE: f32 = 90.0;
-const BUTTON: f32 = 32.0;
+pub const BUTTON: f32 = 32.0;
 /// A Place's card under the address, in logical pixels.
 const CARD: f32 = 104.0;
 /// How much narrower the shelves are than the address they drop down from, in logical pixels.
@@ -63,14 +64,6 @@ fn spawn(mut commands: Commands) {
     let mut tree = read("top_bar.cml", include_str!("top_bar.cml"));
     let nav = Nav::add(&mut tree, "recent_cards", CARD, true, true, 50);
     let buttons = Buttons::add(&mut tree);
-    set_tooltips(
-        &mut tree,
-        &[
-            ("portals", Text::portals_or_go),
-            ("settings", Text::settings),
-            ("mode", Text::immersive_mode),
-        ],
-    );
     let pieces = [
         "left",
         "middle",
@@ -111,8 +104,7 @@ fn show(
     immersive: IsImmersive,
     switch_vr: SwitchVr,
     player: Option<Single<&Player>>,
-    sheet: Res<OpenSheet>,
-    enter: Res<EnterOpens>,
+    chat_on: Res<ChatOn>,
     window: Single<&Window, With<PrimaryWindow>>,
 ) {
     let (mut ui, mut node, mut shelves) = bar.into_inner();
@@ -136,7 +128,8 @@ fn show(
     } else {
         0.0
     };
-    let width = (window.width() - BESIDE_ADDRESS - badge - button).clamp(0.0, ADDRESS_WIDTH);
+    let chat = if chat_on.0 { BUTTON } else { 0.0 };
+    let width = (window.width() - BESIDE_ADDRESS - badge - button - chat).clamp(0.0, ADDRESS_WIDTH);
     set("middle", &|e| e.width = Some(ui::Length::Px(width)));
     shelves.room = width - AROUND_SHELVES;
     let noclip = mode == Mode::Noclip;
@@ -158,19 +151,6 @@ fn show(
     set("flying_text", &|e| {
         e.text = if noclip { "Noclip" } else { "Flying" }.into();
     });
-    // The window is always in browser mode in VR.
-    set("mode", &|e| e.hidden = immersive.in_headset());
-    set("switch_vr", &|e| {
-        let text = match switch_vr.leaves() {
-            true => Text::restart_on_desktop,
-            false => Text::restart_in_vr,
-        };
-        e.tooltip = text.get().into();
-        e.hidden = !switch_vr.shows();
-    });
-    set("switch_vr_icon", &|e| e.icon = Some(switch_vr.icon()));
-    show_on(tree, "settings", sheet.is(Sheet::Settings));
-    show_on(tree, "portals", enter.0);
 }
 
 /// Moves text and icons down by the screen pixels that rounding leaves them too high by, which shows
@@ -229,7 +209,15 @@ pub struct Over<'w, 's> {
     // One with a camera of its own is on the headset's panel.
     roots:
         Query<'w, 's, (&'static UiRoot, &'static Drawn, &'static Pieces), Without<UiTargetCamera>>,
-    nodes: Query<'w, 's, (&'static ComputedNode, &'static UiGlobalTransform)>,
+    nodes: Query<
+        'w,
+        's,
+        (
+            &'static ComputedNode,
+            &'static UiGlobalTransform,
+            Option<&'static CalculatedClip>,
+        ),
+    >,
 }
 
 impl Over<'_, '_> {
@@ -267,6 +255,9 @@ impl Over<'_, '_> {
         drawn
             .entity(id)
             .and_then(|e| self.nodes.get(e).ok())
-            .is_some_and(|(node, transform)| node.contains_point(*transform, point))
+            .is_some_and(|(node, transform, clip)| {
+                node.contains_point(*transform, point)
+                    && clip.is_none_or(|clip| clip.contains_point(point))
+            })
     }
 }
