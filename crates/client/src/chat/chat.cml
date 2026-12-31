@@ -84,9 +84,9 @@
               </Box>
             </Box>
             <Box grow=true/>
-            <Text id="context" color=Muted font_size=S/>
+            <Box id="context"><Text id="context_text" color=Muted font_size=S/></Box>
             <Box width=Px(12.0)/>
-            <Text id="usage" color=Muted font_size=S/>
+            <Box id="usage"><Text id="usage_text" color=Muted font_size=S/></Box>
             <Box width=Px(12.0)/>
             <Box id="send" pressable=true focusable=true width=Px(32.0) height=Px(32.0) radius=Px(16.0) align=Center justify=Center>
               <Box id="send_arrow"><Icon icon=ArrowUp font_size=Px(18.0)/></Box>

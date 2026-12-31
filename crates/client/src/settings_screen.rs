@@ -97,8 +97,6 @@ pub struct SettingsScreen {
     refused: bool,
     /// Whether the page's reset button was pressed once, and resets it if pressed again.
     resetting: bool,
-    /// Whether the loaded Places were just dropped.
-    dropped: bool,
     /// Whether the sliders have to be set again.
     reset: bool,
     /// Whether the home address has focus.
@@ -174,6 +172,7 @@ fn read() -> Tree {
         ("chat_mode_label", Text::default_chat_mode),
         ("ai_chat", Text::turn_chat_on),
         ("external_mcp", Text::external_mcp),
+        ("drop_places_text", Text::drop_places),
         ("account_label", Text::account),
         ("account_plan_text", Text::sign_in_plan),
         ("account_console_text", Text::sign_in_console),
@@ -426,7 +425,6 @@ fn act(
             }
             EventKind::Activate if id == "drop_places" => {
                 drop_places.write(DropPlaces);
-                screen.dropped = true;
             }
             EventKind::Activate => match id {
                 _ if key_buttons().any(|(.., button)| button == id) => {
@@ -611,13 +609,6 @@ fn show(
             };
         });
     }
-    set("drop_places_text", &|e| {
-        let text = match screen.dropped {
-            true => Text::places_dropped,
-            false => Text::drop_places,
-        };
-        e.text = text.get().into();
-    });
     set("page", &|e| e.text = GROUPS[screen.group].1.get().into());
     for (at, (group, name)) in GROUPS.iter().enumerate() {
         let chosen = at == screen.group;

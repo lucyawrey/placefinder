@@ -2139,23 +2139,29 @@ fn show(
         }
     });
     let context = panel.context.filter(|(_, size)| *size > 0);
+    let percent = context.map(|(used, size)| (used * 100 / size).to_string());
     set("context", &|e| {
         e.hidden = context.is_none();
-        if let Some((used, size)) = context {
-            let percent = (used * 100 / size).to_string();
-            e.text = Text::context_used.fill(&[("percent", &percent)]);
-            e.tooltip = format!("{}k / {}k", used / 1000, size / 1000);
-        }
+        let (used, size) = context.unwrap_or_default();
+        e.tooltip = format!("{}k / {}k", used / 1000, size / 1000);
     });
-    let most = panel.usage.iter().map(|(_, used)| *used).reduce(f64::max);
+    set("context_text", &|e| {
+        let percent = percent.as_deref().unwrap_or_default();
+        e.text = Text::context_used.fill(&[("percent", &percent)]);
+    });
+    let most = panel
+        .usage
+        .iter()
+        .map(|(_, used)| *used)
+        .fold(0.0, f64::max);
     set("usage", &|e| {
-        e.hidden = most.is_none();
-        if let Some(most) = most {
-            e.text = Text::usage_used.fill(&[("percent", &format!("{most:.0}"))]);
-            let limits = panel.usage.iter();
-            let limits = limits.map(|(name, used)| format!("{name}: {used:.0}%"));
-            e.tooltip = limits.collect::<Vec<_>>().join("\n");
-        }
+        e.hidden = panel.usage.is_empty();
+        let limits = panel.usage.iter();
+        let limits = limits.map(|(name, used)| format!("{name}: {used:.0}%"));
+        e.tooltip = limits.collect::<Vec<_>>().join("\n");
+    });
+    set("usage_text", &|e| {
+        e.text = Text::usage_used.fill(&[("percent", &format!("{most:.0}"))]);
     });
     let working = panel.working;
     let asks = !panel.cards.is_empty();

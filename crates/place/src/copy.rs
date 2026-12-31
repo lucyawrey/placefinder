@@ -76,7 +76,6 @@ texts! {
     teleporting_locked,
     flying_locked,
     drop_places,
-    places_dropped,
     reset_page,
     reset_page_sure,
     settings_not_saved,
