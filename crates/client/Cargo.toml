@@ -17,12 +17,14 @@ agent-client-protocol = { version = "5.10.0", features = ["process", "unstable_m
 axum = "0.8.9"
 base64 = "0.23.1"
 bevy = { version = "0.20.1", features = [
+    "basis-universal",
     "jpeg",
     "pbr_anisotropy_texture",
     "pbr_multi_layer_material_textures",
     "pbr_specular_textures",
     "pbr_transmission_textures",
     "system_clipboard",
+    "webp",
 ] }
 bevy_mod_openxr = { git = "https://github.com/lucyawrey/bevy_oxr", branch = "main" }
 bevy_mod_xr = { git = "https://github.com/lucyawrey/bevy_oxr", branch = "main" }
@@ -30,6 +32,7 @@ check-core = { git = "https://github.com/lucyawrey/check", branch = "main" }
 check-serde = { git = "https://github.com/lucyawrey/check", branch = "main" }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 libloading = "0.8.9"
+meshopt = "0.7"
 motor = { version = "0.1.0", path = "../motor" }
 openxr = "0.22.0"
 place = { version = "0.1.0", path = "../place" }
