@@ -96,7 +96,12 @@ impl Served {
         }));
         let (test, asked) = mpsc::unbounded_channel();
         tokio::spawn(carry(asked, Some(IDLE), || {
-            let mut child = Command::new(std::env::current_exe()?)
+            // On Linux, `current_exe` names no file once an update has replaced the app's.
+            let app = match cfg!(target_os = "linux") {
+                true => "/proc/self/exe".into(),
+                false => std::env::current_exe()?,
+            };
+            let mut child = Command::new(app)
                 .arg("headless")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
