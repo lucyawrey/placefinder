@@ -238,10 +238,9 @@ impl Scene {
             Mode::Indices => matches!(stride, 2 | 4),
         };
         let filter_fits = match filter {
-            Filter::None => true,
+            Filter::None | Filter::Exponential => true,
             Filter::Octahedral | Filter::Color => matches!(stride, 4 | 8),
             Filter::Quaternion => stride == 8,
-            Filter::Exponential => true,
         } && (filter == Filter::None || mode == Mode::Attributes);
         if !mode_fits || !filter_fits {
             return Err(format!("compressed view with a stride of {stride}"));
