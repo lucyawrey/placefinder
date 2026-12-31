@@ -71,7 +71,7 @@ On macOS, the path is `Placefinder.app/Contents/MacOS/placefinder`; built from s
 
 ### Agent chat
 
-The built-in chat with Claude Code is only in builds with the `agent-chat` feature. It needs Claude Code's adapter, `claude-agent-acp`, which the chat offers to download on Linux and Windows (x86-64) and on macOS (Apple Silicon). It uses an installed adapter or Claude Code if it finds one.
+The built-in chat with Claude Code is only in builds with the `agent-chat` feature. It needs Claude Code's adapter, `claude-agent-acp`, which the chat offers to download on Linux and Windows (x86-64) and on macOS (Apple Silicon). It uses an installed adapter or Claude Code if it finds one. On other systems, install the adapter with [Node.js](https://nodejs.org): `npm install -g @agentclientprotocol/claude-agent-acp`.
 
 ```sh
 cargo run --release -p client --features agent-chat -- open places

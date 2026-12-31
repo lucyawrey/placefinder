@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -200,11 +200,21 @@ fn fetch(source: &Source, progress: &Progress, partial: &Path) -> io::Result<()>
     fs::remove_file(&archive)?;
     progress.go_on()?;
     let to = source.folder.join(VERSION);
-    if let Err(e) = fs::rename(partial, &to)
-        // Another open Placefinder may have just installed it.
-        && !adapter_in(&source.folder).is_file()
-    {
-        return Err(e);
+    let start = Instant::now();
+    // Another open Placefinder may have just installed it.
+    while !adapter_in(&source.folder).is_file() {
+        // One that lost its adapter would be in the way.
+        _ = fs::remove_dir_all(&to);
+        let Err(e) = fs::rename(partial, &to) else {
+            break;
+        };
+        // On Windows, a virus scanner may still have the new files open.
+        let held = cfg!(windows) && e.kind() == io::ErrorKind::PermissionDenied;
+        if !held || start.elapsed() > Duration::from_secs(10) {
+            return Err(e);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        progress.go_on()?;
     }
     for other in fs::read_dir(&source.folder)?.flatten() {
         let name = other.file_name();
@@ -286,7 +296,6 @@ fn clean_in(folder: &Path) {
 #[cfg(test)]
 pub mod tests {
     use std::net::TcpListener;
-    use std::time::Instant;
 
     use super::*;
 
@@ -398,6 +407,18 @@ pub mod tests {
         // Another open Placefinder gets there first.
         wait(&mut Install::start(source.clone())).unwrap();
         assert_eq!(files(&source.folder), [VERSION]);
+        fs::remove_dir_all(source.folder).unwrap();
+    }
+
+    #[test]
+    fn an_install_that_lost_its_adapter_is_replaced() {
+        let source = source("lost");
+        let broken = source.folder.join(VERSION);
+        fs::create_dir(&broken).unwrap();
+        fs::write(broken.join("claude"), "left").unwrap();
+        wait(&mut Install::start(source.clone())).unwrap();
+        assert!(adapter_in(&source.folder).is_file());
+        assert!(!broken.join("claude").exists());
         fs::remove_dir_all(source.folder).unwrap();
     }
 

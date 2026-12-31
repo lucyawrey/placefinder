@@ -43,8 +43,11 @@ fn is_old(claude: &Path) -> bool {
     let Ok(said) = command.arg("--version").output() else {
         return true;
     };
-    // Such as "2.1.358 (Claude Code)".
-    let said = String::from_utf8_lossy(&said.stdout);
+    says_old(&String::from_utf8_lossy(&said.stdout))
+}
+
+/// Whether what it says, such as "2.1.358 (Claude Code)", is too old a version.
+fn says_old(said: &str) -> bool {
     let version = said.split([' ', '.']).map_while(|part| part.parse().ok());
     version.take(3).collect::<Vec<u32>>() < OLDEST_CLAUDE.to_vec()
 }
@@ -116,7 +119,9 @@ pub fn agent_at(path: PathBuf) -> AcpAgent {
 /// Starts one of Claude Code's own sign-in commands. `None` if it can't be.
 pub fn auth(arguments: &[&str]) -> Option<Child> {
     let path = adapter()?;
-    Command::new(&path)
+    let mut command = Command::new(&path);
+    install::hide_console(&mut command);
+    command
         .envs(environment(&path))
         .args(["--cli", "auth"])
         .args(arguments)
@@ -297,6 +302,16 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         false
+    }
+
+    #[test]
+    fn a_claude_code_the_adapter_doesnt_work_with_is_too_old() {
+        let [major, minor, patch] = OLDEST_CLAUDE;
+        let says =
+            |major, minor, patch| says_old(&format!("{major}.{minor}.{patch} (Claude Code)\n"));
+        assert!(!says(major, minor, patch) && !says(major, minor + 1, 0) && !says(major + 1, 0, 0));
+        assert!(says(major, minor, patch - 1) && says(major - 1, minor + 1, patch));
+        assert!(says_old("") && says_old("not a version"));
     }
 
     #[test]

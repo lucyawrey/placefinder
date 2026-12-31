@@ -2679,11 +2679,9 @@ fn show_list(panel: Single<(&mut UiRoot, &mut Panel)>, chats: Res<Chats>, sheet:
     });
 }
 
-/// How wide the conversation gets, in logical pixels, so its lines stay easy to read.
-const WIDEST_TALK: f32 = 880.0;
 /// The list's width, and how many characters of a chat's name fit in it.
 const LIST: (f32, usize) = (216.0, 13);
-const EXPANDED_LIST: (f32, usize) = (280.0, 20);
+const EXPANDED_LIST: (f32, usize) = (sheets::EXPANDED_LIST, 20);
 
 /// Shows the button that expands the chat if there's room, widens the list with it, and keeps the
 /// conversation in the middle.
@@ -2707,7 +2705,7 @@ fn show_size(
     };
     // With the line beside the list, and the sheet's own.
     let beside_list = if panel.folded { 2.0 } else { list + 3.0 };
-    let beside = ((width - beside_list - WIDEST_TALK) / 2.0).max(16.0);
+    let beside = ((width - beside_list - sheets::WIDEST_TALK) / 2.0).max(16.0);
     let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
         let id = find(&ui.tree, id);
         change(&mut ui.tree, id, to);
