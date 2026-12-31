@@ -465,6 +465,7 @@ pub mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
+    use agent_client_protocol::Channel;
     use agent_client_protocol::v1::schema::{
         ContentChunk, DeleteSessionResponse, InitializeResponse, LoadSessionResponse,
         MessageMcpResponse, NewSessionResponse, PermissionOption, PermissionOptionKind,
@@ -472,7 +473,6 @@ pub mod tests {
         SessionConfigSelectOption, SetSessionConfigOptionResponse, SetSessionModeResponse,
         ToolCallUpdate, ToolCallUpdateFields,
     };
-    use agent_client_protocol::{AcpAgent, AcpAgentConfig, Channel};
 
     use rmcp::serde_json::{Value, from_str};
 
@@ -814,6 +814,8 @@ pub mod tests {
     #[cfg(unix)]
     #[test]
     fn dropping_the_chat_ends_the_agent_and_what_it_started() {
+        use agent_client_protocol::{AcpAgent, AcpAgentConfig};
+
         let folder = std::env::temp_dir().join(format!("placefinder-chat-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let started = folder.join("started");
