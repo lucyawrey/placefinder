@@ -38,7 +38,7 @@ fn every_example_portal_leads_to_a_place_that_loads_and_a_portal_it_names() {
         "volume",
     ]
     .map(|m| format!("materials/{m}"));
-    for name in ["", "meadow", "collision-test"]
+    for name in ["", "meadow", "collision-test", "round-the-year"]
         .into_iter()
         .chain(materials.iter().map(String::as_str))
     {
