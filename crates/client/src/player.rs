@@ -746,21 +746,47 @@ mod tests {
         assert!(rest_height(world, 9.9, 3.9).abs() < 0.05);
     }
 
+    #[test]
+    fn a_strips_triangles_all_face_the_same_way() {
+        let points = vec![
+            [0f32, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+        ];
+        let mesh = Mesh::new(PrimitiveTopology::TriangleStrip, default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, points);
+        for scale in [Vec3::ONE, Vec3::new(-1.0, 1.0, 1.0)] {
+            let global = GlobalTransform::from_scale(scale);
+            let (points, triangles) = triangles(&mesh, &global).unwrap();
+            assert_eq!(triangles.len(), 2);
+            for [a, b, c] in triangles.into_iter().map(|t| t.map(|i| points[i as usize])) {
+                assert!((b - a).cross(c - a).y > 0.0, "{scale}");
+            }
+        }
+    }
+
     /// 4 m wide walls stored as triangle strips, facing the spawn from 2, 4 and 6 m away: `leaves_1`,
-    /// `Cube` under `col_walls`, which has a light too, and `trunk`.
+    /// `Cube` under `col_walls`, which has a light too, and `trunk`. An `arch` 1.6 m wide, of 78
+    /// triangles, stands 10 m to the right.
     const WALLS: &str = r#"{"asset": {"version": "2.0"}, "scene": 0,
-        "scenes": [{"name": "leaves", "nodes": [0, 1, 3]}],
+        "scenes": [{"name": "leaves", "nodes": [0, 1, 3, 5]}],
         "nodes": [
             {"name": "leaves_1", "mesh": 0, "translation": [0, 0, -2]},
             {"name": "col_walls", "children": [2, 4]},
             {"name": "Cube", "mesh": 0, "translation": [0, 0, -4]},
             {"name": "trunk", "mesh": 0, "translation": [0, 0, -6]},
-            {"name": "lamp", "extensions": {"KHR_lights_punctual": {"light": 0}}}],
-        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "mode": 5}]}],
+            {"name": "lamp", "extensions": {"KHR_lights_punctual": {"light": 0}}},
+            {"name": "arch", "mesh": 1, "translation": [10, 0, 0]}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "mode": 5}]},
+            {"primitives": [{"attributes": {"POSITION": 1}, "mode": 5}]}],
         "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
-            "min": [-2, 0, 0], "max": [2, 3, 0]}],
-        "bufferViews": [{"buffer": 0, "byteLength": 48}],
-        "buffers": [{"byteLength": 48, "uri": "data:application/octet-stream;base64,POINTS"}],
+            "min": [-2, 0, 0], "max": [2, 3, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 80, "type": "VEC3",
+            "min": [-0.8, 0, -0.3], "max": [0.8, 0.8, 0.3]}],
+        "bufferViews": [{"buffer": 0, "byteLength": 48},
+            {"buffer": 0, "byteOffset": 48, "byteLength": 960}],
+        "buffers": [{"byteLength": 1008, "uri": "data:application/octet-stream;base64,POINTS"}],
         "extensionsUsed": ["KHR_lights_punctual"],
         "extensions": {"KHR_lights_punctual": {"lights": [{"type": "point"}]}}}"#;
 
@@ -772,22 +798,38 @@ mod tests {
             [-2.0, 3.0, 0.0],
             [2.0, 3.0, 0.0],
         ];
-        let bytes: Vec<u8> = corners
-            .iter()
+        let arch = (0..80).map(|i| {
+            let (y, x) = (std::f32::consts::PI * (i / 2) as f32 / 39.0).sin_cos();
+            [x * 0.8, y * 0.8, if i % 2 == 0 { -0.3 } else { 0.3 }]
+        });
+        let bytes: Vec<u8> = (corners.into_iter().chain(arch))
             .flatten()
             .flat_map(|c| c.to_le_bytes())
             .collect();
         let scene = WALLS.replace("POINTS", &STANDARD.encode(bytes));
         let cases = [
-            ("", [true, true, true], 0),
-            ("(name = \"leaves*\", solid = None)", [false, true, true], 0),
+            ("", [true, true, true, true], 0),
+            (
+                "(name = \"arch\", solid = Exact)",
+                [true, true, true, false],
+                0,
+            ),
+            (
+                "(name = \"leaves*\", solid = None)",
+                [false, true, true, true],
+                0,
+            ),
             // The first that names a mesh, or an object it's under, wins.
             (
                 "(name = \"col_*\", visible = false), (name = \"*\", solid = None)",
-                [false, true, false],
+                [false, true, false, false],
                 1,
             ),
-            ("(name = \"nothing\", solid = None)", [true, true, true], 0),
+            (
+                "(name = \"nothing\", solid = None)",
+                [true, true, true, true],
+                0,
+            ),
         ];
         let mut app = app_with(|app| _ = app.add_plugins(PlayerPlugin));
         for (i, (parts, solid, hidden)) in cases.into_iter().enumerate() {
@@ -801,8 +843,8 @@ mod tests {
             let Collision::Built(world) = app.world().resource::<Collision>() else {
                 panic!("no collision world");
             };
-            let blocks = [-2.0, -4.0, -6.0].map(|z| {
-                let at = |z| Vec3::new(0.0, 1.0, z);
+            let blocks = [(0.0, -2.0), (0.0, -4.0), (0.0, -6.0), (10.0, 0.0)].map(|(x, z)| {
+                let at = |z| Vec3::new(x, 0.4, z);
                 world.blocked(at(z + 1.0), at(z - 1.0)) > 0.0
             });
             assert_eq!(blocks, solid, "{parts}");

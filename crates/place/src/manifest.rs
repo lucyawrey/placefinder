@@ -335,7 +335,9 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
         }
     }
     let mut parts = manifest.parts.iter().map(|p| &p.name);
-    if let Some(bad) = parts.find(|n| n.is_empty() || n[..n.len() - 1].contains('*')) {
+    if let Some(bad) =
+        parts.find(|n| n.is_empty() || n.strip_suffix('*').unwrap_or(n).contains('*'))
+    {
         return Err(ManifestError::PartName(bad.clone()));
     }
     let mut sizes = manifest.portals.iter().map(|p| p.size);

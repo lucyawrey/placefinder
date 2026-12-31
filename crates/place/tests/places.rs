@@ -171,7 +171,7 @@ fn a_parts_name_can_only_end_with_a_star() {
     let part = |name: &str| read(name).unwrap().1.parts[0].clone();
     assert!(part("leaves*").names("leaves_2") && !part("leaves*").names("fallen_leaves"));
     assert!(part("wall").names("wall") && !part("wall").names("wall_2"));
-    assert!(part("*").names("anything"));
+    assert!(part("*").names("anything") && part("café").names("café"));
     for name in ["", "*_leaves", "old*wall", "**"] {
         assert!(
             matches!(
