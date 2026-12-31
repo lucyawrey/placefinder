@@ -1,7 +1,9 @@
 use std::collections::HashMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
+use bevy::asset::AssetEventSystems;
 use bevy::asset::io::{
     AssetReader, AssetReaderError, AssetSourceBuilder, PathStream, Reader, VecReader,
 };
@@ -33,10 +35,33 @@ impl Bases {
 pub fn register(app: &mut App) {
     let bases = Bases::default();
     let reader_bases = bases.clone();
-    app.insert_resource(bases).register_asset_source(
-        SOURCE,
-        AssetSourceBuilder::new(move || Box::new(PlaceReader(reader_bases.clone()))),
-    );
+    app.insert_resource(bases)
+        .register_asset_source(
+            SOURCE,
+            AssetSourceBuilder::new(move || Box::new(PlaceReader(reader_bases.clone()))),
+        )
+        .add_systems(PostUpdate, blank_odd_sizes.after(AssetEventSystems));
+}
+
+/// A texture in blocks of pixels, such as KTX2, closes the app when it reaches the graphics card
+/// if its size isn't a whole number of blocks.
+fn blank_odd_sizes(
+    mut changed: MessageReader<AssetEvent<Image>>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    for event in changed.read() {
+        let AssetEvent::Added { id } = event else {
+            continue;
+        };
+        let odd = images.get(*id).is_some_and(|image| {
+            let (width, height) = image.texture_descriptor.format.block_dimensions();
+            !image.width().is_multiple_of(width) || !image.height().is_multiple_of(height)
+        });
+        if odd {
+            warn!("a texture's size isn't a multiple of 4, so it's blank");
+            let _ = images.insert(*id, Image::default());
+        }
+    }
 }
 
 struct PlaceReader(Bases);
@@ -71,18 +96,18 @@ impl PlaceReader {
             FetchError::NotFound(_) | FetchError::OutsidePlace(_) => not_found(),
             FetchError::Failed(e) => failed(e),
         })?;
-        match path.extension().and_then(|e| e.to_str()) {
-            Some("glb" | "gltf") => {
-                let folder = rest.rfind('/').map_or("", |slash| &rest[..=slash]);
-                let beside = |name: &str| {
-                    let file = base.fetch(&format!("{folder}{name}"));
-                    file.map_err(|e| e.to_string())
-                };
-                unpack::unpack(file, beside).map_err(failed)
-            }
-            Some("ktx2") => unpack::check_ktx2(&file).map(|()| file).map_err(failed),
-            _ => Ok(file),
+        if !rest.ends_with(".glb") && !rest.ends_with(".gltf") {
+            return Ok(file);
         }
+        let folder = rest.rfind('/').map_or("", |slash| &rest[..=slash]);
+        let beside = |name: &str| {
+            let file = base.fetch(&format!("{folder}{name}"));
+            file.map_err(|e| e.to_string().into())
+        };
+        // The glTF package panics on some damaged files. Bevy catches that in its loader, not here.
+        catch_unwind(AssertUnwindSafe(|| unpack::unpack(file, beside)))
+            .unwrap_or_else(|_| Err("damaged glTF file".into()))
+            .map_err(|e| failed(e.to_string()))
     }
 }
 
@@ -109,22 +134,60 @@ impl AssetReader for PlaceReader {
 
 #[cfg(test)]
 mod tests {
+    use bevy::render::render_resource::TextureFormat;
+
     use super::*;
+
+    fn load(folder: &str, scene: &str) -> Result<Vec<u8>, AssetReaderError> {
+        let folder = std::env::temp_dir().join(folder);
+        std::fs::create_dir_all(folder.join("models")).unwrap();
+        std::fs::write(folder.join("models/a mesh.bin"), b"data").unwrap();
+        std::fs::write(folder.join("models/scene.gltf"), scene).unwrap();
+        let bases = Bases::default();
+        bases.insert(3, Base::Folder(folder));
+        PlaceReader(bases).fetch(Path::new("3/models/scene.gltf"))
+    }
 
     #[test]
     fn a_compressed_scene_finds_the_buffer_beside_it() {
-        let folder = std::env::temp_dir().join("placefinder-compressed-scene");
-        std::fs::create_dir_all(folder.join("models")).unwrap();
-        std::fs::write(folder.join("models/a mesh.bin"), b"data").unwrap();
         let scene = r#"{
+            "asset": { "version": "2.0" },
             "extensionsUsed": ["KHR_mesh_quantization"],
             "buffers": [{ "byteLength": 4, "uri": "a%20mesh.bin" }],
             "bufferViews": [{ "buffer": 0, "byteLength": 4 }]
         }"#;
-        std::fs::write(folder.join("models/scene.gltf"), scene).unwrap();
-        let bases = Bases::default();
-        bases.insert(3, Base::Folder(folder));
-        let file = PlaceReader(bases).fetch(Path::new("3/models/scene.gltf"));
+        let file = load("placefinder-compressed-scene", scene);
         assert!(file.unwrap().ends_with(b"data"));
+    }
+
+    #[test]
+    fn a_damaged_scene_is_an_error() {
+        let scene = r#"{
+            "asset": { "version": "2.0" },
+            "extensionsUsed": ["KHR_mesh_quantization"],
+            "buffers": [{ "byteLength": 4, "uri": "a%20mesh.bin" }],
+            "bufferViews": [{ "buffer": 0, "byteLength": 4 }],
+            "accessors": [{
+                "bufferView": 0, "componentType": 5122, "count": 0, "type": "VEC3",
+                "min": [0, 0, 0], "max": [0, 0, 0]
+            }],
+            "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]
+        }"#;
+        assert!(load("placefinder-damaged-scene", scene).is_err());
+    }
+
+    #[test]
+    fn a_texture_with_part_of_a_block_is_blanked() {
+        let mut app = App::new();
+        register(&mut app);
+        app.add_plugins(AssetPlugin::default())
+            .init_asset::<Image>();
+        let mut image = Image::default();
+        image.texture_descriptor.format = TextureFormat::Bc7RgbaUnorm;
+        image.texture_descriptor.size.width = 6;
+        let image = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+        app.update();
+        let image = app.world().resource::<Assets<Image>>().get(&image).unwrap();
+        assert!(!image.is_compressed());
     }
 }
