@@ -61,6 +61,8 @@ const BESIDE: f32 = 16.0;
 
 /// How much of the window an expanded one takes, if that's more than `SIZE`.
 const EXPANDED: f32 = 0.8;
+/// The chat's list, its widest conversation, and the space and lines around them.
+const WIDEST: f32 = 281.0 + 880.0 + 34.0;
 
 /// A sheet's size on a root this big. It never expands on the headset's panel.
 pub fn size(root: &ComputedNode, on_panel: bool, expanded: bool) -> Vec2 {
@@ -69,8 +71,9 @@ pub fn size(root: &ComputedNode, on_panel: bool, expanded: bool) -> Vec2 {
     if space == Vec2::ZERO {
         return SIZE;
     }
+    let most = (space * EXPANDED).round();
     let size = match expanded && !on_panel {
-        true => SIZE.max((space * EXPANDED).round()),
+        true => SIZE.max(Vec2::new(most.x.min(WIDEST), most.y)),
         false => SIZE,
     };
     let above = if on_panel { BESIDE } else { HEIGHT };

@@ -139,8 +139,7 @@ fn give_tools(server: Option<Res<Server>>, mut agent: ResMut<Agent>) {
 /// How many characters of a step or the folder fit on their line.
 const LONGEST_STEP: usize = 72;
 const LONGEST_FOLDER: usize = 40;
-/// How many characters of a chat's title fit in the list, and above the chat.
-const LONGEST_ROW: usize = 13;
+/// How many characters of a chat's title fit above the chat.
 const LONGEST_TITLE: usize = 40;
 /// How many characters of the current step fit beside what the agent is doing.
 const LONGEST_NOW: usize = 42;
@@ -2682,10 +2681,12 @@ fn show_list(panel: Single<(&mut UiRoot, &mut Panel)>, chats: Res<Chats>, sheet:
 
 /// How wide the conversation gets, in logical pixels, so its lines stay easy to read.
 const WIDEST_TALK: f32 = 880.0;
-/// The list's width with its line.
-const LIST: f32 = 217.0;
+/// The list's width, and how many characters of a chat's name fit in it.
+const LIST: (f32, usize) = (216.0, 13);
+const EXPANDED_LIST: (f32, usize) = (280.0, 20);
 
-/// Shows the button that expands the chat if there's room, and keeps the conversation in the middle.
+/// Shows the button that expands the chat if there's room, widens the list with it, and keeps the
+/// conversation in the middle.
 fn show_size(
     panel: Single<(&mut UiRoot, &Panel, &ComputedNode, Has<UiTargetCamera>)>,
     expanded: Res<ChatExpanded>,
@@ -2696,15 +2697,22 @@ fn show_size(
     }
     let (mut ui, panel, root, on_panel) = panel.into_inner();
     let size = |expanded| sheets::size(root, on_panel, expanded);
-    let list = if panel.folded { 0.0 } else { LIST };
+    let room = size(true) != size(false);
+    let (list, longest) = match expanded.0 && room {
+        true => EXPANDED_LIST,
+        false => LIST,
+    };
     let Some(Length::Px(width)) = ui.tree.element(find(&ui.tree, "sheet")).width else {
         return;
     };
-    let beside = ((width - list - WIDEST_TALK) / 2.0).max(16.0);
+    // With the line beside the list, and the sheet's own.
+    let beside_list = if panel.folded { 2.0 } else { list + 3.0 };
+    let beside = ((width - beside_list - WIDEST_TALK) / 2.0).max(16.0);
     let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
         let id = find(&ui.tree, id);
         change(&mut ui.tree, id, to);
     };
+    set("list_inside", &|e| e.width = Some(Length::Px(list)));
     for id in ["left_of_talk", "right_of_talk"] {
         set(id, &|e| e.width = Some(Length::Px(beside)));
     }
@@ -2713,10 +2721,15 @@ fn show_size(
         false => (IconName::Maximize2, Text::expand_chat),
     };
     set("expand", &|e| {
-        e.hidden = size(true) == size(false);
+        e.hidden = !room;
         e.tooltip = tooltip.get().into();
     });
     set("expand_icon", &|e| e.icon = Some(icon));
+    for row in &panel.list {
+        // It would go on to a second line at a normal space.
+        let text = short(&row.title, longest).replace(' ', "\u{a0}");
+        change(&mut ui.tree, row.text, |e| e.text = text);
+    }
 }
 
 impl Row {
@@ -2765,12 +2778,7 @@ impl Row {
             ..round(8.0)
         };
         let dot = tree.append(marks, dot);
-        let text = Element {
-            // It would go on to a second line at a normal space.
-            text: short(&chat.title, LONGEST_ROW).replace(' ', "\u{a0}"),
-            ..Element::new(Kind::Text)
-        };
-        let text = tree.append(row, text);
+        let text = tree.append(row, Element::new(Kind::Text));
         Row {
             id: chat.id.clone(),
             title: chat.title.clone(),
@@ -3621,7 +3629,7 @@ mod tests {
         assert_eq!(shown(&mut app), (px(880.0), px(576.0), px(16.0), false));
         press(&mut app, "expand");
         app.update();
-        assert_eq!(shown(&mut app), (px(1536.0), px(864.0), px(219.5), false));
+        assert_eq!(shown(&mut app), (px(1195.0), px(864.0), px(16.0), false));
         resize(&mut app, 900.0, 700.0);
         assert_eq!(shown(&mut app), (px(868.0), px(564.0), px(16.0), true));
     }
