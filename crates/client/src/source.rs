@@ -96,7 +96,8 @@ impl PlaceReader {
             FetchError::NotFound(_) | FetchError::OutsidePlace(_) => not_found(),
             FetchError::Failed(e) => failed(e),
         })?;
-        if !rest.ends_with(".glb") && !rest.ends_with(".gltf") {
+        let name = rest.to_ascii_lowercase();
+        if !name.ends_with(".glb") && !name.ends_with(".gltf") {
             return Ok(file);
         }
         let folder = rest.rfind('/').map_or("", |slash| &rest[..=slash]);
@@ -141,11 +142,11 @@ mod tests {
     fn load(folder: &str, scene: &str) -> Result<Vec<u8>, AssetReaderError> {
         let folder = std::env::temp_dir().join(folder);
         std::fs::create_dir_all(folder.join("models")).unwrap();
-        std::fs::write(folder.join("models/a mesh.bin"), b"data").unwrap();
-        std::fs::write(folder.join("models/scene.gltf"), scene).unwrap();
+        std::fs::write(folder.join("models/a (mesh).bin"), b"some data...").unwrap();
+        std::fs::write(folder.join("models/Scene.GLTF"), scene).unwrap();
         let bases = Bases::default();
         bases.insert(3, Base::Folder(folder));
-        PlaceReader(bases).fetch(Path::new("3/models/scene.gltf"))
+        PlaceReader(bases).fetch(Path::new("3/models/Scene.GLTF"))
     }
 
     #[test]
@@ -153,22 +154,23 @@ mod tests {
         let scene = r#"{
             "asset": { "version": "2.0" },
             "extensionsUsed": ["KHR_mesh_quantization"],
-            "buffers": [{ "byteLength": 4, "uri": "a%20mesh.bin" }],
-            "bufferViews": [{ "buffer": 0, "byteLength": 4 }]
+            "buffers": [{ "byteLength": 12, "uri": "a%20%28mesh%29.bin" }],
+            "bufferViews": [{ "buffer": 0, "byteLength": 12 }]
         }"#;
         let file = load("placefinder-compressed-scene", scene);
-        assert!(file.unwrap().ends_with(b"data"));
+        assert!(file.unwrap().ends_with(b"some data..."));
     }
 
+    /// The items are longer than the steps between them, which the glTF package panics on.
     #[test]
     fn a_damaged_scene_is_an_error() {
         let scene = r#"{
             "asset": { "version": "2.0" },
             "extensionsUsed": ["KHR_mesh_quantization"],
-            "buffers": [{ "byteLength": 4, "uri": "a%20mesh.bin" }],
-            "bufferViews": [{ "buffer": 0, "byteLength": 4 }],
+            "buffers": [{ "byteLength": 12, "uri": "a%20%28mesh%29.bin" }],
+            "bufferViews": [{ "buffer": 0, "byteLength": 12, "byteStride": 4 }],
             "accessors": [{
-                "bufferView": 0, "componentType": 5122, "count": 0, "type": "VEC3",
+                "bufferView": 0, "componentType": 5122, "count": 2, "type": "VEC3",
                 "min": [0, 0, 0], "max": [0, 0, 0]
             }],
             "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 } }] }]

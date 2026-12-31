@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use base64::Engine;
 use bevy::gltf::gltf::accessor::{DataType, Dimensions, Item, Iter};
@@ -113,22 +114,29 @@ fn unpack_views(
     bin: Cow<[u8]>,
     fetch: impl Fn(&str) -> Result<Vec<u8>>,
 ) -> Result<Vec<u8>> {
-    let mut buffers = Vec::new();
-    for (index, buffer) in list(json, "buffers").iter().enumerate() {
-        buffers.push(match buffer["uri"].as_str() {
-            Some(uri) => read_uri(uri, &fetch)?.into(),
-            None if index == 0 => bin.clone(),
-            // Stands in for the unpacked data, for loaders that need a buffer there.
-            None => Cow::default(),
-        });
-    }
+    let sources = list(json, "buffers").to_vec();
+    // Read when a view first needs one: a packed file can also name its data unpacked.
+    let mut buffers: HashMap<usize, Cow<[u8]>> = HashMap::new();
+    let mut fetched = 0;
     let mut data = Vec::new();
     for json in list(json, "bufferViews") {
         let packed = MESHOPT.iter().find_map(|name| json["extensions"].get(name));
         let view = View::deserialize(packed.unwrap_or(json))?;
-        let bytes = buffers
-            .get(view.buffer)
-            .and_then(|buffer| buffer.get(view.byte_offset..)?.get(..view.byte_length))
+        let buffer = match buffers.entry(view.buffer) {
+            Entry::Occupied(buffer) => buffer.into_mut(),
+            Entry::Vacant(buffer) => {
+                let source = sources.get(view.buffer).ok_or("a buffer is missing")?;
+                let bytes = match source["uri"].as_str() {
+                    Some(uri) => read_uri(uri, &fetch)?.into(),
+                    None => bin.clone(),
+                };
+                fetched += room_for(fetched, bytes.len(), 1)?;
+                buffer.insert(bytes)
+            }
+        };
+        let bytes = buffer
+            .get(view.byte_offset..)
+            .and_then(|bytes| bytes.get(..view.byte_length))
             .ok_or("a buffer view is past its buffer's end")?;
         let (offset, length) = match packed {
             Some(packed) => append(
@@ -170,11 +178,7 @@ fn decompress(packing: Packing, bytes: &[u8]) -> Result<Vec<u8>> {
     if !mode_fits || !filter_fits {
         return Err(format!("compressed view with a stride of {stride}").into());
     }
-    let length = count.saturating_mul(stride);
-    if length > MAX_UNPACKED {
-        return Err("the file unpacks to over 1 GB".into());
-    }
-    let mut out = vec![0; length];
+    let mut out = vec![0; room_for(0, count, stride)?];
     let to = out.as_mut_ptr().cast();
     let (from, size) = (bytes.as_ptr(), bytes.len());
     // Safety: `out` holds `count * stride` bytes, and the decoders check what they read.
@@ -201,6 +205,12 @@ fn decompress(packing: Packing, bytes: &[u8]) -> Result<Vec<u8>> {
 /// Turns quantized vertices into 32-bit floats, since Bevy and the collision world take no others.
 fn use_float_vertices(json: &mut Value, data: &mut Vec<u8>) -> Result<()> {
     let scene = Document::from_json(serde_json::from_value(json.clone())?)?;
+    for accessor in scene.accessors() {
+        if accessor.count() == 0 {
+            return Err("an accessor is empty".into());
+        }
+        room_for(0, accessor.count(), accessor.size())?;
+    }
     for primitive in scene.meshes().flat_map(|mesh| mesh.primitives()) {
         let vertices = primitive.get(&Semantic::Positions).map_or(0, |p| p.count());
         let indices = primitive.reader(|_| Some(data)).read_indices();
@@ -234,6 +244,7 @@ fn use_float_vertices(json: &mut Value, data: &mut Vec<u8>) -> Result<()> {
             return Ok(());
         }
         let width = accessor.dimensions().multiplicity();
+        room_for(data.len(), accessor.count(), width * size_of::<f32>())?;
         let mut floats = floats(accessor, data).ok_or("damaged vertices")?;
         if let Some(transform) = transform {
             for point in floats.as_chunks_mut::<2>().0 {
@@ -330,11 +341,16 @@ fn missed_transform(material: &Value) -> Option<Affine2> {
     ))
 }
 
+/// How many bytes `count` items take, if they fit beside those already used.
+fn room_for(used: usize, count: usize, size: usize) -> Result<usize> {
+    let bytes = count.checked_mul(size);
+    let bytes = bytes.filter(|bytes| *bytes <= MAX_UNPACKED.saturating_sub(used));
+    Ok(bytes.ok_or("the file unpacks to over 1 GB")?)
+}
+
 /// Adds bytes at the next multiple of 4. Returns where they are, and how many.
 fn append(data: &mut Vec<u8>, bytes: &[u8]) -> Result<(usize, usize)> {
-    if data.len() + bytes.len() > MAX_UNPACKED {
-        return Err("the file unpacks to over 1 GB".into());
-    }
+    room_for(data.len(), bytes.len(), 1)?;
     data.resize(data.len().next_multiple_of(4), 0);
     data.extend(bytes);
     Ok((data.len() - bytes.len(), bytes.len()))
@@ -342,13 +358,18 @@ fn append(data: &mut Vec<u8>, bytes: &[u8]) -> Result<(usize, usize)> {
 
 /// A file named in a glTF file, which can also be written into the name itself.
 fn read_uri(uri: &str, fetch: impl Fn(&str) -> Result<Vec<u8>>) -> Result<Vec<u8>> {
-    match uri
-        .strip_prefix("data:")
-        .and_then(|d| d.split_once(";base64,"))
-    {
-        Some((_, data)) => Ok(base64::engine::general_purpose::STANDARD.decode(data)?),
-        None => fetch(&uri.replace("%20", " ")),
+    let data = uri.strip_prefix("data:");
+    if let Some((_, data)) = data.and_then(|data| data.split_once(";base64,")) {
+        return Ok(base64::engine::general_purpose::STANDARD.decode(data)?);
     }
+    let mut parts = uri.split('%');
+    let mut path = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        let hex = part.get(..2).ok_or("a file name has a stray %")?;
+        path.push(u8::from_str_radix(hex, 16)?);
+        path.extend(part[2..].bytes());
+    }
+    fetch(&String::from_utf8(path)?)
 }
 
 fn list<'a>(json: &'a mut Value, key: &str) -> &'a mut [Value] {
@@ -362,6 +383,8 @@ fn entries(json: Option<&mut Value>) -> impl Iterator<Item = (&String, &mut Valu
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::FRAC_PI_2;
+
     use meshopt::EncodeExpMode;
 
     use super::*;
@@ -381,7 +404,8 @@ mod tests {
             let uri = format!("data:;base64,{}", engine.encode(bytes));
             json!({ "byteLength": bytes.len(), "uri": uri })
         });
-        json["buffers"] = buffers.collect();
+        // No view needs the last one, so it's never asked for.
+        json["buffers"] = buffers.chain([json!({ "uri": "unpacked.bin" })]).collect();
         let file = unpack(json.to_string().into_bytes(), |name| {
             Err(format!("asked for {name}").into())
         })?;
@@ -401,6 +425,24 @@ mod tests {
     }
 
     fn packed(buffer: usize, bytes: &[u8], stride: usize, count: usize, mode: &str) -> Value {
+        packed_as(
+            "EXT_meshopt_compression",
+            buffer,
+            bytes,
+            stride,
+            count,
+            mode,
+        )
+    }
+
+    fn packed_as(
+        name: &str,
+        buffer: usize,
+        bytes: &[u8],
+        stride: usize,
+        count: usize,
+        mode: &str,
+    ) -> Value {
         let extension = json!({
             "buffer": buffer,
             "byteLength": bytes.len(),
@@ -408,7 +450,7 @@ mod tests {
             "count": count,
             "mode": mode,
         });
-        json!({ "buffer": 9, "byteLength": 1, "extensions": { MESHOPT[0]: extension } })
+        json!({ "buffer": 9, "byteLength": 1, "extensions": { name: extension } })
     }
 
     #[test]
@@ -418,7 +460,7 @@ mod tests {
         let strip = meshopt::encode_index_sequence(&[2, 1, 0, 0], 3).unwrap();
         let views = json!([
             packed(0, &points, 16, 3, "ATTRIBUTES"),
-            packed(1, &triangle, 4, 3, "TRIANGLES"),
+            packed_as("KHR_meshopt_compression", 1, &triangle, 4, 3, "TRIANGLES"),
             packed(2, &strip, 4, 4, "INDICES"),
         ]);
         let Unpacked(json, data) =
@@ -517,7 +559,9 @@ mod tests {
     fn texture_transforms_bevy_would_miss_move_into_the_coordinates() {
         let texture = json!({
             "index": 0,
-            "extensions": { TRANSFORM: { "scale": [2.0, 2.0], "offset": [0.5, 0.0] } },
+            "extensions": { TRANSFORM: {
+                "scale": [2.0, 2.0], "rotation": FRAC_PI_2, "offset": [0.5, 0.0],
+            } },
         });
         let primitive = |material| json!({ "attributes": { "POSITION": 0, "TEXCOORD_0": 1 }, "material": material });
         let json = json!({
@@ -537,14 +581,17 @@ mod tests {
             ],
             "meshes": [{ "primitives": [primitive(0), primitive(1)] }],
         });
-        let points = [0u16, 0, u16::MAX, u16::MAX];
+        let points = [0u16, 0, u16::MAX, 0];
         let points = points.iter().flat_map(|n| n.to_le_bytes()).collect();
         let scene = unpacked(json, &[vec![0; 24], points]).unwrap();
-        let coordinates = [0, 1].map(|index| {
+        let coordinates = |index: usize| {
             let primitive = &scene.0["meshes"][0]["primitives"][index];
             scene.numbers(&primitive["attributes"]["TEXCOORD_0"])
-        });
-        assert_eq!(coordinates, [[0.5, 0.0, 2.5, 2.0], [0.0, 0.0, 1.0, 1.0]]);
+        };
+        // Turned a quarter, the way Bevy turns the ones it applies itself.
+        let moved = coordinates(0).into_iter().zip([0.5, 0.0, 0.5, -2.0]);
+        assert!(moved.into_iter().all(|(a, b)| (a - b).abs() < 0.001));
+        assert_eq!(coordinates(1), [0.0, 0.0, 1.0, 0.0]);
     }
 
     #[test]
@@ -603,6 +650,8 @@ mod tests {
         assert!(load(past_the_end, triangles(3), 10).contains("end"));
         let huge = packed(0, &points, 16, usize::MAX, "ATTRIBUTES");
         assert!(load(huge, triangles(3), 10).contains("1 GB"));
+        assert!(load(good(), triangles(3), 1 << 40).contains("1 GB"));
+        assert!(load(good(), triangles(3), 0).contains("empty"));
         let mut filtered = triangles(3);
         filtered["extensions"][MESHOPT[0]]["filter"] = json!("COLOR");
         assert!(load(good(), filtered, 10).contains("stride"));
