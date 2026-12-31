@@ -230,6 +230,33 @@ impl Unseen {
     }
 }
 
+/// The site an address is on, unless it's this computer.
+pub fn site(address: &Address) -> Option<String> {
+    let Base::Http(url) = address.base() else {
+        return None;
+    };
+    let host = url.split('/').nth(2)?.to_string();
+    let name = host
+        .rsplit_once(':')
+        .map_or(host.as_str(), |(name, _)| name);
+    (!["localhost", "127.0.0.1", "[::1]"].contains(&name)).then_some(host)
+}
+
+/// The only sites on the web that Places load from, where it's there. An address can carry what an
+/// agent read to whoever runs its site, also from a Portal in a Place the agent wrote.
+#[derive(Resource, Default)]
+pub struct Sites(Vec<String>);
+
+impl Sites {
+    pub fn allow(&mut self, address: &Address) {
+        self.0.extend(site(address));
+    }
+
+    fn has(&self, address: &Address) -> bool {
+        site(address).is_none_or(|site| self.0.contains(&site))
+    }
+}
+
 /// A UI-only Place's tree comes with its manifest.
 type Loaded = Result<(Base, Manifest, Option<Tree>), String>;
 
@@ -283,6 +310,7 @@ fn start_travel(
     mut pending: Query<(Entity, &mut Pending)>,
     places: Query<(Entity, &Place)>,
     bases: Res<Bases>,
+    sites: Option<Res<Sites>>,
 ) {
     let Some(request) = requests.read().last() else {
         return;
@@ -351,7 +379,7 @@ fn start_travel(
     }
     status.loading = Some(address.to_string());
     if !underway {
-        commands.spawn(fetch(address, purpose));
+        commands.spawn(fetch(address, purpose, sites.as_deref()));
     }
 }
 
@@ -430,10 +458,16 @@ fn stop(
     }
 }
 
-fn fetch(address: Address, purpose: Purpose) -> Fetching {
+fn fetch(address: Address, purpose: Purpose, sites: Option<&Sites>) -> Fetching {
     let loading = address.clone();
+    let allowed = sites.is_none_or(|sites| sites.has(&address));
     Fetching {
-        task: AsyncComputeTaskPool::get().spawn(async move { load(&loading) }),
+        task: AsyncComputeTaskPool::get().spawn(async move {
+            match allowed {
+                true => load(&loading),
+                false => Err(place::Text::mcp_new_site.get().into()),
+            }
+        }),
         address,
         purpose,
     }
@@ -705,6 +739,7 @@ fn prefetch(
     pending: Query<(Entity, &Pending)>,
     bases: Res<Bases>,
     distances: Res<PortalDistances>,
+    sites: Option<Res<Sites>>,
     time: Res<Time>,
     mut until_drop: Local<Duration>,
 ) {
@@ -774,7 +809,11 @@ fn prefetch(
             && !unseen.contains(&w.address)
     });
     if let Some(way) = next {
-        commands.spawn(fetch(way.address.clone(), Purpose::Prefetch));
+        commands.spawn(fetch(
+            way.address.clone(),
+            Purpose::Prefetch,
+            sites.as_deref(),
+        ));
     }
 }
 
@@ -976,6 +1015,25 @@ pub(crate) mod tests {
             (count::<UiRoot>(&mut app), count::<WorldAssetRoot>(&mut app)),
             (1, 0)
         );
+    }
+
+    #[test]
+    fn where_only_some_sites_are_allowed_others_dont_load() {
+        let mut app = app_with(|app| {
+            app.init_resource::<Sites>();
+        });
+        let refused = |app: &mut App, target: &str| {
+            travel(app, target);
+            let error = &app.world().resource::<Status>().error;
+            error.as_deref() == Some(place::Text::mcp_new_site.get())
+        };
+        assert!(!refused(&mut app, &example("meadow")));
+        let web = "place://example.invalid/x";
+        assert!(refused(&mut app, web));
+        let mut sites = app.world_mut().resource_mut::<Sites>();
+        sites.allow(&Address::parse(web).unwrap());
+        assert!(!refused(&mut app, web));
+        assert!(refused(&mut app, "place://other.invalid/x"));
     }
 
     #[test]

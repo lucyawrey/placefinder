@@ -34,7 +34,7 @@ use crate::added_portals::{OpenPortal, Opened};
 use crate::bookmarks::Bookmarks;
 use crate::history::{History, Named};
 use crate::loading::Loading;
-use crate::places::{DropPlaces, Status, Travel, Traveling};
+use crate::places::{DropPlaces, Sites, Status, Travel, Traveling};
 use crate::portals::Portal;
 use crate::settings::Home;
 pub use hands::Hands;
@@ -557,10 +557,11 @@ fn answer(
     mut screenshots: Local<VecDeque<Shot>>,
     status: Res<Status>,
     loading: Res<Loading>,
-    (mut travel, mut open, mut drop): (
+    (mut travel, mut open, mut drop, mut sites): (
         MessageWriter<Travel>,
         MessageWriter<OpenPortal>,
         MessageWriter<DropPlaces>,
+        Option<ResMut<Sites>>,
     ),
     opened: Query<&Portal, Added<Opened>>,
     known: Known,
@@ -584,6 +585,10 @@ fn answer(
         match request {
             Request::Load(target, reply) => match Address::parse(&target) {
                 Ok(address) => {
+                    // The chat has asked by now, where it has to.
+                    if let Some(sites) = &mut sites {
+                        sites.allow(&address);
+                    }
                     travel.write(Travel::to(target));
                     loads.push((address.to_string(), reply));
                 }
@@ -591,6 +596,11 @@ fn answer(
             },
             Request::Portal(target, reply) => match &status.current {
                 Some(current) if current.manifest.spawn.is_some() => {
+                    if let Some(sites) = &mut sites
+                        && let Ok(address) = current.address.resolve(&target)
+                    {
+                        sites.allow(&address);
+                    }
                     open.write(OpenPortal(target.clone()));
                     opens.push((target, reply));
                 }

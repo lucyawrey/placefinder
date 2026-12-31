@@ -219,6 +219,7 @@ texts! {
     mcp_locked,
     mcp_no_text_input,
     mcp_own_ui,
+    mcp_new_site,
     mcp_no_portals_here,
     mcp_no_room,
     mcp_refused,

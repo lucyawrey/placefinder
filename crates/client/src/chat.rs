@@ -37,7 +37,7 @@ use crate::mcp::{Hands, Known, Server, Tools};
 use crate::menu::{self, BelowMenu, MenuOpen};
 use crate::mouse_capture::grab_cursor;
 use crate::nav::{EscapeCloses, change, find, read, set_tooltips};
-use crate::places::Status;
+use crate::places::{Status, site};
 use crate::settings::{ChatFolder, ChatMode, ChatOn, shown_folder, typed_folder};
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::short;
@@ -238,6 +238,8 @@ struct Talk {
     loading: bool,
     /// Whether the agent stopped by itself.
     ended: bool,
+    /// Whether its agent couldn't be started, which the chat says once.
+    unstarted: bool,
     /// Where the agent works.
     folder: PathBuf,
     mode: String,
@@ -248,6 +250,8 @@ struct Talk {
     /// Whether anything was sent in this conversation.
     talked: bool,
     working: bool,
+    /// How many prompts it still has to answer.
+    prompts: usize,
     /// When the agent last started to work.
     began: Instant,
     /// Whether the agent finished while it wasn't in view, or waits for an answer.
@@ -658,6 +662,8 @@ impl Talk {
             context: None,
             talked: false,
             working: false,
+            prompts: 0,
+            unstarted: false,
             began: Instant::now(),
             unseen: false,
             news: None,
@@ -677,7 +683,7 @@ impl Talk {
     fn start(&mut self, tree: &mut Tree, agent: &Agent, begin: Begin) {
         if let Err(e) = std::fs::create_dir_all(&self.folder) {
             let error = Text::agent_failed.fill(&[("error", &e)]);
-            return self.problem(tree, error);
+            return self.cant_start(tree, error);
         }
         let (folder, mode) = (self.folder.clone(), self.mode.clone());
         self.chat = (agent.start)(
@@ -687,8 +693,17 @@ impl Talk {
             agent.place.clone(),
             agent.tools.clone(),
         );
-        if self.chat.is_none() {
-            self.problem(tree, Text::agent_missing.get().into());
+        match self.chat {
+            Some(_) => self.unstarted = false,
+            None => self.cant_start(tree, Text::agent_missing.get().into()),
+        }
+    }
+
+    fn cant_start(&mut self, tree: &mut Tree, problem: String) {
+        self.loading = false;
+        // Each key typed tries again.
+        if !std::mem::replace(&mut self.unstarted, true) {
+            self.problem(tree, problem);
         }
     }
 
@@ -738,6 +753,7 @@ impl Talk {
         }
         self.unsaved = true;
         (self.talked, self.working) = (true, true);
+        self.prompts += 1;
         self.began = Instant::now();
         self.add_bubble(tree, text);
         true
@@ -815,6 +831,7 @@ impl Talk {
                 // It came too late for the last prompt, so it's one of its own.
                 if let (Err(text), Some(chat)) = (taken, &self.chat) {
                     chat.prompt(text);
+                    self.prompts += 1;
                     (self.working, self.began) = (true, Instant::now());
                 }
             }
@@ -832,7 +849,7 @@ impl Talk {
                 self.done(tree, Some(Text::agent_failed.fill(&[("error", &e)])));
             }
             Said::Ended(e) => {
-                self.done(tree, Some(Text::agent_ended.fill(&[("error", &e)])));
+                self.gone(tree, Some(Text::agent_ended.fill(&[("error", &e)])));
                 self.ended = true;
             }
         }
@@ -879,7 +896,26 @@ impl Talk {
     }
 
     /// The turn is over, with what went wrong, if anything did.
+    /// The agent answered a prompt, or couldn't.
     fn done(&mut self, tree: &mut Tree, problem: Option<String>) {
+        self.prompts = self.prompts.saturating_sub(1);
+        if self.prompts == 0 {
+            return self.end(tree, problem);
+        }
+        self.close_message(tree);
+        if let Some(problem) = problem {
+            self.problem(tree, problem);
+        }
+    }
+
+    /// The agent is gone, and with it what it was doing.
+    fn gone(&mut self, tree: &mut Tree, problem: Option<String>) {
+        (self.prompts, self.adding, self.loading) = (0, 0, false);
+        self.end(tree, problem);
+    }
+
+    /// The agent has nothing more to do.
+    fn end(&mut self, tree: &mut Tree, problem: Option<String>) {
         self.close_message(tree);
         self.drop_cards(tree);
         self.acts.clear();
@@ -1864,18 +1900,6 @@ fn turn_off(
     }
 }
 
-/// The site an address is on, unless it's this computer.
-fn site(address: &Address) -> Option<String> {
-    let Base::Http(url) = address.base() else {
-        return None;
-    };
-    let host = url.split('/').nth(2)?.to_string();
-    let name = host
-        .rsplit_once(':')
-        .map_or(host.as_str(), |(name, _)| name);
-    (!["localhost", "127.0.0.1", "[::1]"].contains(&name)).then_some(host)
-}
-
 /// The person's own input ends what the agent does in their window, which it then has to ask for
 /// again.
 fn take_over(
@@ -1976,24 +2000,32 @@ fn listen(
 
 /// Finds out whether the person is signed in when they open the chat, and when they sign in or out.
 fn sign_in(
-    mut panel: Single<&mut Panel>,
+    panel: Single<(&mut UiRoot, &mut Panel)>,
     agent: Res<Agent>,
     sheet: Res<OpenSheet>,
     mut open: Local<bool>,
 ) {
+    let (mut ui, mut panel) = panel.into_inner();
     let was = std::mem::replace(&mut *open, sheet.is(Sheet::Chat));
     if *open && !was {
         panel.sign_in.check(agent.auth);
     }
     if panel.sign_in.poll() {
         // The agents that run started without this account.
-        let panel = &mut **panel;
+        let panel = &mut *panel;
         panel.usage.clear();
         if panel.sign_in.signed_in() {
             panel.sign_in.check(agent.auth);
         }
         for talk in &mut panel.talks {
+            // Its agent hasn't said everything that was said yet, and nobody asked it anything.
+            if talk.loading {
+                continue;
+            }
             panel.ending.end(talk.chat.take());
+            if talk.working {
+                talk.gone(&mut ui.tree, None);
+            }
             if !talk.talked {
                 talk.id = None;
             }
@@ -2418,6 +2450,7 @@ mod tests {
                 tools: None,
                 auth: |_| None,
             })
+            .insert_resource(ChatFolder(std::env::temp_dir().join("placefinder-chats")))
             .add_plugins((ChatPlugin, McpPlugin { port: None }));
         });
         let mut binds = app.world_mut().resource_mut::<Keybinds>();
@@ -2554,6 +2587,38 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_works_until_each_message_that_came_too_late_is_answered() {
+        let mut app = chatting(false);
+        say(&mut app, "wait");
+        say(&mut app, "late");
+        say(&mut app, "late");
+        run_until(&mut app, |panel| panel.adding == 0);
+        assert_eq!(panel(&mut app).3.prompts, 3);
+        press(&mut app, "send");
+        run_until(&mut app, |panel| !panel.working);
+        assert_eq!(
+            said(&mut app),
+            ["wait", "late", "late", "wait", "late", "late"]
+        );
+    }
+
+    #[test]
+    fn an_answer_can_end_before_the_agent_gives_a_late_message_back() {
+        let mut app = chatting(false);
+        say(&mut app, "hello");
+        run_until(&mut app, |panel| !panel.working);
+        let root = panel(&mut app).0;
+        let mut query = app.world_mut().query::<(&mut UiRoot, &mut Panel)>();
+        let (mut ui, mut talk) = query.get_mut(app.world_mut(), root).unwrap();
+        (talk.working, talk.prompts, talk.adding) = (true, 1, 1);
+        talk.hear(&mut ui.tree, Said::Done(StopReason::EndTurn));
+        talk.hear(&mut ui.tree, Said::Added(Err("again".into())));
+        assert!(talk.working && talk.adding == 0);
+        run_until(&mut app, |panel| !panel.working);
+        assert_eq!(said(&mut app).last().unwrap(), "again");
+    }
+
+    #[test]
     fn a_message_sent_while_the_agent_talks_shows_after_what_it_says() {
         let mut app = chatting(false);
         say(&mut app, "wait");
@@ -2687,8 +2752,13 @@ mod tests {
             let auth: fn(&[&str]) -> Option<Child> =
                 |_| std::process::Command::new("true").spawn().ok();
             app.world_mut().resource_mut::<Agent>().auth = auth;
+            press(&mut app, "new");
+            // Another chat's agent is still at work.
+            say(&mut app, "wait");
+            run_until(&mut app, |panel| panel.id.is_some() && panel.working);
             press(&mut app, "sign_in_plan");
             run_until(&mut app, |panel| !panel.sign_in.needed());
+            assert!(!panel(&mut app).3.working);
             say(&mut app, "hello");
             run_until(&mut app, |panel| !panel.working);
             assert!(said(&mut app).contains(&"hello".to_string()));
@@ -2840,6 +2910,31 @@ mod tests {
         say(&mut app, "hello");
         run_until(&mut app, |panel| !panel.working);
         assert_eq!(said(&mut app), ["asked", "said", "hello", "hello"]);
+    }
+
+    #[test]
+    fn a_chat_from_before_that_cant_open_says_why_once() {
+        let mut app = chatting(false);
+        let file = std::env::temp_dir().join(format!("chat-{}-file", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        for (id, folder) in [("gone", std::env::temp_dir()), ("Nowhere", file.join("in"))] {
+            app.world_mut().resource_mut::<Chats>().put(Saved {
+                id: id.into(),
+                folder,
+                title: id.into(),
+                archived: false,
+            });
+            app.update();
+            open(&mut app, id);
+            run_until(&mut app, |panel| !panel.loading);
+            let input = find(&panel(&mut app).1.tree, "text");
+            for typed in ["a", "ab"] {
+                let kind = EventKind::Change(Value::Text(typed.into()));
+                send(&mut app, input, kind);
+            }
+            assert_eq!(said(&mut app).len(), 1);
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]
@@ -3030,6 +3125,7 @@ mod tests {
         });
         let [first, second] = &folders;
         let mut app = chatting(false);
+        let own = app.world().resource::<ChatFolder>().0.clone();
         choose_folder(&mut app, first.to_str().unwrap());
         assert_eq!(panel(&mut app).3.folder, *first);
         say(&mut app, "hello");
@@ -3046,7 +3142,7 @@ mod tests {
 
         choose_folder(&mut app, second.join("missing").to_str().unwrap());
         assert!(panel(&mut app).3.missing.is_some());
-        assert_eq!(*app.world().resource::<ChatFolder>(), ChatFolder::default());
+        assert_eq!(app.world().resource::<ChatFolder>().0, own);
         for folder in &folders {
             std::fs::remove_dir(folder).unwrap();
         }

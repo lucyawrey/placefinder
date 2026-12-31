@@ -4,6 +4,7 @@ use bevy::app::ScheduleRunnerPlugin;
 use bevy::prelude::*;
 
 use super::Server;
+use crate::places::Sites;
 
 /// Runs the app without a window, for an agent to try Places in, and serves the developer MCP on its
 /// input and output. It ends when its input does.
@@ -19,6 +20,7 @@ impl Plugin for HeadlessPlugin {
     fn build(&self, app: &mut App) {
         let tools = app.world().resource::<Server>().tools.clone();
         app.insert_resource(Headless)
+            .init_resource::<Sites>()
             .add_plugins(ScheduleRunnerPlugin::run_loop(FRAME));
         std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()

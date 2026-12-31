@@ -545,6 +545,9 @@ pub mod tests {
             )
             .on_receive_request(
                 async |it: LoadSessionRequest, to, client| {
+                    if it.session_id.0.as_ref() == "gone" {
+                        return to.respond_with_error(Error::invalid_params());
+                    }
                     for update in [
                         SessionUpdate::UserMessageChunk(ContentChunk::new("asked".into())),
                         says("said"),
