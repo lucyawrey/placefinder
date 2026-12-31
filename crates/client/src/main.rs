@@ -44,6 +44,7 @@ mod teleport;
 mod theme;
 mod toasts;
 mod top_bar;
+mod unpack;
 mod views;
 mod vr;
 mod vr_toasts;
