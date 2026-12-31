@@ -2473,8 +2473,10 @@ dependencies = [
  "pulldown-cmark",
  "rmcp",
  "serde",
+ "sha2",
  "tokio",
  "ui",
+ "ureq",
  "winresource",
 ]
 

@@ -3,6 +3,7 @@
 mod account;
 mod claude;
 mod connection;
+mod install;
 mod message;
 pub mod saved;
 mod tools;
@@ -47,6 +48,7 @@ use crate::top_bar::{BOTTOM, Pieces};
 use crate::window_mode::{self, Buttons, IsImmersive, show_on};
 use claude::SignIn;
 use connection::{Approval, Begin, Chat, Said};
+use install::{Install, Source};
 use message::{Block, Spans, Style};
 use saved::{Chats, Saved};
 use tools::Act;
@@ -60,7 +62,7 @@ impl Plugin for ChatPlugin {
             .init_resource::<ChatMode>()
             .init_resource::<ChatOn>()
             .init_resource::<Chats>()
-            .add_systems(Startup, (spawn, spawn_box, give_tools))
+            .add_systems(Startup, (spawn, spawn_box, give_tools, install::clean))
             .add_systems(
                 Update,
                 (
@@ -70,6 +72,7 @@ impl Plugin for ChatPlugin {
                     listen,
                     let_act,
                     account::act,
+                    end_install,
                     sign_in,
                     show,
                     show_list,
@@ -97,6 +100,8 @@ struct Agent {
     tools: Option<Tools>,
     /// Starts one of its commands for signing in.
     auth: fn(&[&str]) -> Option<Child>,
+    /// Where to download it from, if it isn't on this computer.
+    offer: fn() -> Option<Source>,
 }
 
 impl Default for Agent {
@@ -115,6 +120,7 @@ impl Default for Agent {
             place: None,
             tools: None,
             auth: claude::auth,
+            offer: || install::source().filter(|_| claude::is_missing()),
         }
     }
 }
@@ -176,6 +182,11 @@ struct Panel {
     /// Whether the button that deletes was pressed once.
     sure: bool,
     list: Vec<Row>,
+    /// What to download when the agent isn't on this computer.
+    offer: Option<Source>,
+    install: Option<Install>,
+    /// Why the last install failed.
+    install_failed: Option<String>,
     sign_in: SignIn,
     /// How much of each of the plan's limits is used, in percent.
     usage: Vec<(String, f64)>,
@@ -357,6 +368,7 @@ fn spawn(mut commands: Commands) {
         ("hint", Text::chat_hint),
         ("start_next_text", Text::chat_folder_start),
         ("work_here_text", Text::chat_work_here),
+        ("install_text", Text::install),
         ("sign_in_plan_text", Text::sign_in_plan),
         ("sign_in_console_text", Text::sign_in_console),
         ("sign_in_cancel_text", Text::sign_in_cancel),
@@ -395,6 +407,9 @@ fn spawn(mut commands: Commands) {
         archived: false,
         sure: false,
         list: Vec::new(),
+        offer: None,
+        install: None,
+        install_failed: None,
         sign_in: SignIn::default(),
         usage: Vec::new(),
         ending: Ending::default(),
@@ -1823,7 +1838,14 @@ fn act(
                 (EventKind::Activate, "sign_in_console") => {
                     panel.sign_in.start(agent.auth, "--console");
                 }
-                (EventKind::Activate, "sign_in_cancel") => panel.sign_in.cancel(),
+                (EventKind::Activate, "install") => {
+                    panel.install_failed = None;
+                    panel.install = panel.offer.clone().map(Install::start);
+                }
+                (EventKind::Activate, "sign_in_cancel") => {
+                    panel.install = None;
+                    panel.sign_in.cancel();
+                }
                 (EventKind::Activate, _)
                     if let Some(row) = panel.list.iter().find(|row| row.row == event.element) =>
                 {
@@ -1893,6 +1915,7 @@ fn turn_off(
             panel.ending.end(talk.chat);
         }
         panel.chosen = None;
+        panel.install = None;
         panel.sign_in.cancel();
         if sheet.is(Sheet::Chat) {
             sheet.0 = None;
@@ -1998,6 +2021,31 @@ fn listen(
     panel.rest();
 }
 
+/// Starts the conversations that had no agent once it's installed.
+fn end_install(panel: Single<(&mut UiRoot, &mut Panel)>, agent: Res<Agent>) {
+    let (mut ui, mut panel) = panel.into_inner();
+    let Some(ended) = panel.install.as_mut().and_then(Install::poll) else {
+        return;
+    };
+    panel.install = None;
+    panel.install_failed = ended.err().map(|e| e.to_string());
+    if panel.install_failed.is_some() {
+        return;
+    }
+    panel.offer = None;
+    panel.sign_in.check(agent.auth);
+    for talk in panel.talks.iter_mut().filter(|talk| talk.unstarted) {
+        for row in ui.tree.children(talk.rows).to_vec() {
+            ui.tree.remove(row);
+        }
+        talk.unstarted = false;
+        if let Some(id) = talk.id.clone() {
+            talk.loading = true;
+            talk.start(&mut ui.tree, &agent, Begin::Load(id));
+        }
+    }
+}
+
 /// Finds out whether the person is signed in when they open the chat, and when they sign in or out.
 fn sign_in(
     panel: Single<(&mut UiRoot, &mut Panel)>,
@@ -2008,6 +2056,7 @@ fn sign_in(
     let (mut ui, mut panel) = panel.into_inner();
     let was = std::mem::replace(&mut *open, sheet.is(Sheet::Chat));
     if *open && !was {
+        panel.offer = (agent.offer)();
         panel.sign_in.check(agent.auth);
     }
     if panel.sign_in.poll() {
@@ -2141,12 +2190,40 @@ fn show(
         panel.sign_in.waits(),
         claude::is_remote(),
     );
-    set("talk", &|e| e.hidden = out && !panel.talked);
-    set("typing", &|e| e.hidden = out);
+    let megabytes = |bytes: u64| bytes / 1_000_000;
+    let size = panel.offer.as_ref().map(|offer| megabytes(offer.size));
+    let (offers, installs) = (size.is_some(), panel.install.is_some());
+    let size = size.unwrap_or_default();
+    set("talk", &|e| e.hidden = offers || out && !panel.talked);
+    set("typing", &|e| e.hidden = offers || out);
     set("sign_in", &|e| {
-        (e.hidden, e.grow) = (!out, !panel.talked);
+        (e.hidden, e.grow) = (!offers && !out, offers || !panel.talked);
     });
     set("sign_in_note", &|e| {
+        if offers {
+            let bytes = panel.install.as_ref().map(Install::bytes);
+            (e.text, e.color) = match (bytes, &panel.install_failed) {
+                (Some(Some(bytes)), _) => {
+                    let done = megabytes(bytes);
+                    let slots: &[(&str, &dyn std::fmt::Display)] =
+                        &[("done", &done), ("size", &size)];
+                    (Text::install_progress.fill(slots), Some(Token::Foreground))
+                }
+                (Some(None), _) => (
+                    Text::install_unpacking.get().into(),
+                    Some(Token::Foreground),
+                ),
+                (None, Some(error)) => (
+                    Text::install_failed.fill(&[("error", error)]),
+                    Some(Token::Danger),
+                ),
+                (None, None) => (
+                    Text::install_note.fill(&[("size", &size)]),
+                    Some(Token::Muted),
+                ),
+            };
+            return;
+        }
         let (text, color) = match () {
             _ if waits => (Text::sign_in_waits, Token::Foreground),
             _ if remote => (Text::sign_in_remote, Token::Foreground),
@@ -2156,9 +2233,10 @@ fn show(
         (e.text, e.color) = (text.get().into(), Some(color));
     });
     for id in ["sign_in_plan", "sign_in_console"] {
-        set(id, &|e| e.hidden = waits || remote);
+        set(id, &|e| e.hidden = offers || waits || remote);
     }
-    set("sign_in_cancel", &|e| e.hidden = !waits);
+    set("install", &|e| e.hidden = !offers || installs);
+    set("sign_in_cancel", &|e| e.hidden = !waits && !installs);
     set("hint", &|e| e.hidden = !empty);
     set("agent_mode", &|e| {
         e.hidden = !modes;
@@ -2421,6 +2499,7 @@ fn follow(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
     use bevy::ecs::system::RunSystemOnce;
@@ -2449,6 +2528,7 @@ mod tests {
                 place: None,
                 tools: None,
                 auth: |_| None,
+                offer: || None,
             })
             .insert_resource(ChatFolder(std::env::temp_dir().join("placefinder-chats")))
             .add_plugins((ChatPlugin, McpPlugin { port: None }));
@@ -2763,6 +2843,53 @@ mod tests {
             run_until(&mut app, |panel| !panel.working);
             assert!(said(&mut app).contains(&"hello".to_string()));
         }
+    }
+
+    #[test]
+    fn someone_without_the_agent_installs_it_and_their_saved_chat_opens() {
+        static SOURCE: OnceLock<Source> = OnceLock::new();
+        SOURCE.get_or_init(|| install::tests::source("panel"));
+        fn missing() -> Option<Source> {
+            let source = SOURCE.get().unwrap();
+            let installed = std::fs::read_dir(&source.folder).unwrap().next().is_some();
+            (!installed).then(|| source.clone())
+        }
+        let mut app = chatting(false);
+        tap(&mut app, KeyCode::Escape);
+        let mut agent = app.world_mut().resource_mut::<Agent>();
+        agent.offer = missing;
+        agent.start = |folder, mode, begin, place, tools| {
+            if missing().is_some() {
+                return None;
+            }
+            let agent = connection::tests::agent();
+            Some(Chat::start(agent, folder, mode.into(), begin, place, tools))
+        };
+        app.world_mut().resource_mut::<Chats>().put(Saved {
+            id: "saved".into(),
+            folder: std::env::temp_dir(),
+            title: "saved".into(),
+            archived: false,
+        });
+        tap(&mut app, KeyCode::KeyG);
+        (0..3).for_each(|_| app.update());
+        open(&mut app, "saved");
+        (0..3).for_each(|_| app.update());
+        let shown = |app: &mut App| {
+            let (_, ui, _, _) = panel(app);
+            let shown = |id: &&str| !ui.tree.element(find(&ui.tree, id)).hidden;
+            let ids = ["talk", "typing", "sign_in", "install", "sign_in_cancel"];
+            ids.into_iter().filter(shown).collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&mut app), ["sign_in", "install"]);
+
+        press(&mut app, "install");
+        assert!(panel(&mut app).3.install.is_some());
+        run_until(&mut app, |panel| panel.offer.is_none() && !panel.loading);
+        app.update();
+        assert_eq!(shown(&mut app), ["talk", "typing"]);
+        assert!(said(&mut app).contains(&"asked".to_string()));
+        std::fs::remove_dir_all(&SOURCE.get().unwrap().folder).unwrap();
     }
 
     #[cfg(unix)]

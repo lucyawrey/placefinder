@@ -52,6 +52,7 @@
           <Box width=Px(320.0) gap=M>
             <Text id="sign_in_note"/>
             <Box height=Px(4.0)/>
+            <Box id="install" pressable=true focusable=true height=Px(32.0) align=Center justify=Center background=Accent radius=Px(16.0)><Text id="install_text" color=Background bold=true/></Box>
             <Box id="sign_in_plan" pressable=true focusable=true height=Px(32.0) align=Center justify=Center background=Accent radius=Px(16.0)><Text id="sign_in_plan_text" color=Background bold=true/></Box>
             <Box id="sign_in_console" pressable=true focusable=true height=Px(32.0) align=Center justify=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Text id="sign_in_console_text"/></Box>
             <Box id="sign_in_cancel" pressable=true focusable=true height=Px(32.0) align=Center justify=Center background=Raised border=Px(1.0) border_color=Line radius=Px(16.0)><Text id="sign_in_cancel_text"/></Box>

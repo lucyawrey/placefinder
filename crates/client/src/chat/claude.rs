@@ -3,10 +3,13 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use agent_client_protocol::{AcpAgent, AcpAgentConfig};
 use rmcp::serde_json::{Value, from_reader};
+
+use super::install::{self, OLDEST_CLAUDE};
 
 /// In milliseconds.
 const A_DAY: &str = "86400000";
@@ -17,7 +20,33 @@ const PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// The adapter, `claude-agent-acp`, which runs Claude Code.
 fn adapter() -> Option<PathBuf> {
     let named = std::env::var_os("PLACEFINDER_CLAUDE_AGENT");
-    named.map_or_else(|| find("claude-agent-acp"), |path| Some(path.into()))
+    (named.map(PathBuf::from))
+        .or_else(|| find("claude-agent-acp"))
+        .or_else(install::adapter)
+}
+
+pub fn is_missing() -> bool {
+    adapter().is_none()
+}
+
+/// The person's own Claude Code, unless it's too old for the downloaded adapter. Asking its version
+/// can take a moment, so `install` does it first, on its own thread.
+pub fn own() -> Option<&'static PathBuf> {
+    static OWN: OnceLock<Option<PathBuf>> = OnceLock::new();
+    OWN.get_or_init(|| find("claude").filter(|path| !is_old(path)))
+        .as_ref()
+}
+
+fn is_old(claude: &Path) -> bool {
+    let mut command = Command::new(claude);
+    install::hide_console(&mut command);
+    let Ok(said) = command.arg("--version").output() else {
+        return true;
+    };
+    // Such as "2.1.358 (Claude Code)".
+    let said = String::from_utf8_lossy(&said.stdout);
+    let version = said.split([' ', '.']).map_while(|part| part.parse().ok());
+    version.take(3).collect::<Vec<u32>>() < OLDEST_CLAUDE.to_vec()
 }
 
 /// A program in the `PATH`, or in a folder that a `PATH` often lacks when an app wasn't started
@@ -59,8 +88,12 @@ fn environment(path: &Path) -> Vec<(&'static str, OsString)> {
     if let Ok(folders) = std::env::join_paths(folders) {
         environment.push(("PATH", folders));
     }
+    let claude = match install::adapter().as_deref() == Some(path) {
+        true => own().cloned(),
+        false => find("claude"),
+    };
     if std::env::var_os("CLAUDE_CODE_EXECUTABLE").is_none()
-        && let Some(claude) = find("claude")
+        && let Some(claude) = claude
     {
         environment.push(("CLAUDE_CODE_EXECUTABLE", claude.into()));
     }
