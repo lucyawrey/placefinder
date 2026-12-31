@@ -48,7 +48,7 @@ use crate::toasts::{self, Toast, Toasts};
 use crate::top_bar::{BOTTOM, Pieces};
 use crate::window_mode::{self, Buttons, IsImmersive, show_on};
 use claude::SignIn;
-use connection::{Approval, Begin, Chat, Form, Said};
+use connection::{Approval, Begin, Chat, Form, Said, TaskState, TaskUpdate};
 use install::{Install, Source};
 use message::{Block, Spans, Style};
 use question::Questions;
@@ -149,6 +149,9 @@ const GLIDE: f32 = 0.06;
 const STILL: f32 = 2.0;
 /// Frames until the chat is no longer drawn or in the way of a press, once it's closed.
 const GONE: u32 = 3;
+/// How long an agent is kept after a task of its ends, in seconds: it may start to work on what came
+/// out of it.
+const AFTER_TASK: u64 = 10;
 /// How many characters of the agent's own name for an answer fit on its button.
 const LONGEST_NAME: usize = 40;
 /// The most lines shown of a file's changes or a command's output.
@@ -265,6 +268,13 @@ struct Talk {
     working: bool,
     /// How many prompts it still has to answer.
     prompts: usize,
+    /// The agent's name for the turn it started by itself, while that goes on.
+    turn: Option<String>,
+    /// What it runs in the background, and what holds the rows of that.
+    tasks: Vec<Task>,
+    task_rows: Id,
+    /// When the last of them ended.
+    task_ended: Option<Instant>,
     /// When the agent last started to work.
     began: Instant,
     /// Whether the agent finished while it wasn't in view, or waits for an answer.
@@ -306,12 +316,25 @@ struct Step {
     holder: Id,
     /// Whether it shows what the person answered.
     answered: bool,
+    /// Whether it goes on in the background.
+    background: bool,
     call: ToolCall,
     row: Id,
     title: Id,
     note: Id,
     failed: Id,
     details: Id,
+}
+
+/// Something the agent runs in the background, and its row.
+struct Task {
+    /// The agent's name for it.
+    id: String,
+    row: Id,
+    title: Id,
+    time: Id,
+    stop: Id,
+    began: Instant,
 }
 
 /// An approval or questions that wait for the person.
@@ -609,6 +632,7 @@ impl Panel {
             tree.update(self.talks[left].rows, |e| e.hidden = true);
             tree.update(self.talks[left].later, |e| e.hidden = true);
             tree.update(self.talks[left].asking, |e| e.hidden = true);
+            tree.update(self.talks[left].task_rows, |e| e.hidden = true);
             if !self.talks[left].talked {
                 let left = self.take(tree, left);
                 self.ending.end(left.chat);
@@ -616,6 +640,8 @@ impl Panel {
         }
         let rows = self.rows;
         change(tree, rows, |e| e.hidden = false);
+        let tasks = self.task_rows;
+        change(tree, tasks, |e| e.hidden = false);
         let (later, none) = (self.later, self.waiting.is_empty());
         change(tree, later, |e| e.hidden = none);
         let (asking, none) = (self.asking, self.cards.is_empty());
@@ -630,6 +656,7 @@ impl Panel {
         tree.remove(talk.rows);
         tree.remove(talk.later);
         tree.remove(talk.asking);
+        tree.remove(talk.task_rows);
         if at < self.at {
             self.at -= 1;
         }
@@ -639,7 +666,9 @@ impl Panel {
     /// Ends the agents that nobody needs now: each takes a few hundred megabytes.
     fn rest(&mut self) {
         for (at, talk) in self.talks.iter_mut().enumerate() {
-            let busy = talk.working || talk.loading || talk.adding > 0;
+            let after_task =
+                (talk.task_ended).is_some_and(|it| it.elapsed().as_secs() < AFTER_TASK);
+            let busy = talk.busy() || talk.adding > 0 || after_task;
             let idle = at != self.at && talk.id.is_some() && !busy;
             if talk.ended || idle {
                 self.ending.end(talk.chat.take());
@@ -649,6 +678,11 @@ impl Panel {
 }
 
 impl Talk {
+    /// Whether ending its agent would end something it's doing.
+    fn busy(&self) -> bool {
+        self.working || self.loading || !self.tasks.is_empty()
+    }
+
     fn set_mode(&mut self, mode: &str) {
         self.mode = mode.into();
         if let Some(chat) = &self.chat {
@@ -668,6 +702,10 @@ impl Talk {
             rows: tree.append(messages, holder(false)),
             asking: tree.append(messages, holder(true)),
             later: tree.append(messages, holder(true)),
+            task_rows: tree.append(find(tree, "tasks"), Element::new(Kind::Box)),
+            tasks: Vec::new(),
+            task_ended: None,
+            turn: None,
             waiting: Vec::new(),
             adding: 0,
             id: None,
@@ -793,7 +831,11 @@ impl Talk {
     fn stop(&mut self, tree: &mut Tree) {
         self.drop_cards(tree);
         self.acts.clear();
-        if let Some(chat) = &self.chat {
+        let Some(chat) = &self.chat else { return };
+        if let Some(turn) = &self.turn {
+            chat.stop_task(turn.clone());
+        }
+        if self.prompts > 0 {
             chat.stop();
         }
     }
@@ -830,6 +872,9 @@ impl Talk {
                 SessionUpdate::ToolCall(call) => self.add_step(tree, call),
                 SessionUpdate::ToolCallUpdate(update) => {
                     if let Some(step) = self.steps.get_mut(&update.tool_call_id) {
+                        step.background |= (update.meta.as_ref())
+                            .and_then(|meta| meta.get("jetbrains"))
+                            .is_some_and(|it| it["air"]["asyncTasks"]["backgrounded"] == true);
                         step.call.update(update.fields);
                         step.draw(tree);
                         if !step.answered {
@@ -848,6 +893,7 @@ impl Talk {
                 }
                 _ => {}
             },
+            Said::Task(update) => self.hear_task(tree, update),
             Said::Asks(approval) => self.ask(tree, approval),
             Said::Questions(form) => self.question(tree, form),
             Said::Acts(_) | Said::Usage(_) => unreachable!("`listen` takes them"),
@@ -878,6 +924,70 @@ impl Talk {
                 self.ended = true;
             }
         }
+    }
+
+    fn hear_task(&mut self, tree: &mut Tree, update: TaskUpdate) {
+        match update {
+            TaskUpdate::Spawned {
+                async_task_id,
+                task_type,
+                ..
+            } if task_type == "turn" => {
+                self.turn = Some(async_task_id);
+                if !self.working {
+                    (self.working, self.began) = (true, Instant::now());
+                }
+            }
+            TaskUpdate::Spawned {
+                async_task_id,
+                description,
+                ..
+            } => {
+                let task = Task::new(tree, self.task_rows, async_task_id, &description);
+                self.tasks.push(task);
+            }
+            TaskUpdate::Progress {
+                async_task_id,
+                description,
+            } => {
+                let task = self.tasks.iter().find(|task| task.id == async_task_id);
+                if let (Some(task), Some(description)) = (task, description) {
+                    change(tree, task.title, |e| e.text = first_line(&description));
+                }
+            }
+            TaskUpdate::State {
+                state: TaskState::Running | TaskState::Paused,
+                ..
+            } => {}
+            TaskUpdate::State {
+                async_task_id,
+                state,
+                summary,
+            } => {
+                if self.turn.as_ref() == Some(&async_task_id) {
+                    self.turn = None;
+                    let error = summary.unwrap_or_default();
+                    let problem = (state == TaskState::Failed)
+                        .then(|| Text::agent_failed.fill(&[("error", &error)]));
+                    self.end_if_idle(tree, problem);
+                } else if let Some(at) = self.tasks.iter().position(|it| it.id == async_task_id) {
+                    self.end_task(tree, at, state);
+                }
+            }
+        }
+    }
+
+    fn end_task(&mut self, tree: &mut Tree, at: usize, state: TaskState) {
+        let task = self.tasks.remove(at);
+        self.task_ended = Some(Instant::now());
+        let name = tree.element(task.title).text.clone();
+        tree.remove(task.row);
+        let (text, color) = match state {
+            TaskState::Failed => (Text::task_failed, Token::Danger),
+            TaskState::Stopped => (Text::task_stopped, Token::Muted),
+            _ => return,
+        };
+        self.add_line(tree, text.fill(&[("task", &name)]), color);
     }
 
     fn offer_models(&mut self, tree: &mut Tree, options: Vec<SessionConfigOption>) {
@@ -924,7 +1034,12 @@ impl Talk {
     /// The agent answered a prompt, or couldn't.
     fn done(&mut self, tree: &mut Tree, problem: Option<String>) {
         self.prompts = self.prompts.saturating_sub(1);
-        if self.prompts == 0 {
+        self.end_if_idle(tree, problem);
+    }
+
+    /// A prompt or a turn of the agent's own is over, and maybe there's another.
+    fn end_if_idle(&mut self, tree: &mut Tree, problem: Option<String>) {
+        if self.prompts == 0 && self.turn.is_none() {
             return self.end(tree, problem);
         }
         self.close_message(tree);
@@ -936,6 +1051,10 @@ impl Talk {
     /// The agent is gone, and with it what it was doing.
     fn gone(&mut self, tree: &mut Tree, problem: Option<String>) {
         (self.prompts, self.adding, self.loading) = (0, 0, false);
+        self.turn = None;
+        while !self.tasks.is_empty() {
+            self.end_task(tree, 0, TaskState::Stopped);
+        }
         self.end(tree, problem);
     }
 
@@ -954,10 +1073,14 @@ impl Talk {
     }
 
     fn problem(&mut self, tree: &mut Tree, text: String) {
+        self.add_line(tree, text, Token::Danger);
+    }
+
+    fn add_line(&mut self, tree: &mut Tree, text: String, color: Token) {
         tree.append(
             self.rows,
             Element {
-                color: Some(Token::Danger),
+                color: Some(color),
                 ..words(&text)
             },
         );
@@ -1077,6 +1200,7 @@ impl Talk {
         let step = Step {
             holder,
             answered: false,
+            background: false,
             row,
             title,
             note,
@@ -1280,6 +1404,10 @@ impl Talk {
                 Ok(()) => *copied = Some(now),
                 Err(e) => error!("can't copy: {e}"),
             }
+        } else if let Some(task) = self.tasks.iter().find(|task| task.stop == pressed) {
+            if let Some(chat) = &self.chat {
+                chat.stop_task(task.id.clone());
+            }
         } else if let Some(step) = self.steps.values().find(|step| step.row == pressed) {
             let hidden = !tree.element(step.details).hidden;
             tree.update(step.details, |e| e.hidden = hidden);
@@ -1363,6 +1491,65 @@ impl Message {
     }
 }
 
+impl Task {
+    fn new(tree: &mut Tree, holder: Id, id: String, description: &str) -> Self {
+        let row = tree.append(
+            holder,
+            Element {
+                align: Some(Align::Center),
+                gap: Some(Space::S),
+                font: Some(Font::Mono),
+                font_size: Some(TextSize::S),
+                ..across()
+            },
+        );
+        tree.append(row, room(0.0, 0.0));
+        tree.append(row, icon(IconName::Clock, Token::Muted));
+        let title = Element {
+            text: first_line(description),
+            ..Element::new(Kind::Text)
+        };
+        let title = tree.append(row, title);
+        tree.append(row, growing());
+        let time = Element {
+            color: Some(Token::Muted),
+            ..Element::new(Kind::Text)
+        };
+        let time = tree.append(row, time);
+        let stop = Element {
+            pressable: true,
+            focusable: true,
+            quiet: true,
+            radius: Some(Space::Px(14.0)),
+            align: Some(Align::Center),
+            justify: Some(Justify::Center),
+            tooltip: Text::stop_task.get().into(),
+            ..room(28.0, 28.0)
+        };
+        let stop = tree.append(row, stop);
+        tree.append(stop, icon(IconName::X, Token::Muted));
+        Task {
+            id,
+            row,
+            title,
+            time,
+            stop,
+            began: Instant::now(),
+        }
+    }
+}
+
+/// The first line of a text, as long as a row has room for.
+fn first_line(text: &str) -> String {
+    short(text.lines().next().unwrap_or_default(), LONGEST_STEP)
+}
+
+/// How long ago something began, in minutes and seconds.
+fn time_since(began: Instant) -> String {
+    let seconds = began.elapsed().as_secs();
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
 impl Step {
     fn draw(&self, tree: &mut Tree) {
         let call = &self.call;
@@ -1382,7 +1569,10 @@ impl Step {
             }
             None => (
                 tools::title(call.title.lines().next().unwrap_or_default()).to_string(),
-                String::new(),
+                match self.background {
+                    true => Text::step_in_background.get().into(),
+                    false => String::new(),
+                },
             ),
         };
         change(tree, self.title, |e| e.text = short(&title, LONGEST_STEP));
@@ -2157,7 +2347,7 @@ fn sign_in(
                 continue;
             }
             panel.ending.end(talk.chat.take());
-            if talk.working {
+            if talk.busy() {
                 talk.gone(&mut ui.tree, None);
             }
             if !talk.talked {
@@ -2207,6 +2397,9 @@ fn show(
     let (empty, blank) = (typed.is_empty(), typed.trim().is_empty());
     let modes = !tree.children(find(tree, "agent_mode")).is_empty();
     let step = panel.current_step(tree).to_string();
+    for task in &panel.tasks {
+        change(tree, task.time, |e| e.text = time_since(task.began));
+    }
     if panel.working {
         light_dots(tree, panel.cards.is_empty().then_some(panel.began));
     }
@@ -2360,8 +2553,8 @@ fn show(
         e.border_color = Some(if working { Token::Accent } else { Token::Line });
     });
     set("work", &|e| e.hidden = !working);
+    set("tasks", &|e| e.hidden = panel.tasks.is_empty());
     if working {
-        let worked = panel.began.elapsed().as_secs();
         set("work_text", &|e| {
             let text = if asks {
                 Text::agent_asks
@@ -2371,9 +2564,7 @@ fn show(
             e.text = text.get().into();
         });
         set("work_step", &|e| e.text = short(&step, LONGEST_NOW));
-        set("work_time", &|e| {
-            e.text = format!("{}:{:02}", worked / 60, worked % 60)
-        });
+        set("work_time", &|e| e.text = time_since(panel.began));
     }
     let able = panel.chat.is_some() || panel.id.is_some() || !panel.talked;
     let ready = able && !panel.ended && !panel.loading && !blank;
@@ -2419,8 +2610,12 @@ fn show_list(panel: Single<(&mut UiRoot, &mut Panel)>, chats: Res<Chats>, sheet:
         let open = panel.id.as_ref() == Some(&row.id);
         let talk = (panel.talks.iter()).find(|talk| talk.id.as_ref() == Some(&row.id));
         let news = !open && talk.is_some_and(|talk| talk.unseen);
-        let worked = (talk.filter(|talk| talk.working && !news))
-            .map(|talk| talk.began.elapsed().as_millis() / DOT % 3);
+        let working = talk.is_some_and(|talk| talk.working);
+        let began = talk.filter(|_| !news).and_then(|talk| match working {
+            true => Some(talk.began),
+            false => talk.tasks.first().map(|task| task.began),
+        });
+        let worked = began.map(|began| began.elapsed().as_millis() / DOT % 3);
         elsewhere |= news;
         change(tree, row.row, |e| {
             e.background = open.then_some(Token::Raised);
@@ -2439,7 +2634,8 @@ fn show_list(panel: Single<(&mut UiRoot, &mut Panel)>, chats: Res<Chats>, sheet:
             change(tree, dot, |e| {
                 e.hidden = worked.is_none();
                 e.background = Some(match worked == Some(at) {
-                    true => Token::Accent,
+                    true if working => Token::Accent,
+                    true => Token::Muted,
                     false => Token::Line,
                 });
             });
@@ -3214,6 +3410,71 @@ mod tests {
         say(&mut app, "again");
         run_until(&mut app, |panel| !panel.working);
         assert_eq!(said(&mut app), ["hello", "hello", "again", "again"]);
+    }
+
+    #[test]
+    fn a_task_goes_on_after_the_answer_until_its_row_stops_it() {
+        let mut app = chatting(false);
+        say(&mut app, "task");
+        run_until(&mut app, |panel| !panel.working);
+        press(&mut app, "new");
+        app.update();
+        let (_, ui, _, shown) = panel(&mut app);
+        assert!(ui.tree.element(find(&ui.tree, "tasks")).hidden);
+        let kept = shown.talks.iter().find(|talk| !talk.tasks.is_empty());
+        assert!(kept.unwrap().chat.is_some());
+
+        open(&mut app, "task");
+        app.update();
+        let (_, ui, _, shown) = panel(&mut app);
+        assert!(!ui.tree.element(find(&ui.tree, "tasks")).hidden);
+        let stop = shown.tasks[0].stop;
+        send(&mut app, stop, EventKind::Activate);
+        run_until(&mut app, |panel| panel.tasks.is_empty());
+        (0..20).for_each(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+        });
+        let line = Text::task_stopped.fill(&[("task", &"bake")]);
+        assert_eq!(said(&mut app), ["task", "task", &line]);
+    }
+
+    #[test]
+    fn the_agent_works_until_its_own_turn_and_every_prompt_ended() {
+        let mut app = chatting(false);
+        say(&mut app, "hello");
+        run_until(&mut app, |panel| !panel.working);
+        let root = panel(&mut app).0;
+        let mut query = app.world_mut().query::<(&mut UiRoot, &mut Panel)>();
+        let (mut ui, mut talk) = query.get_mut(app.world_mut(), root).unwrap();
+        let tree = &mut ui.tree;
+        let begins = || {
+            Said::Task(TaskUpdate::Spawned {
+                async_task_id: "turn".into(),
+                task_type: "turn".into(),
+                description: String::new(),
+            })
+        };
+        let ends = || {
+            Said::Task(TaskUpdate::State {
+                async_task_id: "turn".into(),
+                state: TaskState::Completed,
+                summary: None,
+            })
+        };
+
+        talk.hear(tree, begins());
+        assert!(talk.working && talk.tasks.is_empty());
+        talk.prompts = 1;
+        talk.hear(tree, ends());
+        assert!(talk.working, "a prompt goes on after the turn");
+        talk.hear(tree, begins());
+        talk.hear(tree, Said::Done(StopReason::EndTurn));
+        assert!(talk.working, "the turn goes on after a prompt");
+        talk.adding = 1;
+        talk.hear(tree, Said::Added(Ok(())));
+        talk.hear(tree, ends());
+        assert!(!talk.working, "the turn took the message in");
     }
 
     #[test]

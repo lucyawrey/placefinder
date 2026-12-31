@@ -4,7 +4,7 @@ use bevy::prelude::*;
 use place::Text;
 use ui::{Event, EventKind, UiRoot};
 
-use super::{Agent, Panel, claude};
+use super::{Agent, Panel, Talk, claude};
 use crate::nav::{change, find};
 use crate::settings_screen::SettingsScreen;
 use crate::sheets::{OpenSheet, Sheet};
@@ -41,7 +41,7 @@ pub fn show(settings: Single<&mut UiRoot, With<SettingsScreen>>, panel: Single<&
     let sign_in = &panel.sign_in;
     let (out, waits) = (sign_in.needed(), sign_in.waits());
     let remote = claude::is_remote();
-    let busy = panel.talks.iter().any(|talk| talk.working || talk.loading);
+    let busy = panel.talks.iter().any(Talk::busy);
     let note = match () {
         _ if waits => Text::sign_in_waits.get(),
         _ if out && remote => Text::sign_in_remote.get(),

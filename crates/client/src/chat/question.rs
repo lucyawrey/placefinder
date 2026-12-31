@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use agent_client_protocol::v1::schema::{
-    ElicitationAcceptAction, ElicitationAction, ElicitationContentValue as Content,
+    ContentBlock, ElicitationAcceptAction, ElicitationAction, ElicitationContentValue as Content,
     ElicitationPropertySchema as Property, ElicitationSchema, EnumOption, MultiSelectItems,
-    ToolCall,
+    ToolCall, ToolCallContent,
 };
 use place::Text;
 use ui::{Align, Color as Token, Element, Id, Kind, Length, Position, Space, TextSize, Tree};
@@ -391,7 +391,13 @@ pub fn add_answers(tree: &mut Tree, holder: Id, call: &ToolCall) -> bool {
 /// Each question that was answered, and the answer. The tool only says them in a sentence for the
 /// agent: `"question"="answer" notes: a note, "question"="answer". Read the answers`.
 fn answers_in(call: &ToolCall) -> Option<Vec<(String, String)>> {
-    let said = call.raw_output.as_ref()?.as_str()?;
+    let said = call.content.iter().find_map(|content| match content {
+        ToolCallContent::Content(content) => match &content.content {
+            ContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        },
+        _ => None,
+    })?;
     let questions = call.raw_input.as_ref()?.get("questions")?.as_array()?;
     let questions = questions.iter().filter_map(|it| it["question"].as_str());
     let mut starts: Vec<_> = questions
@@ -433,7 +439,7 @@ mod tests {
         let questions = questions.map(|question| json!({ "question": question }));
         let call = ToolCall::new("call", "")
             .raw_input(json!({ "questions": questions }))
-            .raw_output(json!(said));
+            .content(vec![said.into()]);
         let expected = [
             ("Which, \"one\"?".into(), "A well\nwith a frog".into()),
             ("What else?".into(), "Moss, Ferns".into()),

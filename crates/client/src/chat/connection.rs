@@ -12,15 +12,16 @@ use agent_client_protocol::v1::schema::{
     InitializeRequest, LoadSessionRequest, McpServer, MessageMcpRequest, NewSessionRequest,
     PermissionOptionId, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigId,
-    SessionConfigOption, SessionId, SessionMode, SessionModeId, SessionNotification, SessionUpdate,
+    SessionConfigOption, SessionId, SessionMode, SessionModeId, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{
-    Agent, Client, ConnectTo, Error, ErrorCode, UntypedMessage, on_receive_notification,
+    Agent, Client, ConnectTo, Error, ErrorCode, Handled, UntypedMessage, on_receive_notification,
     on_receive_request,
 };
-use rmcp::serde_json::{Value, json};
+use rmcp::serde_json::{Value, from_value, json};
+use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 
 use super::tools::{self, Act, Served};
@@ -51,6 +52,7 @@ pub enum Said {
     /// What else can be chosen, such as the model, and what is.
     Options(Vec<SessionConfigOption>),
     Update(SessionUpdate),
+    Task(TaskUpdate),
     /// How much of each of the plan's limits is used, in percent.
     Usage(Vec<(String, f64)>),
     Asks(Approval),
@@ -67,6 +69,40 @@ pub enum Said {
     Failed(String),
     /// The agent is gone, and why.
     Ended(String),
+}
+
+/// News of what the agent runs in the background: the adapter's own addition to the protocol.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "sessionUpdate", rename_all_fields = "camelCase")]
+pub enum TaskUpdate {
+    #[serde(rename = "async_task_spawned")]
+    Spawned {
+        async_task_id: String,
+        /// `turn` when it's the agent itself, working without a prompt.
+        task_type: String,
+        description: String,
+    },
+    #[serde(rename = "async_task_progress")]
+    Progress {
+        async_task_id: String,
+        description: Option<String>,
+    },
+    #[serde(rename = "async_task_state_update")]
+    State {
+        async_task_id: String,
+        state: TaskState,
+        summary: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskState {
+    Running,
+    Paused,
+    Completed,
+    Failed,
+    Stopped,
 }
 
 /// Something the agent may only do once the person allows it. Dropping it refuses, without an answer.
@@ -130,6 +166,7 @@ enum Ask {
     Mode(SessionModeId),
     Option(SessionConfigId, String),
     Stop,
+    StopTask(String),
 }
 
 /// A conversation with an agent running on its own thread. Dropping it ends the agent, and waits
@@ -205,6 +242,10 @@ impl Chat {
         _ = self.asks.send(Ask::Stop);
     }
 
+    pub fn stop_task(&self, id: String) {
+        _ = self.asks.send(Ask::StopTask(id));
+    }
+
     /// Waits until the agent ends by itself, as after `Begin::Delete`.
     pub fn wait(mut self) {
         if let Some(thread) = self.thread.take() {
@@ -242,6 +283,20 @@ fn why(e: &Error) -> String {
     }
 }
 
+/// What a `session/update` says, or nothing if it's of a kind that isn't known here.
+fn read_update(params: &Value) -> Option<Said> {
+    let update = &params["update"];
+    if let Ok(task) = TaskUpdate::deserialize(update) {
+        return Some(Said::Task(task));
+    }
+    // The chat says this itself.
+    let text = update["content"]["text"].as_str().unwrap_or_default();
+    if text.trim_start().starts_with("> **Task stopped by user:**") {
+        return None;
+    }
+    from_value(update.clone()).ok().map(Said::Update)
+}
+
 async fn connect(
     agent: impl ConnectTo<Client> + 'static,
     folder: PathBuf,
@@ -260,9 +315,17 @@ async fn connect(
     Client
         .v1()
         .on_receive_notification(
-            async move |it: SessionNotification, _| {
-                _ = updates.send(Said::Update(it.update));
-                Ok(())
+            async move |it: UntypedMessage, to: ConnectionTo<Agent>| {
+                if it.method != "session/update" {
+                    return Ok(Handled::No {
+                        message: (it, to),
+                        retry: false,
+                    });
+                }
+                if let Some(said) = read_update(&it.params) {
+                    _ = updates.send(said);
+                }
+                Ok(Handled::Yes)
             },
             on_receive_notification!(),
         )
@@ -351,7 +414,11 @@ async fn converse(
 ) -> Result<(), Error> {
     // Without forms, Claude can't ask questions.
     let forms = ElicitationCapabilities::new().form(ElicitationFormCapabilities::new());
-    let able = ClientCapabilities::new().elicitation(forms);
+    // The adapter reports background tasks only to a client that says it's JetBrains' own.
+    let tasks = json!({ "air": { "version": 1, "capabilities": ["asyncTasks"] } });
+    let able = ClientCapabilities::new()
+        .elicitation(forms)
+        .meta(json!({ "jetbrains": tasks }).as_object().cloned());
     to.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(able))
         .block_task()
         .await?;
@@ -469,6 +536,13 @@ async fn converse(
                 })?;
             }
             Ask::Stop => to.send_notification(CancelNotification::new(id.clone()))?,
+            Ask::StopTask(task) => {
+                to.send_request(UntypedMessage::new(
+                    "_session/async_task/stop",
+                    json!({ "sessionId": id, "asyncTaskId": task }),
+                )?)
+                .on_receiving_result(async |_| Ok(()))?;
+            }
         }
     }
     Ok(())
@@ -516,11 +590,11 @@ pub mod tests {
         ContentChunk, DeleteSessionResponse, InitializeResponse, LoadSessionResponse,
         MessageMcpResponse, NewSessionResponse, PermissionOption, PermissionOptionKind,
         PromptResponse, ResumeSessionResponse, SessionConfigOptionCategory,
-        SessionConfigSelectOption, SetSessionConfigOptionResponse, SetSessionModeResponse,
-        ToolCallUpdate, ToolCallUpdateFields,
+        SessionConfigSelectOption, SessionNotification, SetSessionConfigOptionResponse,
+        SetSessionModeResponse, ToolCallUpdate, ToolCallUpdateFields,
     };
 
-    use rmcp::serde_json::{Value, from_str, from_value, to_value};
+    use rmcp::serde_json::{Value, from_str, to_value};
 
     use super::*;
     use crate::chat::claude;
@@ -547,8 +621,9 @@ pub mod tests {
     }
 
     /// A stand-in for Claude Code. It repeats a prompt, except for "run", which asks to run a
-    /// command and says what was answered, "ask" and "ask more", which ask questions and do the same, "wait", which goes on until it's stopped, "sign in" and
-    /// "limit", which fail, and "quit", which ends it. It takes every message that's added but
+    /// command and says what was answered, "ask" and "ask more", which ask questions and do the same,
+    /// "wait", which goes on until it's stopped, "task", which starts a task that does, "sign in"
+    /// and "limit", which fail, and "quit", which ends it. It takes every message that's added but
     /// "late". "use" and a tool's name and arguments uses it, and says what came out.
     pub fn agent() -> impl ConnectTo<Client> + 'static {
         let (ours, theirs) = Channel::duplex();
@@ -566,6 +641,12 @@ pub mod tests {
         let option =
             SessionConfigOption::select("model", "Model", now.to_string(), models.to_vec());
         vec![option.category(SessionConfigOptionCategory::Model)]
+    }
+
+    /// An update that the crate has no type for.
+    fn update(update: Value) -> UntypedMessage {
+        let params = json!({ "sessionId": "", "update": update });
+        UntypedMessage::new("session/update", params).unwrap()
     }
 
     async fn serve(channel: Channel) {
@@ -635,9 +716,19 @@ pub mod tests {
                 on_receive_request!(),
             )
             .on_receive_request(
-                async |it: UntypedMessage, to, _| {
+                async |it: UntypedMessage, to, client| {
                     if it.method == "quota/status" {
                         return to.respond_with_error(Error::method_not_found());
+                    }
+                    if it.method == "_session/async_task/stop" {
+                        let task = &it.params["asyncTaskId"];
+                        client.send_notification(update(json!({
+                            "sessionUpdate": "async_task_state_update",
+                            "asyncTaskId": task, "state": "stopped" })))?;
+                        client.send_notification(update(json!({
+                            "sessionUpdate": "agent_message_chunk", "content": { "type": "text",
+                                "text": "\n\n> **Task stopped by user:** bake.\n\n" } })))?;
+                        return to.respond(json!({ "stopped": true }));
                     }
                     assert_eq!(it.method, "_session/steering");
                     to.respond(match it.params["prompt"][0]["text"] == "late" {
@@ -718,6 +809,13 @@ pub mod tests {
                         "wait" => {
                             stopped.recv().await;
                             reason = StopReason::Cancelled;
+                        }
+                        "task" => {
+                            client.send_notification(update(json!({
+                                "sessionUpdate": "not_known_yet" })))?;
+                            client.send_notification(update(json!({
+                                "sessionUpdate": "async_task_spawned", "asyncTaskId": "1",
+                                "name": "bake", "taskType": "shell", "description": "bake" })))?;
                         }
                         "sign in" => {
                             to.respond_with_error(Error::auth_required())?;
