@@ -16,8 +16,9 @@ use crate::places::{DropPlaces, Status};
 use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
-    ChatFolder, ChatOn, EnterOpens, Home, Immersive, LookSpeed, PanelSizes, PortalDistances,
-    Saving, Seated, SmoothTurning, VrMovement, VrPreview, shown_folder, typed_folder,
+    ChatFolder, ChatMode, ChatOn, EnterOpens, Home, Immersive, LookSpeed, PanelSizes,
+    PortalDistances, Saving, Seated, SmoothTurning, VrMovement, VrPreview, shown_folder,
+    typed_folder,
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
@@ -41,6 +42,7 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<Seated>()
             .init_resource::<LookSpeed>()
             .init_resource::<ChatFolder>()
+            .init_resource::<ChatMode>()
             .init_resource::<ChatOn>()
             .init_resource::<MenuOpen>()
             .add_message::<Fullscreen>()
@@ -169,6 +171,7 @@ fn read() -> Tree {
         ("fullscreen_label", Text::fullscreen),
         ("chat_label", Text::chat),
         ("chat_folder_label", Text::default_chat_folder),
+        ("chat_mode_label", Text::default_chat_mode),
         ("ai_chat", Text::turn_chat_on),
         ("external_mcp", Text::external_mcp),
     ] {
@@ -297,8 +300,9 @@ fn act(
     mut focus: ResMut<InputFocus>,
     mut player: Single<&mut Player>,
     mut home: ResMut<Home>,
-    (mut folder, mut chat_on, mut mcp): (
+    (mut folder, mut chat_mode, mut chat_on, mut mcp): (
         ResMut<ChatFolder>,
+        ResMut<ChatMode>,
         ResMut<ChatOn>,
         Option<ResMut<Server>>,
     ),
@@ -355,6 +359,13 @@ fn act(
             EventKind::Change(Value::Bool(on)) => {
                 last.turn(*on);
                 saving.flag(id, *on);
+            }
+            EventKind::Change(value) if id == "chat_mode" => {
+                let chosen = ChatMode::ALL.iter().find(|(_, id, _)| *id == value.text());
+                if let Some((name, _, chosen)) = chosen {
+                    *chat_mode = *chosen;
+                    saving.choice(id, name);
+                }
             }
             EventKind::Change(value) if id == "moving" => {
                 let chosen = VrMovement::ALL
@@ -452,12 +463,13 @@ fn act(
             }
             "ai" => {
                 *folder = ChatFolder::default();
+                *chat_mode = ChatMode::default();
                 *chat_on = ChatOn::default();
                 screen.bad_folder = false;
                 if let Some(mcp) = &mut mcp {
                     mcp.on = false;
                 }
-                fields.extend(["chat_folder", "ai_chat", "external_mcp"]);
+                fields.extend(["chat_folder", "chat_mode", "ai_chat", "external_mcp"]);
             }
             "controls" => {
                 *binds = Keybinds::default();
@@ -533,7 +545,12 @@ fn show(
     player: Single<&Player>,
     binds: Res<Keybinds>,
     home: Res<Home>,
-    (folder, chat_on, mcp): (Res<ChatFolder>, Res<ChatOn>, Option<Res<Server>>),
+    (folder, chat_mode, chat_on, mcp): (
+        Res<ChatFolder>,
+        Res<ChatMode>,
+        Res<ChatOn>,
+        Option<Res<Server>>,
+    ),
     last: Res<LastPlace>,
     enter: Res<EnterOpens>,
     immersive: Res<Immersive>,
@@ -720,6 +737,9 @@ fn show(
         }
     });
     set("ai_chat", &|e| e.checked = chat_on.0);
+    set("chat_mode", &|e| {
+        e.value = Value::Text(chat_mode.id().into())
+    });
     let address = mcp.as_ref().and_then(|mcp| mcp.address());
     set("external_mcp", &|e| {
         e.checked = mcp.as_ref().is_some_and(|mcp| mcp.on);

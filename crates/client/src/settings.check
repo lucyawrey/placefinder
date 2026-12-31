@@ -6,6 +6,13 @@ enum VrMovement {
   Both
 }
 
+enum ChatMode {
+  Manual
+  AcceptEdits
+  Plan
+  Auto
+}
+
 class Settings(
   home: String? = None
   start_at_last_place: Bool = false
@@ -42,6 +49,7 @@ class Settings(
   fullscreen_key: String? = None
   chat_key: String? = None
   chat_folder: String? = None
+  chat_mode: ChatMode = ChatMode.Auto
   ai_chat: Bool = true
   external_mcp: Bool = false
 )

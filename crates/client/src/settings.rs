@@ -51,6 +51,7 @@ struct File {
     fullscreen_key: Option<String>,
     chat_key: Option<String>,
     chat_folder: Option<PathBuf>,
+    chat_mode: ChatMode,
     ai_chat: bool,
     external_mcp: bool,
 }
@@ -73,6 +74,30 @@ pub struct ChatFolder(pub PathBuf);
 impl Default for ChatFolder {
     fn default() -> Self {
         ChatFolder(home_folder().join("Placefinder"))
+    }
+}
+
+/// What the agent may do without asking, in a conversation that's opened.
+#[derive(Resource, Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+pub enum ChatMode {
+    Manual,
+    AcceptEdits,
+    Plan,
+    #[default]
+    Auto,
+}
+
+impl ChatMode {
+    /// Each with its name in the settings file and the agent's own name for it.
+    pub const ALL: [(&str, &str, ChatMode); 4] = [
+        ("Manual", "default", ChatMode::Manual),
+        ("AcceptEdits", "acceptEdits", ChatMode::AcceptEdits),
+        ("Plan", "plan", ChatMode::Plan),
+        ("Auto", "auto", ChatMode::Auto),
+    ];
+
+    pub fn id(self) -> &'static str {
+        ChatMode::ALL.iter().find(|(.., m)| *m == self).unwrap().1
     }
 }
 
@@ -212,6 +237,7 @@ pub struct Settings {
     pub keybinds: Keybinds,
     pub look_speed: LookSpeed,
     pub chat_folder: ChatFolder,
+    pub chat_mode: ChatMode,
     pub chat_on: ChatOn,
     /// Whether to serve the developer MCP without being launched with it.
     pub external_mcp: bool,
@@ -485,6 +511,7 @@ fn from_file(file: File, path: &Path) -> Settings {
         chat_folder: file
             .chat_folder
             .map_or_else(ChatFolder::default, ChatFolder),
+        chat_mode: file.chat_mode,
         chat_on: ChatOn(file.ai_chat && cfg!(feature = "agent-chat")),
         external_mcp: file.external_mcp && cfg!(feature = "agent-chat"),
         vr_movement: file.vr_movement,
@@ -669,6 +696,17 @@ mod tests {
             ),
             "// Mine\nfly_key = \"G\"\n  home = \"C:\\\\a\" // work\nmenu_panel_width = 0.9"
         );
+    }
+
+    #[test]
+    fn the_chats_mode_is_auto_until_another_is_saved() {
+        let mut saving = settings_from("chat-mode", None).saving;
+        assert_eq!(settings_from("chat-auto", None).chat_mode, ChatMode::Auto);
+        for (name, _, mode) in ChatMode::ALL {
+            saving.choice("chat_mode", name);
+            assert_eq!(saving.problem, None);
+            assert_eq!(read_from(saving.path.as_ref().unwrap()).chat_mode, mode);
+        }
     }
 
     #[test]

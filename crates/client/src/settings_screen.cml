@@ -367,6 +367,19 @@
                 </Box>
               </Box>
               <Box height=Px(1.0) background=Line/>
+              <Box direction=Horizontal align=Center justify=Between height=Px(56.0)>
+                <Text id="chat_mode_label"/>
+                <Box width=Px(232.0) height=Px(36.0) justify=Center background=Background border=Px(1.0) border_color=Line radius=Px(18.0)>
+                  <Box position=Absolute right=Px(12.0) top=Px(9.0)><Icon icon=ChevronDown color=Muted font_size=Px(16.0)/></Box>
+                  <Select id="chat_mode" width=Px(230.0) background=Clear>
+                    <Item value="default" text="Manual"/>
+                    <Item value="acceptEdits" text="Accept edits"/>
+                    <Item value="plan" text="Plan"/>
+                    <Item value="auto" text="Auto"/>
+                  </Select>
+                </Box>
+              </Box>
+              <Box height=Px(1.0) background=Line/>
               <Toggle id="external_mcp" justify=Between height=Px(56.0)/>
               </Box><Box width=Px(16.0)/></Box>
               <Box id="reset_ai" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="reset_ai_text"/></Box>

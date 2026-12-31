@@ -163,6 +163,7 @@ texts! {
     delete_chat_sure,
     chat_folder,
     default_chat_folder,
+    default_chat_mode,
     chat_folder_missing,
     chat_folder_next,
     chat_folder_start,

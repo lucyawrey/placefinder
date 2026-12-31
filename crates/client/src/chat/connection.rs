@@ -6,9 +6,9 @@ use std::thread::JoinHandle;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, DeleteSessionRequest, InitializeRequest, LoadSessionRequest,
-    McpServer, MessageMcpRequest, NewSessionRequest, PermissionOptionId, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    CancelNotification, ContentBlock, CurrentModeUpdate, DeleteSessionRequest, InitializeRequest,
+    LoadSessionRequest, McpServer, MessageMcpRequest, NewSessionRequest, PermissionOptionId,
+    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigId, SessionConfigOption,
     SessionId, SessionMode, SessionModeId, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
@@ -24,8 +24,9 @@ use tokio::sync::{mpsc, oneshot};
 use super::tools::{self, Act, Served};
 use crate::mcp::Tools;
 
-/// The mode a conversation starts in: files in its folder change freely, and most commands ask first.
-pub const MODE: &str = "acceptEdits";
+/// The mode in place of one that can't be used: files in its folder change freely, and most commands
+/// ask first.
+const FALLBACK_MODE: &str = "acceptEdits";
 
 /// What people call the agent that `claude` runs.
 pub const NAME: &str = "Claude";
@@ -353,9 +354,15 @@ async fn converse(
             return Ok(());
         }
     };
-    to.send_request(SetSessionModeRequest::new(id.clone(), mode))
-        .block_task()
-        .await?;
+    let set = SetSessionModeRequest::new(id.clone(), mode);
+    // Claude's settings can turn Auto off.
+    if to.send_request(set).block_task().await.is_err() {
+        to.send_request(SetSessionModeRequest::new(id.clone(), FALLBACK_MODE))
+            .block_task()
+            .await?;
+        let update = CurrentModeUpdate::new(FALLBACK_MODE);
+        _ = say.send(Said::Update(SessionUpdate::CurrentModeUpdate(update)));
+    }
     let modes = modes.map(|modes| modes.available_modes);
     _ = say.send(Said::Ready(id.to_string(), modes.unwrap_or_default()));
     _ = say.send(Said::Options(options.unwrap_or_default()));
@@ -522,9 +529,9 @@ pub mod tests {
                 on_receive_request!(),
             )
             .on_receive_request(
-                async |it: SetSessionModeRequest, to, _| {
-                    assert_eq!(it.mode_id.0.as_ref(), MODE);
-                    to.respond(SetSessionModeResponse::new())
+                async |it: SetSessionModeRequest, to, _| match it.mode_id.0.as_ref() {
+                    "off" => to.respond_with_error(Error::invalid_params()),
+                    _ => to.respond(SetSessionModeResponse::new()),
                 },
                 on_receive_request!(),
             )
@@ -629,7 +636,7 @@ pub mod tests {
         let mut chat = Chat::start(
             agent(),
             std::env::temp_dir(),
-            MODE.into(),
+            FALLBACK_MODE.into(),
             Begin::New,
             None,
             None,
@@ -637,6 +644,17 @@ pub mod tests {
         assert!(matches!(next(&mut chat), Said::Ready(..)));
         assert!(matches!(next(&mut chat), Said::Options(_)));
         chat
+    }
+
+    #[test]
+    fn a_mode_that_cant_be_used_is_replaced() {
+        let folder = std::env::temp_dir();
+        let mut chat = Chat::start(agent(), folder, "off".into(), Begin::New, None, None);
+        let Said::Update(SessionUpdate::CurrentModeUpdate(now)) = next(&mut chat) else {
+            panic!("the agent says which mode it's in");
+        };
+        assert_eq!(now.current_mode_id.0.as_ref(), FALLBACK_MODE);
+        assert!(matches!(next(&mut chat), Said::Ready(..)));
     }
 
     #[test]
@@ -728,7 +746,7 @@ pub mod tests {
         let mut chat = Chat::start(
             claude::agent_at("no/such/agent".into()),
             std::env::temp_dir(),
-            MODE.into(),
+            FALLBACK_MODE.into(),
             Begin::New,
             None,
             None,
@@ -748,7 +766,14 @@ pub mod tests {
             started.display()
         );
         let agent = AcpAgent::new(AcpAgentConfig::new("sh").args(["-c", &script]));
-        let chat = Chat::start(agent, folder.clone(), MODE.into(), Begin::New, None, None);
+        let chat = Chat::start(
+            agent,
+            folder.clone(),
+            FALLBACK_MODE.into(),
+            Begin::New,
+            None,
+            None,
+        );
         let start = Instant::now();
         let child = loop {
             let text = std::fs::read_to_string(&started).unwrap_or_default();
@@ -785,7 +810,7 @@ pub mod tests {
         let mut chat = Chat::start(
             claude::agent().expect("claude-agent-acp"),
             folder.clone(),
-            MODE.into(),
+            FALLBACK_MODE.into(),
             Begin::New,
             None,
             None,

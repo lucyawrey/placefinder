@@ -37,7 +37,7 @@ use crate::menu::{self, BelowMenu, MenuOpen};
 use crate::mouse_capture::grab_cursor;
 use crate::nav::{EscapeCloses, change, find, read, set_tooltips};
 use crate::places::Status;
-use crate::settings::{ChatFolder, ChatOn, shown_folder, typed_folder};
+use crate::settings::{ChatFolder, ChatMode, ChatOn, shown_folder, typed_folder};
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::short;
 use crate::theme::green_islands;
@@ -56,6 +56,7 @@ impl Plugin for ChatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Agent>()
             .init_resource::<ChatFolder>()
+            .init_resource::<ChatMode>()
             .init_resource::<ChatOn>()
             .init_resource::<Chats>()
             .add_systems(Startup, (spawn, spawn_box, give_tools))
@@ -147,6 +148,8 @@ struct Panel {
     talks: Vec<Talk>,
     /// The open one.
     at: usize,
+    /// The mode that conversations open in.
+    default_mode: String,
     /// The folder the person chose for a conversation that hasn't begun yet.
     chosen: Option<PathBuf>,
     /// What they typed as a folder that isn't there.
@@ -360,10 +363,11 @@ fn spawn(mut commands: Commands) {
     }
     let name = find(&tree, "agent_name");
     tree.update(name, |e| e.text = connection::NAME.into());
-    let first = Talk::new(&mut tree, PathBuf::new(), connection::MODE.into());
+    let first = Talk::new(&mut tree, PathBuf::new(), String::new());
     let panel = Panel {
         talks: vec![first],
         at: 0,
+        default_mode: String::new(),
         chosen: None,
         missing: None,
         box_hidden: false,
@@ -532,7 +536,11 @@ impl Panel {
 
     /// Opens an empty conversation. Its agent starts once something is typed.
     fn begin(&mut self, tree: &mut Tree, folder: PathBuf) {
-        let mode = self.mode.clone();
+        // Nothing was sent in the one it replaces, which may have a mode picked for it.
+        let mode = match self.talked {
+            true => self.default_mode.clone(),
+            false => self.mode.clone(),
+        };
         self.talks.push(Talk::new(tree, folder, mode));
         self.show(tree, self.talks.len() - 1);
         self.archived = false;
@@ -544,7 +552,7 @@ impl Panel {
         if let Some(at) = self.talks.iter().position(|talk| talk.id.as_ref() == id) {
             return self.show(tree, at);
         }
-        let mut talk = Talk::new(tree, chat.folder.clone(), connection::MODE.into());
+        let mut talk = Talk::new(tree, chat.folder.clone(), self.default_mode.clone());
         talk.id = Some(chat.id.clone());
         talk.title = chat.title.clone();
         (talk.named, talk.talked, talk.loading) = (true, true, true);
@@ -600,6 +608,13 @@ impl Panel {
 }
 
 impl Talk {
+    fn set_mode(&mut self, mode: &str) {
+        self.mode = mode.into();
+        if let Some(chat) = &self.chat {
+            chat.set_mode(mode.to_string().into());
+        }
+    }
+
     fn new(tree: &mut Tree, folder: PathBuf, mode: String) -> Self {
         let messages = find(tree, "messages");
         let holder = |hidden| Element {
@@ -1611,7 +1626,7 @@ fn act(
     time: Res<Time<Real>>,
     mut clipboard: ResMut<Clipboard>,
     mut inputs: Query<&mut EditableText>,
-    (own, on, mut chats): (Res<ChatFolder>, Res<ChatOn>, ResMut<Chats>),
+    (own, mode, on, mut chats): (Res<ChatFolder>, Res<ChatMode>, Res<ChatOn>, ResMut<Chats>),
     immersive: IsImmersive,
     mut sheet: ResMut<OpenSheet>,
     mut focus: ResMut<InputFocus>,
@@ -1621,6 +1636,12 @@ fn act(
     let now = time.elapsed_secs();
     if status.is_changed() {
         agent.place = place_folder(&status);
+    }
+    if mode.is_changed() {
+        panel.default_mode = mode.id().into();
+        if !panel.talked {
+            panel.set_mode(mode.id());
+        }
     }
     for event in events.read() {
         if let Ok(bar) = bars.get(event.root) {
@@ -1661,10 +1682,7 @@ fn act(
                     continue;
                 }
                 (EventKind::Change(Value::Text(mode)), "agent_mode") => {
-                    panel.mode = mode.clone();
-                    if let Some(chat) = &panel.chat {
-                        chat.set_mode(mode.clone().into());
-                    }
+                    panel.set_mode(mode);
                     continue;
                 }
                 (EventKind::Change(Value::Text(model)), "agent_model") => {
@@ -2899,6 +2917,23 @@ mod tests {
         press(&mut app, "work_here");
         assert_eq!(panel(&mut app).3.folder, place);
         assert!(!offered(&mut app));
+    }
+
+    #[test]
+    fn a_new_chat_starts_in_the_default_mode_whatever_the_last_one_was_in() {
+        let mut app = chatting(false);
+        app.update();
+        assert_eq!(panel(&mut app).3.mode, "auto");
+        say(&mut app, "hello");
+        run_until(&mut app, |panel| !panel.working);
+        let select = find(&panel(&mut app).1.tree, "agent_mode");
+        let picked = EventKind::Change(Value::Text("plan".into()));
+        send(&mut app, select, picked);
+        app.insert_resource(ChatMode::Manual);
+        app.update();
+        assert_eq!(panel(&mut app).3.mode, "plan");
+        press(&mut app, "new");
+        assert_eq!(panel(&mut app).3.mode, "default");
     }
 
     #[test]
