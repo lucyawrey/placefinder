@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use agent_client_protocol::v1::schema::{
     ElicitationAcceptAction, ElicitationAction, ElicitationContentValue as Content,
     ElicitationPropertySchema as Property, ElicitationSchema, EnumOption, MultiSelectItems,
+    ToolCall,
 };
 use place::Text;
 use ui::{Align, Color as Token, Element, Id, Kind, Length, Position, Space, TextSize, Tree};
@@ -35,6 +36,7 @@ struct Question {
 }
 
 struct Choice {
+    frame: Id,
     row: Id,
     mark: Id,
     value: String,
@@ -201,7 +203,7 @@ impl Questions {
                     true => (Token::Raised, Token::Accent),
                     false => (Token::Background, Token::Line),
                 };
-                change(tree, choice.row, |e| {
+                change(tree, choice.frame, |e| {
                     (e.background, e.border_color) = (Some(fill), Some(line));
                 });
                 let (fill, line) = match choice.picked {
@@ -310,16 +312,24 @@ fn add_choices(
                 },
             );
         }
-        let row = tree.append(
+        let frame = tree.append(
             line,
+            Element {
+                grow: beside,
+                border: Some(Space::Px(1.0)),
+                radius: Some(Space::Px(12.0)),
+                ..Element::new(Kind::Box)
+            },
+        );
+        let row = tree.append(
+            frame,
             Element {
                 pressable: true,
                 focusable: true,
-                grow: beside,
+                quiet: true,
                 gap: Some(Space::M),
                 padding: Some(Space::S),
-                border: Some(Space::Px(1.0)),
-                radius: Some(Space::Px(12.0)),
+                radius: Some(Space::Px(11.0)),
                 align: Some(Align::Center),
                 ..across()
             },
@@ -339,6 +349,7 @@ fn add_choices(
             tree.append(says, small(description));
         }
         added.push(Choice {
+            frame,
             row,
             mark,
             value: option.value.clone(),
@@ -350,4 +361,83 @@ fn add_choices(
         tree.append(line, growing());
     }
     added
+}
+
+/// Shows what the person answered, once the agent's tool says it. Gives back whether it did.
+pub fn add_answers(tree: &mut Tree, holder: Id, call: &ToolCall) -> bool {
+    let answers = answers_in(call).unwrap_or_default();
+    if answers.is_empty() {
+        return false;
+    }
+    let holder = tree.append(
+        holder,
+        Element {
+            padding: Some(Space::M),
+            ..column()
+        },
+    );
+    for (question, answer) in &answers {
+        let both = tree.append(holder, Element::new(Kind::Box));
+        tree.append(both, small(question));
+        let answer = Element {
+            color: Some(Token::Foreground),
+            ..words(answer)
+        };
+        tree.append(both, answer);
+    }
+    true
+}
+
+/// Each question that was answered, and the answer. The tool only says them in a sentence for the
+/// agent: `"question"="answer" notes: a note, "question"="answer". Read the answers`.
+fn answers_in(call: &ToolCall) -> Option<Vec<(String, String)>> {
+    let said = call.raw_output.as_ref()?.as_str()?;
+    let questions = call.raw_input.as_ref()?.get("questions")?.as_array()?;
+    let questions = questions.iter().filter_map(|it| it["question"].as_str());
+    let mut starts: Vec<_> = questions
+        .filter_map(|question| {
+            let before = format!("\"{question}\"=\"");
+            let at = said.find(&before)?;
+            Some((question, at, at + before.len()))
+        })
+        .collect();
+    starts.sort_by_key(|(_, at, _)| *at);
+    let last = said.rfind(". Read the answers").unwrap_or(said.len());
+    let ends = starts.iter().skip(1).map(|(_, at, _)| at - ", ".len());
+    let ends: Vec<_> = ends.chain([last]).collect();
+    let answers = starts
+        .iter()
+        .zip(ends)
+        .filter_map(|((question, _, from), to)| {
+            let answer = said.get(*from..to)?;
+            let answer = match answer.split_once("\" notes: ") {
+                Some((picked, note)) => format!("{picked}\n{note}"),
+                None => answer.trim_end_matches('"').into(),
+            };
+            Some((question.to_string(), answer))
+        });
+    Some(answers.collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use rmcp::serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn finds_each_answer_and_its_note_in_what_the_tool_says() {
+        let said = "The user answered: \"Which, \"one\"?\"=\"A well\" notes: with a frog, \
+                    \"What else?\"=\"Moss, Ferns\". Read the answers carefully.";
+        let questions = ["Which, \"one\"?", "Skipped?", "What else?"];
+        let questions = questions.map(|question| json!({ "question": question }));
+        let call = ToolCall::new("call", "")
+            .raw_input(json!({ "questions": questions }))
+            .raw_output(json!(said));
+        let expected = [
+            ("Which, \"one\"?".into(), "A well\nwith a frog".into()),
+            ("What else?".into(), "Moss, Ferns".into()),
+        ];
+        assert_eq!(answers_in(&call).unwrap(), expected);
+    }
 }

@@ -303,6 +303,9 @@ struct Message {
 
 /// Something the agent did, and its row.
 struct Step {
+    holder: Id,
+    /// Whether it shows what the person answered.
+    answered: bool,
     call: ToolCall,
     row: Id,
     title: Id,
@@ -829,6 +832,9 @@ impl Talk {
                     if let Some(step) = self.steps.get_mut(&update.tool_call_id) {
                         step.call.update(update.fields);
                         step.draw(tree);
+                        if !step.answered {
+                            step.answered = question::add_answers(tree, step.holder, &step.call);
+                        }
                     }
                 }
                 SessionUpdate::CurrentModeUpdate(update) => {
@@ -1069,6 +1075,8 @@ impl Talk {
             },
         );
         let step = Step {
+            holder,
+            answered: false,
             row,
             title,
             note,
