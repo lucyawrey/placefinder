@@ -45,6 +45,7 @@ mod theme;
 mod toasts;
 mod top_bar;
 mod views;
+mod unpack;
 mod vr;
 mod vr_toasts;
 mod vr_ui;
