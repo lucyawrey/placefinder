@@ -35,7 +35,7 @@ use ui::{
 
 use crate::keybinds::is_modifier;
 use crate::mcp::{Hands, Known, Server, Tools};
-use crate::menu::{self, BelowMenu, MenuOpen};
+use crate::menu::{self, BelowMenu, Menu, MenuOpen};
 use crate::mouse_capture::grab_cursor;
 use crate::nav::{EscapeCloses, change, find, read, set_tooltips};
 use crate::places::{Status, site};
@@ -1690,7 +1690,13 @@ fn offer(tree: &mut Tree, menu: &str, choices: impl Iterator<Item = (String, Str
 /// Does what's pressed or typed asks for.
 fn act(
     mut events: MessageReader<Event>,
-    bars: Query<&UiRoot, (Or<(With<Buttons>, With<ChatBox>)>, Without<Panel>)>,
+    bars: Query<
+        &UiRoot,
+        (
+            Or<(With<Buttons>, With<Menu>, With<ChatBox>)>,
+            Without<Panel>,
+        ),
+    >,
     panel: Single<(Entity, &mut UiRoot, &Drawn, &mut Panel)>,
     mut agent: ResMut<Agent>,
     status: Res<Status>,
@@ -2254,8 +2260,6 @@ fn show(
         e.hidden = context.is_none();
         let (used, size) = context.unwrap_or_default();
         e.tooltip = format!("{}k / {}k", used / 1000, size / 1000);
-    });
-    set("context_text", &|e| {
         let percent = percent.as_deref().unwrap_or_default();
         e.text = Text::context_used.fill(&[("percent", &percent)]);
     });
@@ -2269,8 +2273,6 @@ fn show(
         let limits = panel.usage.iter();
         let limits = limits.map(|(name, used)| format!("{name}: {used:.0}%"));
         e.tooltip = limits.collect::<Vec<_>>().join("\n");
-    });
-    set("usage_text", &|e| {
         e.text = Text::usage_used.fill(&[("percent", &format!("{most:.0}"))]);
     });
     let working = panel.working;

@@ -561,7 +561,7 @@ fn draw_element(
     let kind = element.kind;
     let look = Look {
         pressed: current.pressed,
-        hovered: current.hovered,
+        hovered: current.hovered && !element.disabled,
         disabled: element.disabled,
     };
     let chosen = drawing.shape == Shape::Choice && is_chosen(tree, id);
@@ -1388,7 +1388,7 @@ fn show_tooltip(
     (time, dragged): (Res<Time>, Res<Dragged>),
     mut events: MessageReader<Event>,
     hovered: Query<(Entity, &Hovered, &Draws, Has<Pressed>)>,
-    roots: Query<&UiRoot>,
+    (roots, placed): (Query<&UiRoot>, Query<(&ComputedNode, &UiGlobalTransform)>),
     shown: Query<Entity, With<Tooltip>>,
     mut over: Local<Option<(Entity, f32)>>,
     mut commands: Commands,
@@ -1400,7 +1400,7 @@ fn show_tooltip(
             let shows =
                 hovered.get() && !pressed && dragged.0.is_none() && ui.tree.contains(draws.id);
             let tooltip = shows.then(|| &ui.tree.element(draws.id).tooltip)?;
-            (!tooltip.is_empty()).then_some((entity, &ui.theme, tooltip))
+            (!tooltip.is_empty()).then_some((entity, draws.root, &ui.theme, tooltip))
         });
     let before = *over;
     *over = on.map(|(entity, ..)| match before {
@@ -1421,16 +1421,38 @@ fn show_tooltip(
             commands.entity(tooltip).try_despawn();
         }
     }
-    let Some((entity, theme, tooltip)) = on.filter(|_| due && shown.is_empty()) else {
+    let Some((entity, root, theme, tooltip)) = on.filter(|_| due && shown.is_empty()) else {
         return;
     };
+    let Ok([(node, at), (root_node, root_at)]) = placed.get_many([entity, root]) else {
+        return;
+    };
+    let corner = |node: &ComputedNode, at: &UiGlobalTransform| at.translation - node.size() / 2.0;
+    let scale = node.inverse_scale_factor();
+    let left_top = (corner(node, at) - corner(root_node, root_at)) * scale;
+    let size = node.size() * scale;
+    // It isn't a child of the element itself, since Bevy doesn't lay out what's in a text.
+    let over = commands
+        .spawn((
+            Tooltip,
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(left_top.x),
+                top: px(left_top.y),
+                width: px(size.x),
+                height: px(size.y),
+                ..default()
+            },
+            Pickable::IGNORE,
+            ChildOf(root),
+        ))
+        .id();
     let placed = |side, align| PopoverPlacement {
         side,
         align,
         gap: theme.space(Space::S),
     };
     commands.spawn((
-        Tooltip,
         Node {
             position_type: PositionType::Absolute,
             padding: UiRect::axes(px(theme.space(Space::M)), px(theme.space(Space::S))),
@@ -1452,7 +1474,7 @@ fn show_tooltip(
             ],
             window_margin: theme.space(Space::S),
         },
-        ChildOf(entity),
+        ChildOf(over),
         children![(
             Text::new(tooltip.clone()),
             TextLayout::no_wrap(),
