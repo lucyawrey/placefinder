@@ -31,7 +31,8 @@ pub fn unpack(file: Vec<u8>, fetch: impl Fn(&str) -> Result<Vec<u8>>) -> Result<
     let Ok(json) = serde_json::from_slice::<Value>(json) else {
         return Ok(file);
     };
-    if !list(&json, "extensionsUsed").iter().any(handled) {
+    let packed = list(&json, "extensionsUsed").iter().any(handled);
+    if !packed && !list(&json, "images").iter().any(holds_ktx2) {
         return Ok(file);
     }
     let mut scene = Scene {
@@ -39,10 +40,15 @@ pub fn unpack(file: Vec<u8>, fetch: impl Fn(&str) -> Result<Vec<u8>>) -> Result<
         data: Vec::new(),
     };
     scene.unpack_views(bin, &fetch)?;
+    if !packed {
+        scene.check_textures(&fetch)?;
+        return Ok(file);
+    }
     scene.check_indices()?;
     scene.use_float_vertices()?;
     scene.apply_texture_transforms()?;
-    scene.use_plain_textures(&fetch)?;
+    scene.use_plain_textures(&fetch);
+    scene.check_textures(&fetch)?;
     scene.into_glb()
 }
 
@@ -85,6 +91,15 @@ fn handled(extension: &Value) -> bool {
     extension
         .as_str()
         .is_some_and(|name| MESHOPT.contains(&name) || [QUANTIZATION, BASISU, WEBP].contains(&name))
+}
+
+/// Whether an image is a KTX2 texture inside the glTF file.
+fn holds_ktx2(image: &Value) -> bool {
+    let labelled = image["mimeType"] == "image/ktx2";
+    match image["uri"].as_str() {
+        Some(uri) => uri.starts_with("data:") && (labelled || uri.starts_with("data:image/ktx2")),
+        None => labelled,
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -388,24 +403,30 @@ impl Scene {
 
     /// Points textures at their KTX2 or WebP image. Bevy reads both, but not the extensions that
     /// name them.
-    fn use_plain_textures(&mut self, fetch: &impl Fn(&str) -> Result<Vec<u8>>) -> Result<()> {
+    fn use_plain_textures(&mut self, fetch: &impl Fn(&str) -> Result<Vec<u8>>) {
         for index in 0..list(&self.json, "textures").len() {
             let texture = &self.json["textures"][index];
             let source = |name| texture["extensions"][name].get("source");
-            let other = source(WEBP).or(texture.get("source")).cloned();
-            let chosen = match source(BASISU) {
-                Some(ktx2) => match self.check_image(ktx2, fetch) {
-                    Ok(()) => Some(ktx2.clone()),
-                    Err(_) if other.is_some() => other,
-                    Err(e) => return Err(e),
-                },
-                None => other,
-            };
+            let other = source(WEBP).or(texture.get("source"));
+            let ktx2 = source(BASISU)
+                .filter(|ktx2| other.is_none() || self.check_image(ktx2, fetch).is_ok());
+            let chosen = ktx2.or(other).cloned();
             let texture = &mut self.json["textures"][index];
             if let Some(chosen) = chosen {
                 texture["source"] = chosen;
             }
             remove_extensions(texture, &[BASISU, WEBP]);
+        }
+    }
+
+    /// Images in their own files are checked when they're read.
+    fn check_textures(&self, fetch: &impl Fn(&str) -> Result<Vec<u8>>) -> Result<()> {
+        for texture in list(&self.json, "textures") {
+            if let Some(source) = texture.get("source")
+                && holds_ktx2(&self.json["images"][position(source)?])
+            {
+                self.check_image(source, fetch)?;
+            }
         }
         Ok(())
     }
@@ -896,7 +917,7 @@ mod tests {
     }
 
     fn textures(textures: Value, image: Vec<u8>) -> Result<Value> {
-        let images = json!([{ "uri": "old.png" }, { "bufferView": 0 }, { "uri": "new.webp" }]);
+        let images = json!([{ "uri": "old.png" }, { "bufferView": 0, "mimeType": "image/ktx2" }, { "uri": "new.webp" }]);
         let json = json!({ "bufferViews": [view(0, 80)], "images": images, "textures": textures });
         Ok(unpacked(gltf(json, &[image]))?.json["textures"].take())
     }
@@ -919,6 +940,24 @@ mod tests {
         assert!(textures(only.clone(), ktx2(4, 0)).is_ok());
         assert!(textures(only.clone(), ktx2(5, 0)).is_err(), "size");
         assert!(textures(only, ktx2(4, 1)).is_err(), "ETC1S");
+
+        let plain = |width| {
+            let mut json: Value = serde_json::from_slice(&gltf(
+                json!({
+                    "bufferViews": [view(0, 80)],
+                    "images": [{ "bufferView": 0, "mimeType": "image/ktx2" }],
+                    "textures": [{ "source": 0 }],
+                }),
+                &[ktx2(width, 0)],
+            ))
+            .unwrap();
+            json["extensionsUsed"] = json!([]);
+            let file = json.to_string().into_bytes();
+            (unpack(file.clone(), |_| Err(String::new())), file)
+        };
+        let (unpacked, file) = plain(4);
+        assert_eq!(unpacked, Ok(file));
+        assert!(plain(5).0.is_err(), "a plain file");
     }
 
     #[test]
