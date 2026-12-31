@@ -105,6 +105,16 @@ impl History {
         self.recent.retain(|r| r.address != address);
         self.recent.insert(0, Named::new(address, name));
         self.recent.truncate(MOST_RECENT);
+        self.write();
+    }
+
+    /// Takes a Place out of the recent ones.
+    pub fn forget(&mut self, address: &Address) {
+        self.recent.retain(|r| r.address != *address);
+        self.write();
+    }
+
+    fn write(&self) {
         let Some(file) = &self.file else { return };
         let text: String = self.recent.iter().map(Named::line).collect();
         if let Err(e) = replace(file, &text) {

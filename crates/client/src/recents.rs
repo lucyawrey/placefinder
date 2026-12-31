@@ -38,8 +38,8 @@ impl Plugin for RecentsPlugin {
     }
 }
 
-/// The most cards on a shelf.
-const SHOWN: usize = 6;
+/// The most cards on a shelf, with the one for all there are.
+const SHOWN: usize = 7;
 /// A shelf's gaps, and what's around its cards' frames, in logical pixels.
 const AROUND: f32 = 8.0;
 /// The room a character of a card's name takes, in logical pixels.
@@ -97,23 +97,20 @@ impl Shelves {
         let list = find(tree, list);
         let gap = if close { AROUND } else { AROUND / 2.0 };
         tree.update(list, |e| e.gap = Some(Space::Px(gap)));
-        let recents = Shelf::add(tree, list, Text::recent_places, width, SHOWN, close);
+        let recents = Shelf::add(tree, list, Text::recent_places, width, SHOWN - 1, close);
         let bookmarks = Shelf::add(tree, list, Text::bookmarks, width, SHOWN - 1, close);
         for card in &bookmarks.cards {
             tree.update(card.take, |e| e.draggable = true);
         }
-        let all = add_card(tree, bookmarks.row, width);
-        tree.update(all.take, |e| e.id = "all_bookmarks".into());
-        tree.update(all.name, |e| e.text = Text::all_bookmarks.get().into());
-        tree.update(all.picture, |e| e.background = Some(Token::Raised));
-        tree.append(
-            all.picture,
-            Element {
-                icon: Some(IconName::LayoutGrid),
-                font_size: Some(TextSize::Px(28.0)),
-                ..Element::new(Kind::Icon)
-            },
-        );
+        // There's no list of the whole history yet.
+        let history = add_all(tree, recents.row, width, Text::all_history, IconName::Clock);
+        tree.update(history, |e| {
+            e.disabled = true;
+            e.color = Some(Token::Muted);
+        });
+        let (text, icon) = (Text::all_bookmarks, IconName::LayoutGrid);
+        let all = add_all(tree, bookmarks.row, width, text, icon);
+        tree.update(all, |e| e.id = "all_bookmarks".into());
         Shelves {
             recents,
             bookmarks,
@@ -156,7 +153,7 @@ impl Shelves {
         let here = (status.current.as_ref()).map(|c| c.address.without_fragment());
         let recent = (history.recent().iter()).filter(|r| Some(&r.address) != here.as_ref());
         let longest = (self.width / LETTER) as usize;
-        self.recents.show(tree, recent.take(fit), longest, gap);
+        self.recents.show(tree, recent.take(fit - 1), longest, gap);
         let bookmarks = bookmarks.list().iter().take(fit - 1);
         self.bookmarks.show(tree, bookmarks, longest, gap);
         let no_recents = self.low || self.recents.shown.is_empty();
@@ -292,6 +289,22 @@ fn add_card(tree: &mut Tree, row: Id, width: f32) -> Card {
         name,
         picture,
     }
+}
+
+/// Adds the card at the end of a shelf that opens all there are.
+fn add_all(tree: &mut Tree, row: Id, width: f32, text: Text, icon: IconName) -> Id {
+    let all = add_card(tree, row, width);
+    tree.update(all.name, |e| e.text = text.get().into());
+    tree.update(all.picture, |e| e.background = Some(Token::Raised));
+    tree.append(
+        all.picture,
+        Element {
+            icon: Some(icon),
+            font_size: Some(TextSize::Px(28.0)),
+            ..Element::new(Kind::Icon)
+        },
+    );
+    all.take
 }
 
 /// Adds a frame that's empty until its Place has a picture.

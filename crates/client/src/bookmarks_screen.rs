@@ -7,7 +7,7 @@ use ui::{
 };
 
 use crate::bookmarks::Bookmarks;
-use crate::choices::{self, Choices};
+use crate::choices::{self, Card, Choices};
 use crate::history::Named;
 use crate::nav::{self, To, Visit, change, find};
 use crate::recents::{Frames, add_picture};
@@ -198,7 +198,8 @@ fn act(
                 EventKind::Activate if event.element == remove => bookmarks.remove(address),
                 EventKind::RightClick(at) if event.element == take => {
                     let menu = (&ui.tree, drawn, &mut *focus);
-                    choices.open(to(), at, false, Some(address.clone()), menu);
+                    let card = Card::Bookmark(address.clone());
+                    choices.open(to(), at, false, Some(card), menu);
                 }
                 _ => {}
             }
