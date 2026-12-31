@@ -5,6 +5,7 @@ mod claude;
 mod connection;
 mod install;
 mod message;
+mod question;
 pub mod saved;
 mod tools;
 
@@ -18,7 +19,7 @@ use std::time::Instant;
 
 use agent_client_protocol::schema::MaybeUndefined;
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, MessageId, PermissionOption, PermissionOptionId,
+    ContentBlock, ContentChunk, ElicitationAction, MessageId, PermissionOption, PermissionOptionId,
     PermissionOptionKind, SessionConfigId, SessionConfigKind, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigSelectOptions, SessionUpdate, StopReason, ToolCall,
     ToolCallContent, ToolCallId, ToolCallStatus, ToolKind,
@@ -47,9 +48,10 @@ use crate::toasts::{self, Toast, Toasts};
 use crate::top_bar::{BOTTOM, Pieces};
 use crate::window_mode::{self, Buttons, IsImmersive, show_on};
 use claude::SignIn;
-use connection::{Approval, Begin, Chat, Said};
+use connection::{Approval, Begin, Chat, Form, Said};
 use install::{Install, Source};
 use message::{Block, Spans, Style};
+use question::Questions;
 use saved::{Chats, Saved};
 use tools::Act;
 
@@ -309,7 +311,7 @@ struct Step {
     details: Id,
 }
 
-/// An approval that waits for the person.
+/// An approval or questions that wait for the person.
 struct Card {
     id: Id,
     // `Approval` can't be shared between threads, and a component has to be.
@@ -323,6 +325,7 @@ enum Asks {
     Act(Act),
     /// To go to this site.
     Site(Act, String),
+    Questions(Box<Questions>),
 }
 
 /// Conversations that are ending, which takes the agent a second or so.
@@ -840,6 +843,7 @@ impl Talk {
                 _ => {}
             },
             Said::Asks(approval) => self.ask(tree, approval),
+            Said::Questions(form) => self.question(tree, form),
             Said::Acts(_) | Said::Usage(_) => unreachable!("`listen` takes them"),
             Said::Added(taken) => {
                 self.adding -= 1;
@@ -1095,6 +1099,36 @@ impl Talk {
         self.add_card(tree, what, lines, &options, Asks::Agent(approval.into()));
     }
 
+    /// Shows the agent's questions. A form with a field the card can't show is cancelled.
+    fn question(&mut self, tree: &mut Tree, form: Form) {
+        if !question::can_show(&form.schema) {
+            return;
+        }
+        let id = self.open_card(tree);
+        let questions = Questions::add(tree, id, form);
+        self.cards.push(Card {
+            id,
+            asks: Mutex::new(Asks::Questions(questions.into())),
+            options: Vec::new(),
+        });
+    }
+
+    /// The open questions, and where their cards are.
+    fn questions(&mut self) -> impl Iterator<Item = (usize, &mut Questions)> {
+        self.cards.iter_mut().enumerate().filter_map(|(at, card)| {
+            match card.asks.get_mut().expect("nothing locks it") {
+                Asks::Questions(questions) => Some((at, &mut **questions)),
+                _ => None,
+            }
+        })
+    }
+
+    fn answer(&mut self, tree: &mut Tree, at: usize, action: ElicitationAction) {
+        if let Asks::Questions(questions) = self.close_card(tree, at) {
+            questions.answer(action);
+        }
+    }
+
     /// Lets a tool of Placefinder's do something, or asks the person first.
     fn judge(&mut self, tree: &mut Tree, act: Act, known: &Known) {
         let address = act.address().and_then(|it| Address::parse(it).ok());
@@ -1146,20 +1180,13 @@ impl Talk {
         }
     }
 
-    fn add_card(
-        &mut self,
-        tree: &mut Tree,
-        what: Text,
-        lines: Vec<(Option<Token>, String)>,
-        options: &[PermissionOption],
-        asks: Asks,
-    ) {
+    fn open_card(&mut self, tree: &mut Tree) -> Id {
         self.close_message(tree);
         self.unseen = true;
         self.news = Some(Toast::AgentAsks);
         let another_is_open = tree.element(self.rows).hidden;
         change(tree, self.asking, |e| e.hidden = another_is_open);
-        let id = tree.append(
+        tree.append(
             self.asking,
             Element {
                 padding: Some(Space::L),
@@ -1169,7 +1196,26 @@ impl Talk {
                 radius: Some(Space::Px(20.0)),
                 ..Element::new(Kind::Box)
             },
-        );
+        )
+    }
+
+    fn close_card(&mut self, tree: &mut Tree, at: usize) -> Asks {
+        let card = self.cards.remove(at);
+        tree.remove(card.id);
+        let none = self.cards.is_empty();
+        change(tree, self.asking, |e| e.hidden = none);
+        card.asks.into_inner().expect("nothing locks it")
+    }
+
+    fn add_card(
+        &mut self,
+        tree: &mut Tree,
+        what: Text,
+        lines: Vec<(Option<Token>, String)>,
+        options: &[PermissionOption],
+        asks: Asks,
+    ) {
+        let id = self.open_card(tree);
         tree.append(
             id,
             Element {
@@ -1204,33 +1250,11 @@ impl Talk {
                     _ => short(&option.name, LONGEST_NAME),
                 };
                 let main = option.kind == PermissionOptionKind::AllowOnce;
-                let button = tree.append(
-                    buttons,
-                    Element {
-                        pressable: true,
-                        focusable: true,
-                        grow: !named,
-                        tooltip: option.name.clone(),
-                        height: Some(Length::Px(32.0)),
-                        radius: Some(Space::Px(16.0)),
-                        align: Some(Align::Center),
-                        justify: Some(Justify::Center),
-                        background: Some(if main { Token::Accent } else { Token::Raised }),
-                        color: main.then_some(Token::Background),
-                        bold: main.then_some(true),
-                        border: Some(Space::Px(1.0)),
-                        border_color: Some(if main { Token::Accent } else { Token::Line }),
-                        ..Element::new(Kind::Box)
-                    },
-                );
-                tree.append(
-                    button,
-                    Element {
-                        text,
-                        font_size: Some(TextSize::S),
-                        ..Element::new(Kind::Text)
-                    },
-                );
+                let button = card_button(tree, buttons, main, text);
+                tree.update(button, |e| {
+                    e.grow = !named;
+                    e.tooltip = option.name.clone();
+                });
                 (button, option.option_id.clone())
             })
             .collect();
@@ -1256,12 +1280,8 @@ impl Talk {
             let option = card.options.iter().find(|(button, _)| *button == pressed)?;
             Some((at, option.1.clone()))
         }) {
-            let card = self.cards.remove(at);
-            tree.remove(card.id);
-            let none = self.cards.is_empty();
-            change(tree, self.asking, |e| e.hidden = none);
             let yes = option.0.as_ref() == format!("{:?}", PermissionOptionKind::AllowOnce);
-            match card.asks.into_inner().expect("nothing locks it") {
+            match self.close_card(tree, at) {
                 Asks::Agent(approval) => approval.answer(option),
                 Asks::Act(act) if yes => {
                     self.may_act = true;
@@ -1272,7 +1292,13 @@ impl Talk {
                     self.sites.push(site);
                     self.let_go(act);
                 }
-                Asks::Act(_) | Asks::Site(..) => {}
+                Asks::Act(_) | Asks::Site(..) | Asks::Questions(_) => {}
+            }
+        } else {
+            let answered = (self.questions())
+                .find_map(|(at, questions)| Some((at, questions.press(tree, pressed)?)));
+            if let Some((at, action)) = answered {
+                self.answer(tree, at, action);
             }
         }
     }
@@ -1655,6 +1681,38 @@ fn icon(icon: IconName, color: Token) -> Element {
     }
 }
 
+/// A button of a card, filled if it's the main one.
+fn card_button(tree: &mut Tree, holder: Id, main: bool, text: String) -> Id {
+    let button = tree.append(
+        holder,
+        Element {
+            pressable: true,
+            focusable: true,
+            height: Some(Length::Px(32.0)),
+            radius: Some(Space::Px(16.0)),
+            align: Some(Align::Center),
+            justify: Some(Justify::Center),
+            background: Some(if main { Token::Accent } else { Token::Raised }),
+            color: main.then_some(Token::Background),
+            bold: main.then_some(true),
+            border: Some(Space::Px(1.0)),
+            border_color: Some(if main { Token::Accent } else { Token::Line }),
+            ..across()
+        },
+    );
+    tree.append(button, room(16.0, 0.0));
+    tree.append(
+        button,
+        Element {
+            text,
+            font_size: Some(TextSize::S),
+            ..Element::new(Kind::Text)
+        },
+    );
+    tree.append(button, room(16.0, 0.0));
+    button
+}
+
 fn code_box() -> Element {
     Element {
         padding: Some(Space::M),
@@ -1862,6 +1920,19 @@ fn act(
                 (EventKind::Activate, _) => {
                     panel.press(tree, event.element, &mut clipboard, now);
                     continue;
+                }
+                (EventKind::Change(_), _) => {
+                    panel.questions().for_each(|(_, it)| it.draw(tree));
+                    continue;
+                }
+                (EventKind::Submit(_), _) => {
+                    let answered = panel.questions().find_map(|(at, questions)| {
+                        Some((at, questions.submit(tree, event.element)?))
+                    });
+                    let Some((at, action)) = answered else {
+                        continue;
+                    };
+                    panel.answer(tree, at, action);
                 }
                 _ => continue,
             }
@@ -2466,15 +2537,16 @@ fn end_of(folder: &Path) -> String {
     }
 }
 
-/// Keeps the newest row in view, unless the person scrolled up.
+/// Keeps the newest row in view, or the top of what waits for an answer, unless the person scrolled up.
 fn follow(
     panel: Single<(&UiRoot, &Drawn, &mut Panel)>,
-    mut scrolled: Query<(&ComputedNode, &mut ScrollPosition)>,
+    mut scrolled: Query<(&ComputedNode, &UiGlobalTransform, &mut ScrollPosition)>,
+    cards: Query<(&ComputedNode, &UiGlobalTransform)>,
     time: Res<Time<Real>>,
 ) {
     let (ui, drawn, mut panel) = panel.into_inner();
     let area = drawn.scrolled(find(&ui.tree, "messages"));
-    let Some((node, mut at)) = area.and_then(|area| scrolled.get_mut(area).ok()) else {
+    let Some((node, middle, mut at)) = area.and_then(|area| scrolled.get_mut(area).ok()) else {
         return;
     };
     if node.size().y == 0.0 {
@@ -2483,17 +2555,28 @@ fn follow(
     let pixel = node.inverse_scale_factor();
     let height = node.size().y * pixel;
     let furthest = (node.content_size().y * pixel - height).max(0.0);
-    if at.y >= furthest - 2.0 {
+    let top = |node: &ComputedNode, middle: &UiGlobalTransform| {
+        (middle.translation.y - node.size().y / 2.0) * pixel
+    };
+    let card = panel.cards.first().and_then(|card| drawn.entity(card.id));
+    let card = card.and_then(|card| cards.get(card).ok());
+    let card = card.filter(|(card, _)| card.size().y > 0.0);
+    // Its place on the screen is from before this frame's scrolling.
+    let scrolled = panel.scrolled.unwrap_or(at.y);
+    let newest = card.map_or(furthest, |(card, there)| {
+        (top(card, there) - top(node, middle) + scrolled).min(furthest)
+    });
+    if at.y >= newest - 2.0 {
         panel.following = true;
     } else if panel.scrolled.is_some_and(|before| at.y < before) {
         panel.following = false;
     }
-    let left = furthest - at.y;
-    if panel.following && left != 0.0 {
+    let left = newest - at.y;
+    if panel.following && (left > 0.0 || at.y > furthest) {
         let step = (left * (1.0 - (-time.delta_secs() / GLIDE).exp())).max(pixel);
         at.y = match panel.scrolled {
             Some(_) if left > step && left < height => at.y + step,
-            _ => furthest,
+            _ => newest,
         };
     }
     panel.scrolled = Some(at.y);
@@ -2748,6 +2831,108 @@ mod tests {
         send(&mut app, deny, EventKind::Activate);
         run_until(&mut app, |panel| !panel.working);
         assert_eq!(said(&mut app), ["run", "no"]);
+    }
+
+    #[test]
+    fn questions_wait_and_what_was_picked_and_typed_reaches_the_agent() {
+        let mut app = chatting(false);
+        let asks = |app: &mut App, presses: &[&str], typed: Option<&str>| {
+            say(app, "ask");
+            run_until(app, |panel| !panel.cards.is_empty());
+            for press in presses {
+                let (_, ui, _, talks) = panel(app);
+                let button = pressable(&ui.tree, talks.asking, press);
+                send(app, button, EventKind::Activate);
+            }
+            if let Some(typed) = typed {
+                let (_, ui, _, talks) = panel(app);
+                let input = inputs(&ui.tree, talks.asking)[0];
+                let typed = Value::Text(typed.into());
+                app.world_mut()
+                    .query::<(&mut UiRoot, &Panel)>()
+                    .single_mut(app.world_mut())
+                    .unwrap()
+                    .0
+                    .tree
+                    .update(input, |e| e.value = typed.clone());
+                send(app, input, EventKind::Change(typed));
+            }
+            let (_, ui, _, talks) = panel(app);
+            let button = pressable(&ui.tree, talks.asking, Text::send_answers.get());
+            (button, ui.tree.element(button).disabled)
+        };
+        let answered = |app: &mut App, pressed: Id| {
+            send(app, pressed, EventKind::Activate);
+            run_until(app, |panel| !panel.working);
+            assert!(panel(app).3.cards.is_empty());
+            let said = said(app).pop().unwrap();
+            rmcp::serde_json::from_str::<rmcp::serde_json::Value>(&said).unwrap()
+        };
+
+        let (button, off) = asks(&mut app, &["a", "b", "c", "d", "c"], Some(" note "));
+        assert!(!off);
+        let content = json!({ "question_0": "b", "question_0_custom": "note",
+            "question_1": ["d"] });
+        let expected = json!({ "action": "accept", "content": content });
+        assert_eq!(answered(&mut app, button), expected);
+
+        let (_, off) = asks(&mut app, &["a", "a"], None);
+        assert!(off, "nothing is picked any more");
+        let (_, ui, _, talks) = panel(&mut app);
+        let skip = pressable(&ui.tree, talks.asking, Text::skip_question.get());
+        assert_eq!(answered(&mut app, skip), json!({ "action": "decline" }));
+
+        asks(&mut app, &["a"], None);
+        let stop = find(&panel(&mut app).1.tree, "send");
+        assert_eq!(answered(&mut app, stop), json!({ "action": "cancel" }));
+
+        say(&mut app, "ask more");
+        run_until(&mut app, |panel| !panel.working);
+        let last = said(&mut app).pop().unwrap();
+        assert!(
+            last.contains("cancel"),
+            "it has a field the card can't show"
+        );
+    }
+
+    #[test]
+    fn enter_in_a_questions_field_sends_once_every_question_has_an_answer() {
+        let mut app = chatting(false);
+        say(&mut app, "ask");
+        run_until(&mut app, |panel| !panel.cards.is_empty());
+        for (pick, waits) in [("a", true), ("c", false)] {
+            let (_, ui, _, talks) = panel(&mut app);
+            let button = pressable(&ui.tree, talks.asking, pick);
+            let input = inputs(&ui.tree, talks.asking)[0];
+            send(&mut app, button, EventKind::Activate);
+            send(&mut app, input, EventKind::Submit(String::new()));
+            assert_eq!(!panel(&mut app).3.cards.is_empty(), waits);
+        }
+    }
+
+    fn below(tree: &Tree, id: Id) -> Vec<Id> {
+        let children = tree.children(id).iter();
+        children
+            .flat_map(|&id| [vec![id], below(tree, id)].concat())
+            .collect()
+    }
+
+    /// The innermost thing to press that says `text`.
+    fn pressable(tree: &Tree, holder: Id, text: &str) -> Id {
+        let says = |id: &Id| {
+            below(tree, *id)
+                .iter()
+                .any(|id| tree.element(*id).text == text)
+        };
+        let mut all = below(tree, holder).into_iter();
+        all.find(|id| tree.element(*id).pressable && says(id))
+            .unwrap()
+    }
+
+    fn inputs(tree: &Tree, holder: Id) -> Vec<Id> {
+        let mut all = below(tree, holder);
+        all.retain(|id| tree.element(*id).kind == Kind::TextInput);
+        all
     }
 
     /// Has the agent use a tool of Placefinder's, and gives back whether it asked, and what came out.

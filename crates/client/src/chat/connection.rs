@@ -6,11 +6,13 @@ use std::thread::JoinHandle;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::schema::{
-    CancelNotification, ContentBlock, CurrentModeUpdate, DeleteSessionRequest, InitializeRequest,
-    LoadSessionRequest, McpServer, MessageMcpRequest, NewSessionRequest, PermissionOptionId,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigId, SessionConfigOption,
-    SessionId, SessionMode, SessionModeId, SessionNotification, SessionUpdate,
+    CancelNotification, ClientCapabilities, ContentBlock, CreateElicitationRequest,
+    CreateElicitationResponse, CurrentModeUpdate, DeleteSessionRequest, ElicitationAction,
+    ElicitationCapabilities, ElicitationFormCapabilities, ElicitationMode, ElicitationSchema,
+    InitializeRequest, LoadSessionRequest, McpServer, MessageMcpRequest, NewSessionRequest,
+    PermissionOptionId, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigId,
+    SessionConfigOption, SessionId, SessionMode, SessionModeId, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason,
 };
 use agent_client_protocol::v1::{ConnectionTo, Responder};
@@ -52,6 +54,7 @@ pub enum Said {
     /// How much of each of the plan's limits is used, in percent.
     Usage(Vec<(String, f64)>),
     Asks(Approval),
+    Questions(Form),
     /// The agent wants to use a tool of Placefinder's that does something.
     Acts(Act),
     /// The agent took a message that was added, or gives it back since it has no prompt to add it to.
@@ -92,6 +95,32 @@ impl Approval {
 impl Drop for Approval {
     fn drop(&mut self) {
         self.send(RequestPermissionOutcome::Cancelled);
+    }
+}
+
+/// Questions of the agent's. Dropping it cancels them, without an answer.
+#[derive(Debug)]
+pub struct Form {
+    pub message: String,
+    pub schema: ElicitationSchema,
+    responder: Option<Responder<CreateElicitationResponse>>,
+}
+
+impl Form {
+    pub fn answer(mut self, action: ElicitationAction) {
+        self.send(action);
+    }
+
+    fn send(&mut self, action: ElicitationAction) {
+        if let Some(responder) = self.responder.take() {
+            _ = responder.respond(CreateElicitationResponse::new(action));
+        }
+    }
+}
+
+impl Drop for Form {
+    fn drop(&mut self) {
+        self.send(ElicitationAction::Cancel);
     }
 }
 
@@ -224,7 +253,7 @@ async fn connect(
     say: mpsc::UnboundedSender<Said>,
     closed: oneshot::Receiver<()>,
 ) -> Result<(), Error> {
-    let (updates, asks) = (say.clone(), say.clone());
+    let (updates, asks, questions) = (say.clone(), say.clone(), say.clone());
     let tools = tools.map(|tools| Served::new(tools, say.clone()));
     let servers = tools.as_ref().map(|_| tools::servers());
     let servers = servers.unwrap_or_default();
@@ -241,6 +270,20 @@ async fn connect(
             async move |request: RequestPermissionRequest, responder, _| {
                 _ = asks.send(Said::Asks(Approval {
                     request,
+                    responder: Some(responder),
+                }));
+                Ok(())
+            },
+            on_receive_request!(),
+        )
+        .on_receive_request(
+            async move |request: CreateElicitationRequest, responder, _| {
+                let ElicitationMode::Form(form) = request.mode else {
+                    return responder.respond_with_error(Error::invalid_params());
+                };
+                _ = questions.send(Said::Questions(Form {
+                    message: request.message,
+                    schema: form.requested_schema,
                     responder: Some(responder),
                 }));
                 Ok(())
@@ -306,7 +349,10 @@ async fn converse(
     mut asked: mpsc::UnboundedReceiver<Ask>,
     say: mpsc::UnboundedSender<Said>,
 ) -> Result<(), Error> {
-    to.send_request(InitializeRequest::new(ProtocolVersion::V1))
+    // Without forms, Claude can't ask questions.
+    let forms = ElicitationCapabilities::new().form(ElicitationFormCapabilities::new());
+    let able = ClientCapabilities::new().elicitation(forms);
+    to.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(able))
         .block_task()
         .await?;
     // Without this, Claude Code runs the commands that settings in the folder name, and a Place's
@@ -474,7 +520,7 @@ pub mod tests {
         ToolCallUpdate, ToolCallUpdateFields,
     };
 
-    use rmcp::serde_json::{Value, from_str};
+    use rmcp::serde_json::{Value, from_str, from_value, to_value};
 
     use super::*;
     use crate::chat::claude;
@@ -501,7 +547,7 @@ pub mod tests {
     }
 
     /// A stand-in for Claude Code. It repeats a prompt, except for "run", which asks to run a
-    /// command and says what was answered, "wait", which goes on until it's stopped, "sign in" and
+    /// command and says what was answered, "ask" and "ask more", which ask questions and do the same, "wait", which goes on until it's stopped, "sign in" and
     /// "limit", which fail, and "quit", which ends it. It takes every message that's added but
     /// "late". "use" and a tool's name and arguments uses it, and says what came out.
     pub fn agent() -> impl ConnectTo<Client> + 'static {
@@ -648,6 +694,26 @@ pub mod tests {
                                 RequestPermissionOutcome::Selected(it) => it.option_id.to_string(),
                                 _ => "unanswered".into(),
                             };
+                        }
+                        "ask" | "ask more" => {
+                            let mut form = json!({ "type": "object", "properties": {
+                                "question_0": { "type": "string", "description": "Which?",
+                                    "oneOf": [{ "const": "a", "title": "a" },
+                                        { "const": "b", "title": "b", "description": "It's b." }] },
+                                "question_0_custom": { "type": "string" },
+                                "question_1": { "type": "array", "description": "What else?",
+                                    "items": { "anyOf": [{ "const": "c", "title": "c" },
+                                        { "const": "d", "title": "d" }] } },
+                                "question_1_custom": { "type": "string" },
+                            } });
+                            if said == "ask more" {
+                                form["properties"]["count"] = json!({ "type": "integer" });
+                            }
+                            let request = from_value(json!({ "mode": "form", "message": "",
+                                "sessionId": it.session_id, "requestedSchema": form }));
+                            let request: CreateElicitationRequest = request.unwrap();
+                            let answer = client.send_request(request).block_task().await?;
+                            said = to_value(answer.action).unwrap().to_string();
                         }
                         "wait" => {
                             stopped.recv().await;
