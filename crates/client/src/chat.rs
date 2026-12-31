@@ -40,7 +40,9 @@ use crate::menu::{self, BelowMenu, Menu, MenuOpen};
 use crate::mouse_capture::grab_cursor;
 use crate::nav::{EscapeCloses, change, find, read, set_tooltips};
 use crate::places::{Status, site};
-use crate::settings::{ChatFolder, ChatMode, ChatOn, shown_folder, typed_folder};
+use crate::settings::{
+    ChatExpanded, ChatFolder, ChatMode, ChatOn, Saving, shown_folder, typed_folder,
+};
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::short;
 use crate::theme::green_islands;
@@ -62,6 +64,7 @@ impl Plugin for ChatPlugin {
         app.init_resource::<Agent>()
             .init_resource::<ChatFolder>()
             .init_resource::<ChatMode>()
+            .init_resource::<Saving>()
             .init_resource::<ChatOn>()
             .init_resource::<Chats>()
             .add_systems(Startup, (spawn, spawn_box, give_tools, install::clean))
@@ -78,6 +81,8 @@ impl Plugin for ChatPlugin {
                     sign_in,
                     show,
                     show_list,
+                    // In the same frame as the sheet, or the text is squeezed for one.
+                    show_size.after(sheets::show),
                     show_box,
                     account::show,
                     follow,
@@ -180,6 +185,8 @@ struct Panel {
     box_hidden: bool,
     /// How far down the rows were left in the last frame. `None` goes straight to the newest one.
     scrolled: Option<f32>,
+    /// The width and height of what scrolls, before this frame.
+    laid_out: Vec2,
     /// Whether the list of chats is folded away.
     folded: bool,
     /// Whether the list has the archived ones.
@@ -432,6 +439,7 @@ fn spawn(mut commands: Commands) {
         missing: None,
         box_hidden: false,
         scrolled: None,
+        laid_out: Vec2::ZERO,
         folded: false,
         archived: false,
         sure: false,
@@ -1960,6 +1968,7 @@ fn act(
     mut clipboard: ResMut<Clipboard>,
     mut inputs: Query<&mut EditableText>,
     (own, mode, on, mut chats): (Res<ChatFolder>, Res<ChatMode>, Res<ChatOn>, ResMut<Chats>),
+    (mut expanded, mut saving): (ResMut<ChatExpanded>, ResMut<Saving>),
     immersive: IsImmersive,
     mut sheet: ResMut<OpenSheet>,
     mut focus: ResMut<InputFocus>,
@@ -2039,6 +2048,10 @@ fn act(
                     panel.begin(tree, folder);
                 }
                 (EventKind::Activate, "fold" | "unfold") => panel.folded = id == "fold",
+                (EventKind::Activate, "expand") => {
+                    expanded.0 = !expanded.0;
+                    saving.flag("chat_expanded", expanded.0);
+                }
                 (EventKind::Activate, "archived") => panel.archived = !panel.archived,
                 (EventKind::Activate, "archive") => {
                     let mut archived = false;
@@ -2667,6 +2680,45 @@ fn show_list(panel: Single<(&mut UiRoot, &mut Panel)>, chats: Res<Chats>, sheet:
     });
 }
 
+/// How wide the conversation gets, in logical pixels, so its lines stay easy to read.
+const WIDEST_TALK: f32 = 880.0;
+/// The list's width with its line.
+const LIST: f32 = 217.0;
+
+/// Shows the button that expands the chat if there's room, and keeps the conversation in the middle.
+fn show_size(
+    panel: Single<(&mut UiRoot, &Panel, &ComputedNode, Has<UiTargetCamera>)>,
+    expanded: Res<ChatExpanded>,
+    sheet: Res<OpenSheet>,
+) {
+    if !sheet.is(Sheet::Chat) {
+        return;
+    }
+    let (mut ui, panel, root, on_panel) = panel.into_inner();
+    let size = |expanded| sheets::size(root, on_panel, expanded);
+    let list = if panel.folded { 0.0 } else { LIST };
+    let Some(Length::Px(width)) = ui.tree.element(find(&ui.tree, "sheet")).width else {
+        return;
+    };
+    let beside = ((width - list - WIDEST_TALK) / 2.0).max(16.0);
+    let mut set = |id: &str, to: &dyn Fn(&mut Element)| {
+        let id = find(&ui.tree, id);
+        change(&mut ui.tree, id, to);
+    };
+    for id in ["left_of_talk", "right_of_talk"] {
+        set(id, &|e| e.width = Some(Length::Px(beside)));
+    }
+    let (icon, tooltip) = match expanded.0 {
+        true => (IconName::Minimize2, Text::shrink_chat),
+        false => (IconName::Maximize2, Text::expand_chat),
+    };
+    set("expand", &|e| {
+        e.hidden = size(true) == size(false);
+        e.tooltip = tooltip.get().into();
+    });
+    set("expand_icon", &|e| e.icon = Some(icon));
+}
+
 impl Row {
     fn new(tree: &mut Tree, holder: Id, chat: &Saved) -> Self {
         let row = tree.append(
@@ -2765,6 +2817,12 @@ fn follow(
     let card = panel.cards.first().and_then(|card| drawn.entity(card.id));
     let card = card.and_then(|card| cards.get(card).ok());
     let card = card.filter(|(card, _)| card.size().y > 0.0);
+    // At another width the lines break elsewhere, so what was in view is higher or lower.
+    let before = std::mem::replace(&mut panel.laid_out, node.content_size());
+    if !panel.following && before.y > 0.0 && before.x != panel.laid_out.x {
+        at.y *= panel.laid_out.y / before.y;
+        panel.scrolled = Some(at.y);
+    }
     // Its place on the screen is from before this frame's scrolling.
     let scrolled = panel.scrolled.unwrap_or(at.y);
     let newest = card.map_or(furthest, |(card, there)| {
@@ -3545,6 +3603,30 @@ mod tests {
     }
 
     #[test]
+    fn the_chat_expands_where_the_window_has_room() {
+        let mut app = chatting(false);
+        let resize = |app: &mut App, width, height| {
+            menu::tests::resize(app, width, height);
+            (0..3).for_each(|_| app.update());
+        };
+        let shown = |app: &mut App| {
+            let tree = &panel(app).1.tree;
+            let of = |id: &str| tree.element(find(tree, id));
+            let (sheet, beside) = (of("sheet"), of("left_of_talk").width);
+            let hidden = of("expand").hidden;
+            (sheet.width, sheet.height, beside, hidden)
+        };
+        let px = |length| Some(Length::Px(length));
+        resize(&mut app, 1920.0, 1080.0);
+        assert_eq!(shown(&mut app), (px(880.0), px(576.0), px(16.0), false));
+        press(&mut app, "expand");
+        app.update();
+        assert_eq!(shown(&mut app), (px(1536.0), px(864.0), px(219.5), false));
+        resize(&mut app, 900.0, 700.0);
+        assert_eq!(shown(&mut app), (px(868.0), px(564.0), px(16.0), true));
+    }
+
+    #[test]
     fn the_agent_keeps_working_while_the_chat_is_closed_and_the_button_says_when_its_done() {
         for immersive in [false, true] {
             let mut app = chatting(immersive);
@@ -3601,6 +3683,31 @@ mod tests {
         assert_eq!(at(&app), furthest - 50.0);
         let (_, furthest) = answered(&mut app);
         assert_eq!(at(&app), furthest);
+    }
+
+    #[test]
+    fn expanding_keeps_the_place_in_the_conversation() {
+        let mut app = chatting(false);
+        menu::tests::resize(&mut app, 1920.0, 1080.0);
+        say(&mut app, &format!("{}\n\n", "word ".repeat(100)).repeat(20));
+        run_until(&mut app, |panel| !panel.working);
+        run_for(&mut app, Duration::from_millis(500));
+        let (_, ui, drawn, _) = panel(&mut app);
+        let area = drawn.scrolled(find(&ui.tree, "messages")).unwrap();
+        let place = |app: &App| {
+            let node = app.world().get::<ComputedNode>(area).unwrap();
+            let height = node.content_size().y * node.inverse_scale_factor();
+            let at = app.world().get::<ScrollPosition>(area).unwrap().y;
+            (height, at / height)
+        };
+        let (height, _) = place(&app);
+        (app.world_mut().get_mut::<ScrollPosition>(area).unwrap()).y = height * 0.4;
+        (0..4).for_each(|_| app.update());
+        press(&mut app, "expand");
+        (0..4).for_each(|_| app.update());
+        let (expanded, at) = place(&app);
+        assert!(expanded < height * 0.9, "{height} {expanded}");
+        assert!((at - 0.4).abs() < 0.01, "{at}");
     }
 
     fn run_for(app: &mut App, time: Duration) {

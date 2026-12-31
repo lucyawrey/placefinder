@@ -489,7 +489,7 @@ pub(crate) mod tests {
         assert!(app.world().resource::<MenuOpen>().0);
     }
 
-    fn resize(app: &mut App, width: f32, height: f32) {
+    pub(crate) fn resize(app: &mut App, width: f32, height: f32) {
         let mut windows = app.world_mut().query::<(Entity, &mut Window)>();
         let (window, mut resized) = windows.single_mut(app.world_mut()).unwrap();
         resized.resolution.set(width, height);

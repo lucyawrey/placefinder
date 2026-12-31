@@ -189,6 +189,7 @@ fn main() {
     app.insert_resource(settings.look_speed);
     app.insert_resource(settings.chat_folder);
     app.insert_resource(settings.chat_mode);
+    app.insert_resource(settings.chat_expanded);
     app.insert_resource(settings.chat_on);
     if settings.external_mcp {
         app.world_mut().resource_mut::<mcp::Server>().on = true;

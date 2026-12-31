@@ -52,9 +52,14 @@ struct File {
     chat_key: Option<String>,
     chat_folder: Option<PathBuf>,
     chat_mode: ChatMode,
+    chat_expanded: bool,
     ai_chat: bool,
     external_mcp: bool,
 }
+
+/// Whether the agent chat grows with the window.
+#[derive(Resource, Default)]
+pub struct ChatExpanded(pub bool);
 
 /// Whether the agent chat is on. It never is in a build without it.
 #[derive(Resource)]
@@ -238,6 +243,7 @@ pub struct Settings {
     pub look_speed: LookSpeed,
     pub chat_folder: ChatFolder,
     pub chat_mode: ChatMode,
+    pub chat_expanded: ChatExpanded,
     pub chat_on: ChatOn,
     /// Whether to serve the developer MCP without being launched with it.
     pub external_mcp: bool,
@@ -512,6 +518,7 @@ fn from_file(file: File, path: &Path) -> Settings {
             .chat_folder
             .map_or_else(ChatFolder::default, ChatFolder),
         chat_mode: file.chat_mode,
+        chat_expanded: ChatExpanded(file.chat_expanded),
         chat_on: ChatOn(file.ai_chat && cfg!(feature = "agent-chat")),
         external_mcp: file.external_mcp && cfg!(feature = "agent-chat"),
         vr_movement: file.vr_movement,

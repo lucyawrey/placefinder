@@ -101,9 +101,11 @@ enum IconName {
   LayoutGrid
   Locate
   Maximize
+  Maximize2
   Menu
   MessageSquare
   Minimize
+  Minimize2
   Minus
   Monitor
   Navigation

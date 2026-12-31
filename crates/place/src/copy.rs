@@ -158,6 +158,8 @@ texts! {
     archived_chats,
     hide_chats,
     show_chats,
+    expand_chat,
+    shrink_chat,
     rename_chat,
     archive_chat,
     unarchive_chat,
