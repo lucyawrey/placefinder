@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::Text;
 
 /// The manifest version this client reads: manifests with the same `x.y` and any `z`.
-pub const VERSION: &str = "0.5.0";
+pub const VERSION: &str = "0.6.0";
 
 const CLASS: &str = include_str!("place.check");
 
@@ -25,6 +25,9 @@ pub struct Manifest {
     pub name: String,
     /// A glTF path relative to the Place. A Place has a scene or a `ui`, never both.
     pub scene: Option<String>,
+    /// What's solid and what shows in the scene. The first that names a mesh's object, or one it's
+    /// under, applies to it.
+    pub parts: Vec<Part>,
     /// Set exactly when `scene` is.
     pub spawn: Option<Spawn>,
     /// A `.cml` path relative to the Place, which the Place shows instead of a scene.
@@ -40,6 +43,35 @@ pub struct Manifest {
     pub seamless_visits: bool,
     pub sky: Sky,
     pub movement: Movement,
+}
+
+/// How the meshes of the scene's objects with this name collide, and whether they show.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Part {
+    /// An object's name in the glTF, or the start of several objects' names with a `*` after it.
+    pub name: String,
+    pub solid: Collision,
+    pub visible: bool,
+}
+
+impl Part {
+    pub fn names(&self, object: &str) -> bool {
+        match self.name.strip_suffix('*') {
+            Some(start) => object.starts_with(start),
+            None => object == self.name,
+        }
+    }
+}
+
+/// How a mesh collides.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub enum Collision {
+    /// By its triangles, or a simpler shape around them for a small, detailed mesh.
+    #[default]
+    Auto,
+    /// By its triangles.
+    Exact,
+    None,
 }
 
 /// What shows behind a Place's scene and lights it.
@@ -197,6 +229,8 @@ pub enum ManifestError {
     SceneAndUi,
     NoSceneOrUi,
     NoSpawn,
+    /// A part's name that's empty or has a `*` before its end.
+    PartName(String),
     /// Not exactly one of `center` and `portal`, or a `yaw` with a `portal`.
     BadSpawn,
     /// No Portal has the name the spawn gives.
@@ -235,6 +269,9 @@ impl fmt::Display for ManifestError {
                     ("most", range.end()),
                 ];
                 f.write_str(&Text::bad_movement.fill(&slots))
+            }
+            ManifestError::PartName(name) => {
+                f.write_str(&Text::bad_part_name.fill(&[("name", name)]))
             }
             ManifestError::SceneAndUi => f.write_str(Text::scene_and_ui.get()),
             ManifestError::NoSceneOrUi => f.write_str(Text::no_scene_or_ui.get()),
@@ -297,6 +334,10 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
             _ => return Err(ManifestError::BadSpawn),
         }
     }
+    let mut parts = manifest.parts.iter().map(|p| &p.name);
+    if let Some(bad) = parts.find(|n| n.is_empty() || n[..n.len() - 1].contains('*')) {
+        return Err(ManifestError::PartName(bad.clone()));
+    }
     let mut sizes = manifest.portals.iter().map(|p| p.size);
     if let Some(bad) = sizes.find(|size| size.iter().any(|v| *v <= 0.0)) {
         return Err(ManifestError::PortalSize(bad));
@@ -331,6 +372,7 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
         (Some(_), None) => {}
         (None, Some(_)) => {
             let needs_scene = [
+                ("parts", !manifest.parts.is_empty()),
                 ("spawn", manifest.spawn.is_some()),
                 ("portals", !manifest.portals.is_empty()),
                 ("labels", !manifest.labels.is_empty()),

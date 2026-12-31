@@ -410,22 +410,82 @@ fn land(transform: &mut Transform, player: &mut Player, world: &motor::World, se
     player.state.feet = lifted;
 }
 
-/// Lights a scene that brings no lights of its own with a sun, which leaves with the Place.
+/// How a mesh that one of its Place's `parts` names collides.
+#[derive(Component)]
+struct Solidity(manifest::Collision);
+
+/// The meshes in `scene` that `parts` name, each with its part. Warns of parts that name none.
+fn named_parts<'a>(
+    parts: &'a [manifest::Part],
+    scene: Entity,
+    meshes: impl Iterator<Item = Entity>,
+    parents: &Query<&ChildOf>,
+    names: &Query<&Name>,
+) -> Vec<(Entity, &'a manifest::Part)> {
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    let mut named = vec![false; parts.len()];
+    let mut found = Vec::new();
+    for mesh in meshes {
+        // Above the objects is an entity for the whole glTF scene, with a name of its own.
+        let objects: Vec<&str> = parents
+            .iter_ancestors(mesh)
+            .take_while(|&e| parents.get(e).is_ok_and(|p| p.parent() != scene))
+            .filter_map(|e| names.get(e).ok().map(Name::as_str))
+            .collect();
+        let mut first = None;
+        for (part, named) in parts.iter().zip(&mut named) {
+            if objects.iter().any(|name| part.names(name)) {
+                *named = true;
+                first = first.or(Some(part));
+            }
+        }
+        found.extend(first.map(|part| (mesh, part)));
+    }
+    for (part, _) in parts.iter().zip(named).filter(|(_, named)| !named) {
+        warn!(
+            "no mesh's object is named {:?}, as one of the Place's parts is",
+            part.name
+        );
+    }
+    found
+}
+
+/// Applies the Place's `parts` to a scene that spawned, and lights one that brings no lights of
+/// its own with a sun, which leaves with the Place.
 fn scene_ready(
     ready: On<WorldInstanceReady>,
-    places: Query<(), With<Place>>,
+    places: Query<&Place>,
     parents: Query<&ChildOf>,
     children: Query<&Children>,
+    meshes: Query<(), With<Mesh3d>>,
+    names: Query<&Name>,
     lights: Query<(), Or<(With<DirectionalLight>, With<PointLight>, With<SpotLight>)>>,
     mut commands: Commands,
 ) {
     let Some(root) = parents.get(ready.entity).ok().map(|p| p.parent()) else {
         return;
     };
-    if !places.contains(root) {
+    let Ok(place) = places.get(root) else {
         return;
-    }
+    };
     commands.entity(root).insert(SceneSpawned);
+    let meshes = children
+        .iter_descendants(ready.entity)
+        .filter(|&e| meshes.contains(e));
+    for (mesh, part) in named_parts(
+        &place.manifest.parts,
+        ready.entity,
+        meshes,
+        &parents,
+        &names,
+    ) {
+        commands.entity(mesh).insert(Solidity(part.solid));
+        if !part.visible {
+            commands.entity(mesh).insert(Visibility::Hidden);
+        }
+    }
     if !children
         .iter_descendants(ready.entity)
         .any(|e| lights.contains(e))
@@ -447,7 +507,7 @@ fn build_world(
     spawned: Query<Entity, With<SceneSpawned>>,
     meshes: Res<Assets<Mesh>>,
     solids: Query<
-        (Entity, &Mesh3d, &GlobalTransform),
+        (Entity, &Mesh3d, &GlobalTransform, Option<&Solidity>),
         (Without<PortalPanel>, Without<PortalBack>, Without<TextQuad>),
     >,
     parents: Query<&ChildOf>,
@@ -455,12 +515,22 @@ fn build_world(
 ) {
     for root in &spawned {
         let mut parts = Vec::new();
-        for (entity, handle, global) in &solids {
+        for (entity, handle, global, solidity) in &solids {
+            let solidity = solidity.map_or_else(default, |s| s.0);
+            if solidity == manifest::Collision::None {
+                continue;
+            }
             if !parents.iter_ancestors(entity).any(|a| a == root) {
                 continue;
             }
             if let Some(mesh) = meshes.get(handle) {
-                parts.extend(triangles(mesh, global));
+                parts.extend(
+                    triangles(mesh, global).map(|(points, triangles)| motor::Solid {
+                        points,
+                        triangles,
+                        exact: solidity == manifest::Collision::Exact,
+                    }),
+                );
             }
         }
         let task = AsyncComputeTaskPool::get().spawn(async move { motor::World::new(parts) });
@@ -500,10 +570,11 @@ fn finish_world(
 
 /// A mesh's points, in world space, and triangles, for the collision world being built.
 fn triangles(mesh: &Mesh, global: &GlobalTransform) -> Option<(Vec<Vec3>, Vec<[u32; 3]>)> {
-    if mesh.primitive_topology() != PrimitiveTopology::TriangleList {
-        warn!("no collision for a mesh that isn't a triangle list");
-        return None;
-    }
+    let strip = match mesh.primitive_topology() {
+        PrimitiveTopology::TriangleList => false,
+        PrimitiveTopology::TriangleStrip => true,
+        _ => return None,
+    };
     let Some(positions) = mesh
         .try_attribute_option(Mesh::ATTRIBUTE_POSITION)
         .ok()
@@ -523,12 +594,19 @@ fn triangles(mesh: &Mesh, global: &GlobalTransform) -> Option<(Vec<Vec3>, Vec<[u
         None => (0..positions.len() as u32).collect(),
     };
     let mirrored = affine.matrix3.determinant() < 0.0;
-    let triangles = indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|&[a, b, c]| if mirrored { [a, c, b] } else { [a, b, c] });
-    Some((points, triangles.collect()))
+    let mut triangles: Vec<[u32; 3]> = match strip {
+        false => indices.as_chunks::<3>().0.to_vec(),
+        // Every other triangle runs the other way around. Ones that repeat a point only join up
+        // separate strips.
+        true => (indices.array_windows::<3>().enumerate())
+            .map(|(i, &[a, b, c])| if i % 2 == 0 { [a, b, c] } else { [a, c, b] })
+            .filter(|[a, b, c]| a != b && b != c && a != c)
+            .collect(),
+    };
+    if mirrored {
+        triangles.iter_mut().for_each(|t| t.swap(1, 2));
+    }
+    Some((points, triangles))
 }
 
 fn look(
@@ -635,8 +713,11 @@ fn show(time: Res<Time<Fixed>>, mut player: Single<(&mut Transform, &Player)>) {
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+
     use super::*;
-    use crate::places::tests::{app_with, example, run_until_solid, travel};
+    use crate::places::tests::{app_with, example, run_until_solid, temp_place, travel};
 
     /// Where a body dropped at `x`, `z` from above comes to rest.
     fn rest_height(world: &motor::World, x: f32, z: f32) -> f32 {
@@ -663,5 +744,89 @@ mod tests {
         let half = 1.8 / 2f32.sqrt();
         assert!((rest_height(world, 8.0 + half, 2.0 - half) - 2.0).abs() < 0.05);
         assert!(rest_height(world, 9.9, 3.9).abs() < 0.05);
+    }
+
+    /// 4 m wide walls stored as triangle strips, facing the spawn from 2, 4 and 6 m away: `leaves_1`,
+    /// `Cube` under `col_walls`, which has a light too, and `trunk`.
+    const WALLS: &str = r#"{"asset": {"version": "2.0"}, "scene": 0,
+        "scenes": [{"name": "leaves", "nodes": [0, 1, 3]}],
+        "nodes": [
+            {"name": "leaves_1", "mesh": 0, "translation": [0, 0, -2]},
+            {"name": "col_walls", "children": [2, 4]},
+            {"name": "Cube", "mesh": 0, "translation": [0, 0, -4]},
+            {"name": "trunk", "mesh": 0, "translation": [0, 0, -6]},
+            {"name": "lamp", "extensions": {"KHR_lights_punctual": {"light": 0}}}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "mode": 5}]}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+            "min": [-2, 0, 0], "max": [2, 3, 0]}],
+        "bufferViews": [{"buffer": 0, "byteLength": 48}],
+        "buffers": [{"byteLength": 48, "uri": "data:application/octet-stream;base64,POINTS"}],
+        "extensionsUsed": ["KHR_lights_punctual"],
+        "extensions": {"KHR_lights_punctual": {"lights": [{"type": "point"}]}}}"#;
+
+    #[test]
+    fn parts_choose_which_meshes_are_solid_and_show() {
+        let corners = [
+            [-2f32, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [-2.0, 3.0, 0.0],
+            [2.0, 3.0, 0.0],
+        ];
+        let bytes: Vec<u8> = corners
+            .iter()
+            .flatten()
+            .flat_map(|c| c.to_le_bytes())
+            .collect();
+        let scene = WALLS.replace("POINTS", &STANDARD.encode(bytes));
+        let cases = [
+            ("", [true, true, true], 0),
+            ("(name = \"leaves*\", solid = None)", [false, true, true], 0),
+            // The first that names a mesh, or an object it's under, wins.
+            (
+                "(name = \"col_*\", visible = false), (name = \"*\", solid = None)",
+                [false, true, false],
+                1,
+            ),
+            ("(name = \"nothing\", solid = None)", [true, true, true], 0),
+        ];
+        let mut app = app_with(|app| _ = app.add_plugins(PlayerPlugin));
+        for (i, (parts, solid, hidden)) in cases.into_iter().enumerate() {
+            let manifest = format!(
+                "version = \"0.6.0\"\nname = \"A\"\nscene = \"s.gltf\"\nparts = [{parts}]\n\
+                 spawn = (center = (0.0, 0.0, 0.0))"
+            );
+            let files = [("place.con", manifest.as_str()), ("s.gltf", scene.as_str())];
+            travel(&mut app, &temp_place(&format!("parts-{i}"), &files));
+            run_until_solid(&mut app);
+            let Collision::Built(world) = app.world().resource::<Collision>() else {
+                panic!("no collision world");
+            };
+            let blocks = [-2.0, -4.0, -6.0].map(|z| {
+                let at = |z| Vec3::new(0.0, 1.0, z);
+                world.blocked(at(z + 1.0), at(z - 1.0)) > 0.0
+            });
+            assert_eq!(blocks, solid, "{parts}");
+            let root = app
+                .world()
+                .resource::<Status>()
+                .current
+                .as_ref()
+                .unwrap()
+                .root;
+            let mut all = app
+                .world_mut()
+                .query::<(Entity, &Visibility, Has<Mesh3d>)>();
+            let mut above = app.world_mut().query::<&ChildOf>();
+            let world = app.world();
+            let above = above.query(world);
+            let unseen: Vec<bool> = all
+                .iter(world)
+                .filter(|(e, v, _)| {
+                    **v == Visibility::Hidden && above.iter_ancestors(*e).any(|a| a == root)
+                })
+                .map(|(.., mesh)| mesh)
+                .collect();
+            assert_eq!(unseen, vec![true; hidden], "{parts}");
+        }
     }
 }

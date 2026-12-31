@@ -95,6 +95,7 @@ texts! {
     bad_portal_size,
     bad_load_distance,
     bad_movement,
+    bad_part_name,
     scene_and_ui,
     no_scene_or_ui,
     no_spawn,

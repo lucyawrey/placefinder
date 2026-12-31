@@ -392,7 +392,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Describe the current Place: its address and manifest; the named nodes of its scene with their world transforms (rotation as an x, y, z, w quaternion), each one's parent (its index in the list, or null) and the world-space box around its meshes (null without any); its Portals, with the center of each, how far it is from the player, its state (open, loading, failed, too_far_to_load, never_opens or bad_target) and whether walking into it goes through now; and the player's position (at their feet), facing direction and mode (walking, flying, or noclip, which is flying through everything). Lengths are in metres. `loading` says whether the loading screen is up, and `error` why the last travel failed. Address and manifest are null when no Place is loaded."
+        description = "Describe the current Place: its address and manifest; the named nodes of its scene with their world transforms (rotation as an x, y, z, w quaternion), each one's parent (its index in the list, or null) and the world-space box around its meshes (null without any). A mesh is a node of its own under its object, named mesh or mesh.material, and the manifest's `parts` go by the object's name; its Portals, with the center of each, how far it is from the player, its state (open, loading, failed, too_far_to_load, never_opens or bad_target) and whether walking into it goes through now; and the player's position (at their feet), facing direction and mode (walking, flying, or noclip, which is flying through everything). Lengths are in metres. `loading` says whether the loading screen is up, and `error` why the last travel failed. Address and manifest are null when no Place is loaded."
     )]
     async fn inspect_scene(&self) -> CallToolResult {
         structured(self.ask(&self.requests, Request::Inspect).await)
@@ -972,7 +972,7 @@ pub(crate) mod tests {
     fn a_manifest_shown_to_an_agent_reads_as_place_json() {
         let portal = "target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0)";
         let con = format!(
-            "version = \"0.5.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))\n\
+            "version = \"0.6.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))\n\
              portals = [({portal}), ({portal}, load_distance = Unlimited)]"
         );
         let (manifest, _) = place::manifest::read("place.con", &con).unwrap();

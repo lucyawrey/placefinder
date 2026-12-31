@@ -889,6 +889,7 @@ mod tests {
             version: manifest::VERSION.into(),
             name: "A".into(),
             scene: Some("s.gltf".into()),
+            parts: vec![],
             spawn: Some(manifest::Spawn {
                 center: Some([0.0; 3]),
                 yaw: 0.0,
