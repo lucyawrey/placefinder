@@ -132,6 +132,8 @@ pub struct Panel {
     pub page: bool,
     /// Whether a sheet is open over its menu, and not in the window.
     pub sheet: bool,
+    /// Whether a trigger was pulled this frame, on the panel or not.
+    pub pulled: bool,
     pub size: PanelSize,
     pub keyboard: Surface,
     /// Whether the keyboard is open.
@@ -423,6 +425,7 @@ impl Hands<'_, '_> {
     /// Points both hands' lasers and presses with them. Returns how far away each lands, or
     /// infinity, if that hand has one.
     pub fn act(&mut self, hands: [Hand; 2]) -> [Option<f32>; 2] {
+        self.panel.pulled = hands.iter().any(|hand| hand.trigger.pressed);
         for (hand, Hand { trigger, .. }) in hands.iter().enumerate() {
             if trigger.pressed {
                 self.panel.hand = hand;
@@ -434,6 +437,7 @@ impl Hands<'_, '_> {
 
     /// For when the hands aren't the app's.
     pub fn rest(&mut self) -> [Option<f32>; 2] {
+        self.panel.pulled = false;
         self.panel.let_go(&mut self.pointer);
         [None; 2]
     }
@@ -503,6 +507,7 @@ pub fn spawn(sizes: Res<PanelSizes>, mut surfaces: SurfaceSpawner) {
         open: false,
         page: false,
         sheet: false,
+        pulled: false,
         size: sizes.menu,
         keyboard,
         typing: false,

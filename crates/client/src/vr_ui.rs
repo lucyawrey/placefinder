@@ -18,7 +18,7 @@ use crate::panels::{self, MENU_SCALE, Panel};
 use crate::places::{Status, Travel};
 use crate::player::{Eye, Mode, Player};
 use crate::recents::{Frames, Here};
-use crate::settings::{EnterOpens, VrPreview};
+use crate::settings::{ChatOn, EnterOpens, VrPreview};
 use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::green_islands;
 use crate::top_bar::{Pieces, lower};
@@ -101,6 +101,7 @@ fn spawn_menu(panel: Res<Panel>, mut commands: Commands) {
         &[
             ("back_to_place", Text::back_to_place),
             ("settings", Text::settings),
+            ("chat", Text::chat),
             ("portals", Text::portals_or_go),
             ("quit", Text::quit),
         ],
@@ -203,6 +204,10 @@ fn act(
                 sheet.0 = Some(Sheet::Settings);
                 panel.sheet = true;
             }
+            "chat" => {
+                sheet.0 = Some(Sheet::Chat);
+                panel.sheet = true;
+            }
             "all_bookmarks" => {
                 sheet.0 = Some(Sheet::Bookmarks);
                 panel.sheet = true;
@@ -268,12 +273,19 @@ fn show_menu(
     menu: Single<(&mut UiRoot, &mut Node), With<PanelMenu>>,
     panel: Res<Panel>,
     enter: Res<EnterOpens>,
+    chat_on: Res<ChatOn>,
     player: Option<Single<&Player>>,
     status: Res<Status>,
 ) {
     let (mut ui, mut node) = menu.into_inner();
     set_display(&mut node, panel.shows_menu() && !panel.sheet);
     show_on(&mut ui.tree, "portals", enter.0);
+    let has_chat = cfg!(feature = "agent-chat") && chat_on.0;
+    // With the chat, the button for flying is right of the middle, and the one for noclip is below it.
+    for id in ["chat", "beside_noclip"] {
+        let id = find(&ui.tree, id);
+        change(&mut ui.tree, id, |e| e.hidden = !has_chat);
+    }
     let mode = player.map_or(Mode::Walking, |player| player.mode());
     show_on(&mut ui.tree, "fly", mode != Mode::Walking);
     show_on(&mut ui.tree, "noclip", mode == Mode::Noclip);
@@ -361,6 +373,10 @@ pub(crate) mod tests {
 
     /// An app at the Place `name` with a headset in use, whose panel is open.
     pub(crate) fn in_headset(name: &str) -> App {
+        in_headset_with(name, |_| {})
+    }
+
+    pub(crate) fn in_headset_with(name: &str, setup: impl FnOnce(&mut App)) -> App {
         let mut app = app_with(|app| {
             add_walking(app);
             app.insert_resource(XrState::Running)
@@ -374,6 +390,7 @@ pub(crate) mod tests {
                     VrUiPlugin,
                 ))
                 .add_systems(Update, panels::take_roots);
+            setup(app);
         });
         travel(&mut app, &example(name));
         app.world_mut().resource_mut::<Panel>().open = true;

@@ -500,7 +500,7 @@ fn below(panel: &GlobalTransform, eyes: Vec3) -> Transform {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use bevy::time::TimeUpdateStrategy;
     use bevy::ui::UiGlobalTransform;
@@ -512,7 +512,7 @@ mod tests {
     use crate::places::Travel;
     use crate::settings_screen::SettingsScreen;
     use crate::top_bar::TopBar;
-    use crate::vr_ui::tests::{in_headset, press as activate};
+    use crate::vr_ui::tests::{in_headset_with, press as activate};
     use crate::vr_ui::{GoBack, PanelMenu};
 
     #[derive(Component)]
@@ -524,14 +524,18 @@ mod tests {
     #[derive(Clone, Copy, Resource)]
     struct Holding([(Vec3, bool, bool); 2]);
 
-    const NOTHING: Vec3 = Vec3::new(0.0, 9.0, 0.0);
+    pub(crate) const NOTHING: Vec3 = Vec3::new(0.0, 9.0, 0.0);
     const REST: (Vec3, bool, bool) = (NOTHING, false, false);
     const LEFT: usize = 0;
-    const RIGHT: usize = 1;
+    pub(crate) const RIGHT: usize = 1;
 
     /// An app with the headset's menu open, or its page if `place` is only that, and two hands.
     fn at(place: &str) -> App {
-        let mut app = in_headset(place);
+        at_with(place, |_| {})
+    }
+
+    pub(crate) fn at_with(place: &str, setup: impl FnOnce(&mut App)) -> App {
+        let mut app = in_headset_with(place, setup);
         app.insert_resource(Holding([REST; 2]))
             // However slow the computer, no key is held for long unless a test passes time.
             .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
@@ -547,7 +551,7 @@ mod tests {
     }
 
     /// Moves a hand and lets it act, then the app see to it. Returns which hands have a laser.
-    fn hold(app: &mut App, hand: usize, does: (Vec3, bool, bool)) -> [bool; 2] {
+    pub(crate) fn hold(app: &mut App, hand: usize, does: (Vec3, bool, bool)) -> [bool; 2] {
         let was = *app.world().resource::<Holding>();
         let mut holding = was;
         holding.0[hand] = does;
@@ -579,7 +583,7 @@ mod tests {
         (0..2).for_each(|_| app.update());
     }
 
-    fn pull(app: &mut App, hand: usize, at: Vec3) {
+    pub(crate) fn pull(app: &mut App, hand: usize, at: Vec3) {
         for trigger in [false, true, false] {
             hold(app, hand, (at, trigger, false));
         }
@@ -593,7 +597,7 @@ mod tests {
         surface(panel).spot(quad.unwrap(), at.translation)
     }
 
-    fn element<T: Component>(app: &mut App, id: &str) -> Vec3 {
+    pub(crate) fn element<T: Component>(app: &mut App, id: &str) -> Vec3 {
         let mut roots = app
             .world_mut()
             .query_filtered::<(&UiRoot, &Drawn), With<T>>();
@@ -617,14 +621,14 @@ mod tests {
         spot(app, entity, |panel| &panel.keyboard)
     }
 
-    fn tap(app: &mut App, keys: &str) {
+    pub(crate) fn tap(app: &mut App, keys: &str) {
         for (at, name) in keys.chars().enumerate() {
             let key = key(app, name);
             pull(app, at % 2, key);
         }
     }
 
-    fn typing(app: &App) -> bool {
+    pub(crate) fn typing(app: &App) -> bool {
         app.world().resource::<Panel>().typing
     }
 
