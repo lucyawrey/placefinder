@@ -1,5 +1,4 @@
-use bevy::input_focus::InputFocus;
-use bevy::picking::pointer::{PointerButton, PointerInput};
+use bevy::picking::pointer::PointerInput;
 use bevy::prelude::*;
 use bevy::render::sync_world::RenderEntity;
 use bevy::render::view::{ColorGrading, ExtractedView};
@@ -20,15 +19,19 @@ use bevy_mod_xr::session::{
     session_available,
 };
 use bevy_mod_xr::spaces::XrSpaceSyncSet;
-use openxr::{Action, ActionSet, Path, Posef, ReferenceSpaceType, SessionState, Vector2f};
+use openxr::{
+    Action, ActionSet, Haptic, HapticVibration, Path, Posef, ReferenceSpaceType, SessionState,
+    Vector2f,
+};
 use place::Lock;
 use std::f32::consts::PI;
 use std::sync::Arc;
 use ui::{Event, EventKind, UiRoot};
 
 use crate::controllers::{Controller, ControllersPlugin, INDEX, MOTION, Names, TOUCH, VIVE};
+use crate::keyboard::{self, Buzz};
 use crate::loading::{Loading, loading};
-use crate::panels::{self, Panel};
+use crate::panels::{self, Button, Hand, Hands, Panel};
 use crate::places::{Arrived, Status, Travel};
 use crate::player::{
     Arriving, Collision, EYE, Eye, Mode, Movement, Placing, Player, Showing, Walking,
@@ -59,7 +62,6 @@ impl Plugin for VrPlugin {
             .init_resource::<Room>()
             .add_systems(Startup, teleport::make_looks)
             .add_systems(Startup, unavailable.run_if(not(session_available)))
-            .init_resource::<Laser>()
             .init_resource::<Focused>()
             .add_oxr_event_handler(note_focus)
             .add_systems(Startup, create_actions.run_if(session_available))
@@ -130,6 +132,8 @@ impl Plugin for VrPlugin {
                     (hold_controllers, remind).chain(),
                     show_controllers,
                     vr_toasts::follow::<Head>,
+                    keyboard::place::<Head>.after(keyboard::show),
+                    buzz,
                 )
                     .run_if(openxr_session_running),
             )
@@ -252,6 +256,8 @@ const LASER_WIDTH: f32 = 0.003;
 /// anywhere. A placeholder.
 const DOT: f32 = 0.005;
 const LASER_COLOR: Color = Color::srgb(0.5, 0.7, 1.0);
+/// How strongly a key buzzes, from 0 to 1. A placeholder.
+const BUZZ: f32 = 0.15;
 const FLOOR_COLOR: Color = Color::srgb(0.35, 0.35, 0.38);
 /// Half the width of the room for UI-only Places, in meters. A placeholder.
 const ROOM: f32 = 10.0;
@@ -275,28 +281,12 @@ struct Actions {
     select: [Action<bool>; 2],
     /// The grips' buttons, which are the laser's right button.
     squeeze: [Action<bool>; 2],
+    buzz: [Action<Haptic>; 2],
     /// Vive trackpad clicks, which a Vive trackpad needs held to scroll or turn smoothly. The right
     /// one jumps.
     pad_click: [Action<bool>; 2],
     hands: [Path; 2],
     vive: Path,
-}
-
-/// Which hand the laser comes from (0 left, 1 right), the one whose trigger was pressed last,
-/// and whether it's on the panel.
-#[derive(Resource)]
-struct Laser {
-    hand: usize,
-    on_panel: bool,
-}
-
-impl Default for Laser {
-    fn default() -> Self {
-        Laser {
-            hand: 1,
-            on_panel: false,
-        }
-    }
 }
 
 /// Whether the player's hands are the app's. While the runtime's own menu is open they're the
@@ -366,6 +356,8 @@ fn create_actions(instance: Res<OxrInstance>, mut commands: Commands) {
             ("right_squeeze", "Right squeeze"),
         ]
         .map(|(name, label)| set.create_action(name, label, &[]).expect("valid action")),
+        buzz: [("left_buzz", "Left buzz"), ("right_buzz", "Right buzz")]
+            .map(|(name, label)| set.create_action(name, label, &[]).expect("valid action")),
         pad_click: [
             ("left_pad", "Left pad click"),
             ("right_pad", "Right pad click"),
@@ -440,6 +432,10 @@ fn suggest_bindings(actions: Res<Actions>, mut bindings: MessageWriter<OxrSugges
             paths.push((
                 actions.squeeze[hand].as_raw(),
                 format!("/user/hand/{side}/input/squeeze/{squeeze}"),
+            ));
+            paths.push((
+                actions.buzz[hand].as_raw(),
+                format!("/user/hand/{side}/output/haptic"),
             ));
             if profile == VIVE {
                 paths.push((
@@ -889,7 +885,7 @@ fn black_out(
 fn turn(
     actions: Res<Actions>,
     session: Res<OxrSession>,
-    laser: Res<Laser>,
+    panel: Res<Panel>,
     aiming: Res<Aiming>,
     time: Res<Time>,
     smooth: Res<SmoothTurning>,
@@ -901,9 +897,7 @@ fn turn(
     let Ok(stick) = actions.turn.state(&session, Path::NULL) else {
         return;
     };
-    let busy = laser.on_panel && laser.hand == 1
-        || aiming.0 == Some(1)
-        || smooth.0 && rests(&actions, &session, 1);
+    let busy = panel.holds(1) || aiming.0 == Some(1) || smooth.0 && rests(&actions, &session, 1);
     let seconds = smooth.0.then(|| time.delta_secs());
     let angle = turn_by(&mut armed.0, stick.current_state.x, busy, seconds);
     if angle == 0.0 {
@@ -954,7 +948,7 @@ fn turned(room: Vec3, head: Vec3, angle: f32) -> Vec3 {
 fn walk(
     actions: Res<Actions>,
     session: Res<OxrSession>,
-    laser: Res<Laser>,
+    panel: Res<Panel>,
     loading: Res<Loading>,
     scheme: Res<VrMovement>,
     status: Res<Status>,
@@ -964,7 +958,7 @@ fn walk(
 ) {
     let (transform, player) = &mut *player;
     let teleports = teleport_hand(*scheme, player.mode(), strict(&status)) == Some(0);
-    if loading.0 || teleports || (laser.on_panel && laser.hand == 0) {
+    if loading.0 || teleports || panel.holds(0) {
         player.wish(Vec3::ZERO);
         return;
     }
@@ -1052,7 +1046,7 @@ fn note_arrival(
 /// Aims while the stick is pushed forward, and teleports once it's let go.
 fn teleport(
     (actions, session): (Res<Actions>, Res<OxrSession>),
-    laser: Res<Laser>,
+    panel: Res<Panel>,
     scheme: Res<VrMovement>,
     status: Res<Status>,
     armed: Res<SnapTurn>,
@@ -1072,8 +1066,7 @@ fn teleport(
 ) {
     let strict = strict(&status);
     let (transform, player) = &mut *player;
-    let hand = teleport_hand(*scheme, player.mode(), strict)
-        .filter(|hand| !(laser.on_panel && laser.hand == *hand));
+    let hand = teleport_hand(*scheme, player.mode(), strict).filter(|hand| !panel.holds(*hand));
     let stick = hand.and_then(|hand| {
         let stick = [&actions.walk, &actions.turn][hand].state(&session, Path::NULL);
         let stick = stick.ok().filter(|stick| stick.is_active)?.current_state;
@@ -1180,7 +1173,7 @@ fn show_arc(
 fn press(
     actions: Res<Actions>,
     session: Res<OxrSession>,
-    laser: Res<Laser>,
+    panel: Res<Panel>,
     loading: Res<Loading>,
     mut player: Single<&mut Player>,
     mut back: MessageWriter<GoBack>,
@@ -1188,7 +1181,6 @@ fn press(
     if pressed(&actions.back, &session) {
         back.write(GoBack);
     }
-    let scrolls = laser.on_panel && laser.hand == 1;
     let in_middle = || {
         let pad = actions.turn.state(&session, Path::NULL);
         pad.is_ok_and(|pad| {
@@ -1196,7 +1188,7 @@ fn press(
             Vec2::new(x, y).length() < PAD_MIDDLE
         })
     };
-    let on_pad = !scrolls && pressed(&actions.pad_click[1], &session) && in_middle();
+    let on_pad = !panel.holds(1) && pressed(&actions.pad_click[1], &session) && in_middle();
     if !loading.0 && (on_pad || pressed(&actions.jump, &session)) {
         player.jump();
     }
@@ -1297,22 +1289,16 @@ fn steady_aims(time: Res<Time<Real>>, mut aims: Query<(&mut Transform, &mut Stea
     }
 }
 
-/// Points the laser from the hand whose trigger was pressed last. Its trigger presses, and its
-/// grip is the right button.
+/// Does what the hands aim at and press, and draws their lasers.
 fn point(
     actions: Res<Actions>,
     session: Res<OxrSession>,
     focused: Res<Focused>,
-    mut laser: ResMut<Laser>,
-    mut panel: ResMut<Panel>,
-    mut pointer: MessageWriter<PointerInput>,
-    showing: panels::Showing,
-    mut focus: ResMut<InputFocus>,
+    mut hands: Hands,
     collision: Res<Collision>,
     player: Single<&Transform, With<Player>>,
     root: Single<&Transform, With<XrTrackingRoot>>,
     aims: Query<(&Transform, &Aim, &Children)>,
-    quads: Query<&GlobalTransform>,
     mut beams: Query<
         (&mut Transform, &mut Visibility, Has<Dot>),
         (
@@ -1323,35 +1309,37 @@ fn point(
         ),
     >,
 ) {
-    for (hand, select) in actions.select.iter().enumerate() {
-        if pressed(select, &session) && hand != laser.hand {
-            panel.release(&mut pointer);
-            laser.hand = hand;
-        }
+    let button = |action| Button {
+        pressed: pressed(action, &session),
+        held: held(action, &session),
+    };
+    // Their `GlobalTransform`s are last frame's.
+    let room = player.mul_transform(**root);
+    let mut rays = [Ray3d::new(Vec3::ZERO, Dir3::NEG_Z); 2];
+    for (aim, Aim(hand), _) in &aims {
+        let aim = room.mul_transform(*aim);
+        rays[*hand] = Ray3d::new(aim.translation, aim.forward());
     }
-    let mut hit = None;
-    for (aim, Aim(hand), children) in &aims {
-        let active = *hand == laser.hand && panel.open && focused.0;
-        let mut reach = LASER_REACH;
-        if active {
-            // Its `GlobalTransform` is last frame's.
-            let aim = player.mul_transform(**root).mul_transform(*aim);
-            hit = quads
-                .get(panel.quad)
-                .ok()
-                .and_then(|quad| panels::hit(quad, aim.translation, *aim.forward()))
-                // A drag goes on past the edge of what it began on.
-                .filter(|(pixel, _)| panel.pressed().is_some() || showing.at(&panel, *pixel));
-            if let Some((_, distance)) = hit {
-                reach = distance;
-            } else if let Collision::Built(world) = &*collision {
-                let end = aim.translation + aim.forward() * LASER_REACH;
-                reach -= world.blocked(aim.translation, end);
+    let lands = match focused.0 {
+        true => hands.act([0, 1].map(|hand| Hand {
+            aim: rays[hand],
+            trigger: button(&actions.select[hand]),
+            grip: button(&actions.squeeze[hand]),
+        })),
+        false => hands.rest(),
+    };
+    for (_, Aim(hand), children) in &aims {
+        let mut reach = lands[*hand].unwrap_or_default();
+        if reach == f32::INFINITY {
+            reach = LASER_REACH;
+            if let Collision::Built(world) = &*collision {
+                let from = rays[*hand].origin;
+                reach -= world.blocked(from, rays[*hand].get_point(LASER_REACH));
             }
         }
         for child in children {
             if let Ok((mut transform, mut visibility, dot)) = beams.get_mut(*child) {
-                *visibility = if active && (!dot || reach < LASER_REACH) {
+                *visibility = if lands[*hand].is_some() && (!dot || reach < LASER_REACH) {
                     Visibility::Inherited
                 } else {
                     Visibility::Hidden
@@ -1367,27 +1355,17 @@ fn point(
             }
         }
     }
-    laser.on_panel = hit.is_some();
-    panel.point(hit.map(|(pixel, _)| pixel), &mut pointer);
-    // Only a trigger pulled on the panel presses, not one held while sweeping onto it.
-    let (select, squeeze) = (&actions.select[laser.hand], &actions.squeeze[laser.hand]);
-    if pressed(select, &session) {
-        panel.press(PointerButton::Primary, &mut pointer);
-        if panel.open && !laser.on_panel {
-            // As a click beside it does in the window, this closes a right-click menu.
-            focus.clear();
+}
+
+/// Buzzes the hand that pressed a key.
+fn buzz(actions: Res<Actions>, session: Res<OxrSession>, mut asked: MessageReader<Buzz>) {
+    for Buzz(hand) in asked.read() {
+        let buzz = HapticVibration::new()
+            .amplitude(BUZZ)
+            .duration(openxr::Duration::MIN_HAPTIC);
+        if let Err(e) = actions.buzz[*hand].apply_feedback(&session, Path::NULL, &buzz) {
+            warn!("no buzz: {e}");
         }
-    } else if pressed(squeeze, &session) {
-        panel.press(PointerButton::Secondary, &mut pointer);
-    } else if !held(
-        if panel.pressed() == Some(PointerButton::Primary) {
-            select
-        } else {
-            squeeze
-        },
-        &session,
-    ) {
-        panel.release(&mut pointer);
     }
 }
 
@@ -1399,33 +1377,25 @@ fn rests(actions: &Actions, session: &OxrSession, hand: usize) -> bool {
     vive && !held(&actions.pad_click[hand], session)
 }
 
-/// The laser hand's stick scrolls what the laser is on.
+/// A hand's stick scrolls what its laser is on.
 fn scroll(
     time: Res<Time>,
     actions: Res<Actions>,
     session: Res<OxrSession>,
-    laser: Res<Laser>,
     panel: Res<Panel>,
     mut pointer: MessageWriter<PointerInput>,
 ) {
-    if !laser.on_panel {
-        return;
-    }
-    let hand = laser.hand;
-    if rests(&actions, &session, hand) {
-        return;
-    }
-    let stick = if hand == 0 {
-        &actions.walk
-    } else {
-        &actions.turn
-    };
-    let Ok(stick) = stick.state(&session, Path::NULL) else {
-        return;
-    };
-    let push = stick.current_state.y;
-    if push.abs() > 0.1 {
-        panel.scroll(push, time.delta_secs(), &mut pointer);
+    for (hand, stick) in [&actions.walk, &actions.turn].into_iter().enumerate() {
+        if !panel.holds(hand) || rests(&actions, &session, hand) {
+            continue;
+        }
+        let Ok(stick) = stick.state(&session, Path::NULL) else {
+            continue;
+        };
+        let push = stick.current_state.y;
+        if push.abs() > 0.1 {
+            panel.scroll(hand, push, time.delta_secs(), &mut pointer);
+        }
     }
 }
 

@@ -11,13 +11,14 @@ use ui::{Color as Token, Event, EventKind, Length, UiRoot};
 use crate::added_portals::Opened;
 use crate::choices::Choices;
 use crate::history::History;
+use crate::keyboard::{self, KeyboardPlugin};
 use crate::menu::{fill, lift};
 use crate::nav::{Nav, change, find, read};
 use crate::panels::{self, MENU_SCALE, Panel};
 use crate::places::{Status, Travel};
 use crate::player::{Eye, Mode, Player};
 use crate::recents::{Frames, Here};
-use crate::settings::{EnterOpens, VrPreview};
+use crate::settings::{ChatOn, EnterOpens, VrPreview};
 use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::green_islands;
 use crate::top_bar::{Pieces, lower};
@@ -30,7 +31,7 @@ pub struct VrUiPlugin;
 
 impl Plugin for VrUiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(VrToastsPlugin)
+        app.add_plugins((VrToastsPlugin, KeyboardPlugin))
             .add_message::<GoBack>()
             .add_systems(
                 Startup,
@@ -39,10 +40,10 @@ impl Plugin for VrUiPlugin {
             .add_systems(
                 PreUpdate,
                 (
-                    panels::trade_with_mouse
+                    panels::lend_mouse
                         .after(update_interactions)
                         .before(update_is_hovered),
-                    panels::trade_with_mouse
+                    panels::give_back_mouse
                         .after(update_is_hovered)
                         .before(pointer_events),
                 )
@@ -52,6 +53,8 @@ impl Plugin for VrUiPlugin {
                 Update,
                 (
                     go_back,
+                    keyboard::press,
+                    keyboard::show,
                     act,
                     show_menu,
                     show_pages,
@@ -98,6 +101,7 @@ fn spawn_menu(panel: Res<Panel>, mut commands: Commands) {
         &[
             ("back_to_place", Text::back_to_place),
             ("settings", Text::settings),
+            ("chat", Text::chat),
             ("portals", Text::portals_or_go),
             ("quit", Text::quit),
         ],
@@ -115,7 +119,7 @@ fn spawn_menu(panel: Res<Panel>, mut commands: Commands) {
             tab_group: 0,
             see_through: true,
         },
-        UiTargetCamera(panel.camera),
+        UiTargetCamera(panel.surface.camera),
         PanelMenu,
         nav,
         Pieces(Vec::new()),
@@ -200,6 +204,10 @@ fn act(
                 sheet.0 = Some(Sheet::Settings);
                 panel.sheet = true;
             }
+            "chat" => {
+                sheet.0 = Some(Sheet::Chat);
+                panel.sheet = true;
+            }
             "all_bookmarks" => {
                 sheet.0 = Some(Sheet::Bookmarks);
                 panel.sheet = true;
@@ -240,7 +248,9 @@ fn go_back(
     if asked.read().count() == 0 {
         return;
     }
-    if !panel.shows_menu() {
+    if panel.typing {
+        focus.clear();
+    } else if !panel.shows_menu() {
         let last = history.back().and_then(|at| Some((at, history.get(at)?)));
         travel.write_batch(last.map(|(at, entry)| Travel::step(&entry.address, at)));
     } else if choices.iter().any(|c| c.0.is_some()) {
@@ -263,12 +273,19 @@ fn show_menu(
     menu: Single<(&mut UiRoot, &mut Node), With<PanelMenu>>,
     panel: Res<Panel>,
     enter: Res<EnterOpens>,
+    chat_on: Res<ChatOn>,
     player: Option<Single<&Player>>,
     status: Res<Status>,
 ) {
     let (mut ui, mut node) = menu.into_inner();
     set_display(&mut node, panel.shows_menu() && !panel.sheet);
     show_on(&mut ui.tree, "portals", enter.0);
+    let has_chat = cfg!(feature = "agent-chat") && chat_on.0;
+    // With the chat, the button for flying is right of the middle, and the one for noclip is below it.
+    for id in ["chat", "beside_noclip"] {
+        let id = find(&ui.tree, id);
+        change(&mut ui.tree, id, |e| e.hidden = !has_chat);
+    }
     let mode = player.map_or(Mode::Walking, |player| player.mode());
     show_on(&mut ui.tree, "fly", mode != Mode::Walking);
     show_on(&mut ui.tree, "noclip", mode == Mode::Noclip);
@@ -326,7 +343,7 @@ fn set_display(node: &mut Mut<Node>, on: bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use bevy::input::keyboard::KeyCode;
     use bevy::picking::hover::Hovered;
@@ -344,6 +361,7 @@ mod tests {
     use crate::history::HistoryPlugin;
     use crate::mouse_capture::{Capture, MouseCapturePlugin};
     use crate::nav::To;
+    use crate::panels::Target;
     use crate::places::tests::{
         add_walking, app_with, current, example, run_until_loaded, tap, travel,
     };
@@ -354,7 +372,11 @@ mod tests {
     use crate::top_bar::{TopBar, TopBarPlugin};
 
     /// An app at the Place `name` with a headset in use, whose panel is open.
-    fn in_headset(name: &str) -> App {
+    pub(crate) fn in_headset(name: &str) -> App {
+        in_headset_with(name, |_| {})
+    }
+
+    pub(crate) fn in_headset_with(name: &str, setup: impl FnOnce(&mut App)) -> App {
         let mut app = app_with(|app| {
             add_walking(app);
             app.insert_resource(XrState::Running)
@@ -368,6 +390,7 @@ mod tests {
                     VrUiPlugin,
                 ))
                 .add_systems(Update, panels::take_roots);
+            setup(app);
         });
         travel(&mut app, &example(name));
         app.world_mut().resource_mut::<Panel>().open = true;
@@ -380,7 +403,7 @@ mod tests {
         nodes.single(app.world()).unwrap().display != Display::None
     }
 
-    fn press<T: Component>(app: &mut App, id: &str) {
+    pub(crate) fn press<T: Component>(app: &mut App, id: &str) {
         let mut roots = app
             .world_mut()
             .query_filtered::<(Entity, &UiRoot), With<T>>();
@@ -457,10 +480,10 @@ mod tests {
         app.world_mut()
             .run_system_once(
                 move |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
-                    panel.point(Some(at), &mut pointer);
+                    panel.point(1, Some((Target::Panel, at)), &mut pointer);
                     match press {
-                        true => panel.press(PointerButton::Primary, &mut pointer),
-                        false => panel.release(&mut pointer),
+                        true => panel.press(1, PointerButton::Primary, &mut pointer),
+                        false => panel.release(1, &mut pointer),
                     }
                 },
             )
@@ -604,7 +627,9 @@ mod tests {
         }
         (0..3).for_each(|_| app.update());
         let on = |app: &mut App, pixel: Vec2| {
-            let on = move |showing: panels::Showing, panel: Res<Panel>| showing.at(&panel, pixel);
+            let on = move |showing: panels::Showing, panel: Res<Panel>| {
+                showing.at(&panel.surface, pixel)
+            };
             app.world_mut().run_system_once(on).unwrap()
         };
         let middle = |app: &mut App, id: &str| {
@@ -661,7 +686,9 @@ mod tests {
         });
         let mut on = |y: f32| {
             let pixel = Vec2::new(pages.center().x, y);
-            let on = move |showing: panels::Showing, panel: Res<Panel>| showing.at(&panel, pixel);
+            let on = move |showing: panels::Showing, panel: Res<Panel>| {
+                showing.at(&panel.surface, pixel)
+            };
             app.world_mut().run_system_once(on).unwrap()
         };
         assert!(on(sheet.max.y - 5.0));

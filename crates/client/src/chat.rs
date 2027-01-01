@@ -39,6 +39,7 @@ use crate::mcp::{Hands, Known, Server, Tools};
 use crate::menu::{self, BelowMenu, Menu, MenuOpen};
 use crate::mouse_capture::grab_cursor;
 use crate::nav::{EscapeCloses, change, find, read, set_tooltips};
+use crate::panels;
 use crate::places::{Status, site};
 use crate::settings::{
     ChatExpanded, ChatFolder, ChatMode, ChatOn, Saving, shown_folder, typed_folder,
@@ -2090,6 +2091,7 @@ fn act(
                             chats.change(id, |chat| chat.title = title.clone());
                         }
                     }
+                    focus.clear();
                 }
                 (EventKind::Activate, "name" | "folder") => {
                     if let Some(input) = drawn.entity(find(tree, &format!("{id}_input"))) {
@@ -2103,6 +2105,7 @@ fn act(
                         continue;
                     };
                     panel.choose(tree, folder);
+                    focus.clear();
                 }
                 (EventKind::Activate, "work_here") => {
                     if let Some(folder) = place_folder(&status) {
@@ -2174,7 +2177,9 @@ fn act(
                 }
             }
         }
+        // In a headset the focus would keep the keyboard open.
         if sheet.is(Sheet::Chat)
+            && !immersive.in_headset()
             && let Some(input) = drawn.entity(find(&ui.tree, "text"))
         {
             commands.entity(input).insert(EscapeCloses);
@@ -2221,6 +2226,7 @@ fn take_over(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     hands: Option<Res<Hands>>,
+    in_vr: Option<Res<panels::Panel>>,
     sheet: Res<OpenSheet>,
     time: Res<Time<Real>>,
 ) {
@@ -2229,7 +2235,8 @@ fn take_over(
     if typed && sheet.is(Sheet::Chat) {
         panel.typed = time.elapsed_secs();
     }
-    if typed || mouse.get_just_pressed().next().is_some() {
+    let pulled = in_vr.is_some_and(|panel| panel.pulled);
+    if typed || pulled || mouse.get_just_pressed().next().is_some() {
         for talk in panel.talks.iter_mut().filter(|talk| talk.acting) {
             (talk.may_act, talk.acting) = (false, false);
         }
@@ -2237,23 +2244,25 @@ fn take_over(
 }
 
 /// Lets the agent act in the person's window. The chat is closed first, since it covers the Place,
-/// but not while they type in it.
+/// but not while they type in it, or in a headset, where it's on a panel in the Place.
 fn let_act(
     mut panel: Single<&mut Panel>,
     mut sheet: ResMut<OpenSheet>,
     mut focus: ResMut<InputFocus>,
+    immersive: IsImmersive,
     time: Res<Time<Real>>,
 ) {
+    let covers = !immersive.in_headset();
     let open = sheet.is(Sheet::Chat);
     panel.closed = if open { 0 } else { panel.closed + 1 };
     if panel.talks.iter().all(|talk| talk.acts.is_empty()) {
         return;
     }
-    if open && time.elapsed_secs() - panel.typed > STILL {
+    if open && covers && time.elapsed_secs() - panel.typed > STILL {
         sheet.0 = None;
         focus.clear();
     }
-    if panel.closed < GONE {
+    if covers && panel.closed < GONE {
         return;
     }
     for talk in &mut panel.talks {
@@ -2269,6 +2278,7 @@ fn listen(
     mut chats: ResMut<Chats>,
     known: Known,
     status: Res<Status>,
+    immersive: IsImmersive,
     time: Res<Time<Real>>,
 ) {
     let here = status.current.as_ref().map(|c| &c.address);
@@ -2278,6 +2288,9 @@ fn listen(
     for talk in &mut panel.talks {
         while let Some(said) = talk.chat.as_mut().and_then(Chat::next) {
             match said {
+                Said::Acts(act) if immersive.in_headset() && !act.works_in_headset() => {
+                    act.refuse_in_headset();
+                }
                 Said::Acts(act) => talk.judge(&mut ui.tree, act, &known, here),
                 Said::Usage(now) => usage = Some(now),
                 said => {
@@ -2864,34 +2877,39 @@ mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use bevy::input::keyboard::Key;
     use bevy::input_focus::tab_navigation::NavAction;
+    use bevy::time::TimeUpdateStrategy;
     use bevy::ui_widgets::{MenuAction, MenuEvent};
     use bevy::window::{CursorGrabMode, CursorOptions};
     use rmcp::serde_json::json;
 
     use super::*;
     use crate::keybinds::{Action, Keybind, Keybinds};
+    use crate::keyboard::tests as vr;
     use crate::mcp::McpPlugin;
     use crate::menu::MenuOpen;
     use crate::menu::tests::{escape, exploring_with};
     use crate::places::tests::{example, press_and_release, run_until_solid, tap, travel};
     use crate::top_bar::{BOTTOM, Over, TopBar};
+    use crate::vr_ui::PanelMenu;
+
+    fn add_chat(app: &mut App) {
+        app.insert_resource(Agent {
+            start: |folder, mode, begin, place, tools| {
+                let agent = connection::tests::agent();
+                Some(Chat::start(agent, folder, mode.into(), begin, place, tools))
+            },
+            place: None,
+            tools: None,
+            auth: |_| None,
+            offer: || None,
+        })
+        .insert_resource(ChatFolder(std::env::temp_dir().join("placefinder-chats")))
+        .add_plugins((ChatPlugin, McpPlugin { port: None }));
+    }
 
     /// An app in a Place that captures the mouse, with the chat just opened by its key.
     fn chatting(immersive: bool) -> App {
-        let mut app = exploring_with(immersive, |app| {
-            app.insert_resource(Agent {
-                start: |folder, mode, begin, place, tools| {
-                    let agent = connection::tests::agent();
-                    Some(Chat::start(agent, folder, mode.into(), begin, place, tools))
-                },
-                place: None,
-                tools: None,
-                auth: |_| None,
-                offer: || None,
-            })
-            .insert_resource(ChatFolder(std::env::temp_dir().join("placefinder-chats")))
-            .add_plugins((ChatPlugin, McpPlugin { port: None }));
-        });
+        let mut app = exploring_with(immersive, add_chat);
         let mut binds = app.world_mut().resource_mut::<Keybinds>();
         assert!(binds.set(Action::Chat, 1, Keybind::read("G").unwrap()));
         tap(&mut app, KeyCode::KeyG);
@@ -3248,6 +3266,106 @@ mod tests {
         tap(&mut app, KeyCode::KeyW);
         run_until(&mut app, |panel| !panel.working);
         assert!(uses(&mut app, "move_player", go, true).0);
+    }
+
+    /// An app in a headset, with the chat just opened from the panel's menu.
+    fn chatting_in_vr() -> App {
+        let mut app = vr::at_with("", add_chat);
+        let button = vr::element::<PanelMenu>(&mut app, "chat");
+        vr::pull(&mut app, vr::RIGHT, button);
+        assert!(app.world().resource::<OpenSheet>().is(Sheet::Chat));
+        assert!(app.world().resource::<panels::Panel>().sheet);
+        app
+    }
+
+    #[test]
+    fn in_a_headset_enter_sends_what_was_typed_and_closes_the_keyboard() {
+        let mut app = chatting_in_vr();
+        assert!(!vr::typing(&app));
+        for text in ["hi", "yo"] {
+            let input = vr::element::<Panel>(&mut app, "text");
+            vr::pull(&mut app, vr::RIGHT, input);
+            assert!(vr::typing(&app));
+            vr::tap(&mut app, &format!("{text}⏎"));
+            assert!(!vr::typing(&app));
+            app.insert_resource(TimeUpdateStrategy::Automatic);
+            run_until(&mut app, |panel| !panel.working);
+            app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+            assert!(said(&mut app).contains(&text.to_string()));
+        }
+    }
+
+    #[test]
+    fn in_a_headset_a_real_keyboards_enter_ends_renaming() {
+        let mut app = chatting_in_vr();
+        app.insert_resource(TimeUpdateStrategy::Automatic);
+        say(&mut app, "hello");
+        run_until(&mut app, |panel| !panel.working);
+        let input = find(&panel(&mut app).1.tree, "name_input");
+        let renaming = |app: &mut App| !panel(app).1.tree.element(input).hidden;
+        press(&mut app, "name");
+        assert!(renaming(&mut app));
+        send(&mut app, input, EventKind::Submit("Mine".into()));
+        assert!(!renaming(&mut app));
+        assert_eq!(listed(&mut app), ["Mine"]);
+    }
+
+    #[test]
+    fn the_headsets_menu_has_no_chat_while_its_off() {
+        let mut app = vr::at_with("", add_chat);
+        // Noclip only shows while flying.
+        crate::vr_ui::tests::press::<PanelMenu>(&mut app, "fly");
+        for on in [true, false] {
+            app.insert_resource(ChatOn(on));
+            (0..3).for_each(|_| app.update());
+            let mut menus = app
+                .world_mut()
+                .query_filtered::<(&UiRoot, &Drawn), With<PanelMenu>>();
+            let (ui, drawn) = menus.single(app.world()).unwrap();
+            assert_eq!(ui.tree.element(find(&ui.tree, "chat")).hidden, !on);
+            let [fly, noclip] = ["fly", "noclip_room"].map(|id| {
+                let entity = drawn.entity(find(&ui.tree, id)).unwrap();
+                app.world()
+                    .get::<UiGlobalTransform>(entity)
+                    .unwrap()
+                    .translation
+                    .x
+            });
+            assert!((fly - noclip).abs() <= 1.0, "{fly} {noclip}");
+        }
+    }
+
+    #[test]
+    fn in_a_headset_the_agent_is_told_it_cant_move_them_without_asking_them() {
+        let mut app = chatting_in_vr();
+        app.insert_resource(TimeUpdateStrategy::Automatic);
+        let refused = (false, Text::mcp_headset.get().to_string());
+        for (tool, arguments) in [
+            ("move_player", json!({ "look_at": [0, 1, -5] })),
+            ("walk_to", json!({ "portal": 0 })),
+            ("press", json!({ "x": 10, "y": 10 })),
+            ("scroll", json!({ "x": 10, "y": 10, "by": 10 })),
+            ("type_text", json!({ "text": "a" })),
+        ] {
+            assert_eq!(uses(&mut app, tool, arguments, true), refused, "{tool}");
+        }
+    }
+
+    #[test]
+    fn in_a_headset_the_chat_stays_open_while_the_agent_acts_and_a_trigger_takes_over() {
+        let mut app = chatting_in_vr();
+        app.insert_resource(TimeUpdateStrategy::Automatic);
+        let drop = "drop_loaded_places";
+        let (asked, dropped) = uses(&mut app, drop, json!({}), true);
+        assert!(asked && dropped != Text::mcp_refused.get(), "{dropped}");
+        assert!(!uses(&mut app, drop, json!({}), true).0);
+        assert!(app.world().resource::<OpenSheet>().is(Sheet::Chat));
+
+        say(&mut app, &format!("use {drop} {{}}"));
+        run_until(&mut app, |panel| panel.acting);
+        vr::hold(&mut app, vr::RIGHT, (vr::NOTHING, true, false));
+        run_until(&mut app, |panel| !panel.working);
+        assert!(uses(&mut app, drop, json!({}), true).0);
     }
 
     #[test]

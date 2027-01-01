@@ -1,9 +1,8 @@
-use bevy::camera::{ImageRenderTarget, RenderTarget};
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
 use ui::UiRoot;
 
 use crate::nav::find;
+use crate::panels::SurfaceSpawner;
 use crate::toasts::{self, Toasts};
 use crate::window_mode::IsImmersive;
 
@@ -36,48 +35,11 @@ const LOW: f32 = 0.38;
 /// How fast they catch up with the head: the part of the way left after a second is e to minus it.
 const DRIFT: f32 = 4.0;
 
-fn spawn(
-    mut commands: Commands,
-    mut images: ResMut<Assets<Image>>,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-) {
-    let image = images.add(Image::new_target_texture(
-        PIXELS.x,
-        PIXELS.y,
-        TextureFormat::Bgra8UnormSrgb,
-        None,
-    ));
-    let camera = commands
-        .spawn((
-            Camera2d,
-            Camera {
-                order: -2,
-                is_active: false,
-                clear_color: ClearColorConfig::Custom(Color::NONE),
-                ..default()
-            },
-            RenderTarget::Image(ImageRenderTarget {
-                handle: image.clone(),
-                scale_factor: SCALE,
-            }),
-        ))
-        .id();
+fn spawn(mut surfaces: SurfaceSpawner) {
     let height = WIDTH * PIXELS.y as f32 / PIXELS.x as f32;
-    commands.spawn((
-        Name::new("VR toasts"),
-        Mesh3d(meshes.add(Rectangle::new(WIDTH, height))),
-        MeshMaterial3d(materials.add(StandardMaterial {
-            base_color_texture: Some(image),
-            unlit: true,
-            // As the UI blends onto an image with nothing on it.
-            alpha_mode: AlphaMode::Premultiplied,
-            ..default()
-        })),
-        Transform::default(),
-        Visibility::Hidden,
-        ToastQuad(camera),
-    ));
+    let surface = surfaces.spawn("VR toasts", PIXELS, SCALE, Vec2::new(WIDTH, height));
+    let quad = ToastQuad(surface.camera);
+    surfaces.commands.entity(surface.quad).insert(quad);
 }
 
 fn draw(

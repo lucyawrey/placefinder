@@ -16,6 +16,7 @@ mod frame;
 mod headset;
 mod history;
 mod keybinds;
+mod keyboard;
 mod labels;
 mod last_place;
 mod loading;
