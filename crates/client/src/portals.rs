@@ -387,7 +387,7 @@ struct NameFetch {
 
 /// Between a Portal's opening and its label, in metres.
 const LABEL_GAP: f32 = 0.06;
-/// How near the player is to a Portal whose label shows its address, in metres.
+/// How near the player is to the nearest Portal for its label to show its address, in metres.
 const CLOSE: f32 = 4.0;
 /// How many characters of an address fit on a label.
 const LONGEST_ADDRESS: usize = 40;
@@ -474,13 +474,22 @@ fn look(
         None if !portal.seamless => Face::Open,
         Some((Gate::TooFar, _)) | None => Face::Far,
     };
+    let root = status.current.as_ref().map(|c| c.root);
+    let nearest = (labels.iter())
+        .filter_map(|(label_of, _)| {
+            let (portal, at, place) = portals.get(label_of.parent()).ok()?;
+            let distance = portal.distance(at, player.translation);
+            (Some(place.parent()) == root && distance < CLOSE)
+                .then_some((label_of.parent(), distance))
+        })
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(portal, _)| portal);
     for (label_of, mut label) in &mut labels {
         let Ok((portal, at, place)) = portals.get(label_of.parent()) else {
             continue;
         };
-        let here = (status.current.as_ref()).filter(|c| c.root == place.parent());
-        let address = here
-            .filter(|_| portal.distance(at, player.translation) < CLOSE)
+        let address = (status.current.as_ref())
+            .filter(|_| nearest == Some(label_of.parent()))
             .map(|c| match c.address.resolve(&portal.target) {
                 Ok(address) => shorten(&address.to_string()),
                 Err(_) => shorten(&portal.target),
@@ -1212,6 +1221,10 @@ mod tests {
             let feet = at.transform_point(Vec3::new(0.0, -1.0, metres));
             crate::places::tests::stand(app, feet);
             app.update();
+            let close = labels
+                .iter(app.world())
+                .filter(|(l, _)| l.address.is_some());
+            assert!(close.count() <= 1);
             let (label, _) = (labels.iter(app.world()))
                 .find(|(label, _)| label.name == "Meadow")
                 .unwrap();
