@@ -405,7 +405,8 @@ pub fn press(
 ) {
     let (root, mut keyboard, drawn) = keyboard.into_inner();
     let now = time.elapsed();
-    if let Some(after) = keyboard.after.take() {
+    if let Some(after) = keyboard.after {
+        keyboard.after = None;
         match after {
             After::EndShift => keyboard.set_shift(Shift::Off, *window, &mut send),
             After::Close => focus.clear(),
