@@ -152,6 +152,7 @@ mod tests {
 
     use super::*;
     use crate::places::tests::{add_walking, app_with, current, example, run_until_loaded, travel};
+    use crate::waiting::until;
 
     /// An app keeping its last place in `file`, started there if it's `on`.
     fn started(file: &Path, on: bool) -> App {
@@ -194,7 +195,7 @@ mod tests {
         app.update();
 
         let mut app = started(&file, true);
-        run_until_loaded(&mut app, "the last place");
+        run_until_loaded(&mut app);
         assert_eq!(current(&app), example("meadow"));
         assert!(feet(&mut app).distance(stood) < 0.1);
 
@@ -210,7 +211,7 @@ mod tests {
         let file = file("ui");
         replace(&file, &format!("{}\t0 0 0 0\n", example("ui-test"))).unwrap();
         let mut app = started(&file, true);
-        run_until_loaded(&mut app, "the last place");
+        run_until_loaded(&mut app);
         assert_eq!(current(&app), example("ui-test"));
         // A failure to load it again would otherwise go Home.
         assert_eq!(app.world().resource::<LastPlace>().address(), None);
@@ -222,13 +223,9 @@ mod tests {
         let file = file("gone");
         replace(&file, &format!("{}\t0 0 0 0\n", example("nowhere"))).unwrap();
         let mut app = started(&file, true);
-        for _ in 0..500 {
-            app.update();
-            if app.world().resource::<Status>().current.is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        until(&mut app, |app| {
+            app.world().resource::<Status>().current.is_some()
+        });
         assert_eq!(current(&app), example("ui-test"));
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }

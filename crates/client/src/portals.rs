@@ -855,10 +855,9 @@ fn enter(
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
-
     use super::*;
     use crate::places::tests::{app_with, example, travel};
+    use crate::waiting::{until, wait_for};
 
     fn portal(target: &str, label: Option<&str>, show_label: Sides) -> manifest::Portal {
         manifest::Portal {
@@ -1149,19 +1148,19 @@ mod tests {
             .world_mut()
             .query::<(Entity, &TakesName, Option<&WorldText>)>();
         let mut parents = app.world_mut().query::<&ChildOf>();
-        for _ in 0..10 {
+        wait_for(|| {
             let parents = parents.query(app.world());
             let signs: Vec<_> = query
                 .iter(app.world())
                 .filter(|(sign, ..)| parents.root_ancestor(*sign) == root)
                 .map(|(_, t, text)| (t.fallback.clone(), text.map(|t| t.text.clone())))
                 .collect();
-            if !signs.is_empty() {
-                return signs;
+            if signs.is_empty() {
+                app.update();
+                return None;
             }
-            app.update();
-        }
-        panic!("no signs at {target}");
+            Some(signs)
+        })
     }
 
     #[test]
@@ -1172,17 +1171,9 @@ mod tests {
             signs_on_arrival(&mut app, &example("meadow")),
             back_home(None)
         );
-        let start = Instant::now();
-        loop {
-            let mut query = app.world_mut().query::<&WorldText>();
-            if let Some(text) = query.iter(app.world()).next() {
-                assert_eq!(text.text, "Home");
-                break;
-            }
-            assert!(start.elapsed() < Duration::from_secs(20), "no name came");
-            std::thread::sleep(Duration::from_millis(5));
-            app.update();
-        }
+        let mut texts = app.world_mut().query::<&WorldText>();
+        until(&mut app, |app| texts.iter(app.world()).next().is_some());
+        assert_eq!(texts.iter(app.world()).next().unwrap().text, "Home");
         // Home's sign to the Meadow knows its name from the visit just made.
         let home = signs_on_arrival(&mut app, &example(""));
         let to_meadow = home.iter().find(|(target, _)| target == "meadow#home");

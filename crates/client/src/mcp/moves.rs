@@ -52,7 +52,7 @@ pub enum Target {
 }
 
 /// Under the MCP's own limit, so a walk that takes too long can still say where it got to.
-const LONGEST_WALK: Duration = Duration::from_secs(25);
+const LONGEST_WALK: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 25 });
 /// How close to a point counts as there, in metres across the ground.
 const THERE: f32 = 0.2;
 /// How far from a Portal a walk waits for it, unless its destination only loads nearer, and how
@@ -339,7 +339,8 @@ impl Underway {
 mod tests {
     use super::*;
     use crate::mcp::tests::{call, call_each_frame, load, mcp_app, text};
-    use crate::places::tests::{current, example, hold_key, ruled, run_until_solid};
+    use crate::places::tests::{current, example, hold_key, place_of, ruled, run_until_solid};
+    use crate::waiting::until;
 
     /// Walks, calling `each_frame` with the number of frames so far.
     fn walk(
@@ -409,7 +410,8 @@ mod tests {
     #[test]
     fn a_wall_blocks_a_walk() {
         let (mut app, port) = mcp_app();
-        load(&mut app, port, "collision-test");
+        let wall = [[2.0, 0.0, 4.0], [6.0, 3.0, 5.0]];
+        load(&mut app, port, &place_of("mcp-wall", "", &[wall]));
         put(&mut app, port, [4.0, 0.0, 7.5]);
         let walked = walk(
             &mut app,
@@ -424,7 +426,6 @@ mod tests {
     fn walks_through_portals_that_open_and_that_never_do() {
         let (mut app, port) = mcp_app();
         load(&mut app, port, "");
-        // Close by, since a slow computer can't run the frames of a long walk within its time limit.
         put(&mut app, port, [0.0, 0.0, -4.0]);
         let walked = walk(&mut app, port, json!({ "portal": "meadow" }), |_, _| {});
         assert_eq!(walked["stopped"], "went_through_portal", "{walked}");
@@ -471,7 +472,7 @@ mod tests {
             let scene = call(app, port, "inspect_scene", json!({}));
             scene["structuredContent"]["portals"][0]["state"] == "open"
         };
-        assert!((0..500).any(|_| open(&mut app)));
+        until(&mut app, open);
         put(&mut app, port, [0.0, 0.0, -8.1]);
         assert_eq!(player(&mut app).xz(), Vec2::new(0.0, -8.1));
         assert_eq!(current(&app), example(""));

@@ -175,6 +175,8 @@ fn finish(
 
 #[cfg(test)]
 mod tests {
+    use bevy::time::TimeUpdateStrategy;
+
     use super::*;
     use crate::places::tests::{
         FAR_AWAY, NEAR_THE_MEADOW, app_with, example, load_within, loaded, run_until, travel,
@@ -197,20 +199,19 @@ mod tests {
             .insert(Ready);
         let mut portals = app.world_mut().query::<(&mut Portal, &ChildOf)>();
         for (mut portal, parent) in portals.iter_mut(app.world_mut()) {
-            if parent.parent() == home && portal.target.contains("volume") {
+            if parent.parent() == home && portal.target.contains("far") {
                 portal.load_distance = Some(f32::INFINITY);
             }
         }
-        // Without a renderer the sky's light never comes, so a rehearsal lasts.
+        // Without a renderer the sky's light never comes, so a rehearsal lasts while time stands still.
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
         let rehearsing = |app: &mut App, name| {
             loaded(app, name).is_some_and(|root| app.world().get::<Rehearsal>(root).is_some())
         };
-        run_until(&mut app, FAR_AWAY, |app| {
-            rehearsing(app, "materials/volume")
-        });
+        run_until(&mut app, FAR_AWAY, |app| rehearsing(app, "far"));
         run_until(&mut app, NEAR_THE_MEADOW, |app| rehearsing(app, "meadow"));
-        let volume = loaded(&mut app, "materials/volume").unwrap();
-        assert!(app.world().get::<Ready>(volume).is_none(), "it waited");
-        assert!(!rehearsing(&mut app, "materials/volume"));
+        let waiting = loaded(&mut app, "far").unwrap();
+        assert!(app.world().get::<Ready>(waiting).is_none(), "it waited");
+        assert!(!rehearsing(&mut app, "far"));
     }
 }

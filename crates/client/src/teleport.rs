@@ -511,7 +511,7 @@ mod tests {
             };
             assert!(allowed);
             app.world_mut().write_message(travel.unwrap());
-            run_until_loaded(&mut app, name);
+            run_until_loaded(&mut app);
             let (_, feet) = player(&mut app);
             assert_eq!(current(&app), example("meadow"));
             assert!(feet.distance(landing) < 0.05, "{feet} {landing}");

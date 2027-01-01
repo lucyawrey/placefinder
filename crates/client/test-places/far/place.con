@@ -1,0 +1,6 @@
+version = "0.6.0"
+name = "Far"
+scene = "scene.glb"
+capture_mouse = true
+spawn = (portal = "home")
+portals = [(target = "..#far", name = "home", center = (0.0, 1.0, 19.78), size = (1.5, 2.0), yaw = 180.0, load_distance = Unlimited)]

@@ -50,6 +50,8 @@ mod views;
 mod vr;
 mod vr_toasts;
 mod vr_ui;
+#[cfg(test)]
+mod waiting;
 mod window_mode;
 
 use bevy::asset::AssetMetaCheck;

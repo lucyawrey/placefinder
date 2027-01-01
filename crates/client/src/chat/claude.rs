@@ -274,6 +274,7 @@ fn end(mut child: Child) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::waiting::wait_for;
 
     /// Stands in for Claude Code's commands.
     fn run(script: &str) -> Option<Child> {
@@ -293,15 +294,14 @@ mod tests {
     }
 
     fn settle(sign_in: &mut SignIn) -> bool {
-        let start = Instant::now();
-        while sign_in.status.is_some() || sign_in.login.is_some() || sign_in.logout.is_some() {
-            if sign_in.poll() {
-                return true;
+        wait_for(|| {
+            let busy =
+                sign_in.status.is_some() || sign_in.login.is_some() || sign_in.logout.is_some();
+            if !busy {
+                return Some(false);
             }
-            assert!(start.elapsed() < Duration::from_secs(10));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        false
+            sign_in.poll().then_some(true)
+        })
     }
 
     #[test]

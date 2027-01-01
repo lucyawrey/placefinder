@@ -269,6 +269,8 @@ fn drag(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use bevy::input::keyboard::Key;
     use bevy::input_focus::FocusCause;
     use bevy::picking::pointer::{PointerAction, PointerButton};
@@ -285,6 +287,7 @@ mod tests {
     use crate::places::tests::{add_walking, app_with, example, press_and_release, travel};
     use crate::sheets::{OpenSheet, Sheet, SheetsPlugin};
     use crate::top_bar::{TopBar, TopBarPlugin};
+    use crate::waiting::run_for;
 
     /// An app with bookmarks named by their numbers, up to `count`.
     fn with_bookmarks(count: usize) -> App {
@@ -453,10 +456,7 @@ mod tests {
         let half = node.size().y * node.inverse_scale_factor() / 2.0;
         let edge = Vec2::new(from.x, middle(&app, list).y + half - 5.0);
         hold(&mut app, from, edge);
-        let end = std::time::Instant::now() + std::time::Duration::from_millis(600);
-        while std::time::Instant::now() < end {
-            app.update();
-        }
+        run_for(&mut app, Duration::from_millis(600));
         let_go(&mut app, edge);
         let position = app.world().resource::<Bookmarks>().position(&address(0));
         // Nine rows of two fit without scrolling.

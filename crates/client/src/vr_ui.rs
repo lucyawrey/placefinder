@@ -732,7 +732,7 @@ pub(crate) mod tests {
         assert!(!app.world().resource::<Panel>().open);
         assert_eq!(current(&app), example("meadow"));
         back(&mut app);
-        run_until_loaded(&mut app, "the last Place");
+        run_until_loaded(&mut app);
         assert_eq!(current(&app), example(""));
     }
 

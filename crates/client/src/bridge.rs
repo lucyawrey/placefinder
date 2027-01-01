@@ -237,6 +237,7 @@ mod tests {
     use super::*;
     use crate::mcp::tests::mcp_app;
     use crate::places::tests::{current, example};
+    use crate::waiting::until;
 
     /// Relays `messages` through a bridge to the MCP on `port`, which starts `client` if nothing
     /// answers there, running `app` until every request has its answer. Returns the lines
@@ -255,12 +256,7 @@ mod tests {
             output
         });
         if let Some(app) = app {
-            let start = Instant::now();
-            while !relayed.is_finished() {
-                assert!(start.elapsed() < Duration::from_secs(60), "no answer");
-                app.update();
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            until(app, |_| relayed.is_finished());
         }
         let output = String::from_utf8(relayed.join().unwrap()).unwrap();
         output

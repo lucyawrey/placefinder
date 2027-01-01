@@ -1,0 +1,10 @@
+version = "0.6.0"
+name = "Home"
+scene = "scene.gltf"
+capture_mouse = true
+spawn = (center = (0.0, 0.0, 3.5))
+portals = [
+    (target = "meadow#home", name = "meadow", center = (0.0, 1.0, -8.0), size = (1.5, 2.0))
+    (target = "far#home", name = "far", center = (8.0, 1.0, 8.0), size = (1.5, 2.0), yaw = -90.0)
+    (target = "../../../places/ui-test", name = "ui-test", center = (-4.0, 1.0, -8.0), size = (1.5, 2.0))
+]

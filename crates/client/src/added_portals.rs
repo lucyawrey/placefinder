@@ -258,8 +258,8 @@ mod tests {
 
     use super::*;
     use crate::places::tests::{
-        NoneReady, add_walking, app_with, current, example, load_within, loaded, run_until,
-        run_until_loaded, stand, to_the_meadow, travel,
+        NoneReady, add_walking, app_with, current, example, loaded, run_until, run_until_loaded,
+        stand, to_the_meadow, travel,
     };
     use crate::places::{Travel, Unseen};
     use crate::portals::{Gate, Gates};
@@ -268,8 +268,6 @@ mod tests {
         app_with(|app| {
             add_walking(app);
             app.add_plugins(AddedPortalsPlugin);
-            // Home's own Portals lead to big Places, which take a slow computer many seconds.
-            load_within(app, 0.0);
         })
     }
 
@@ -310,7 +308,7 @@ mod tests {
         travel(&mut app, &example(""));
         let spot = Vec3::new(0.0, 0.0, 3.0);
         let home = loaded(&mut app, "").unwrap();
-        for name in ["meadow", "collision-test"] {
+        for name in ["meadow", "far"] {
             open(&mut app, &example(name));
             wait(&mut app, spot);
             let [(place, target, at)] = &added::<Opened>(&mut app)[..] else {
@@ -465,7 +463,7 @@ mod tests {
             stand(&mut app, Vec3::Z * z);
             app.update();
         }
-        run_until_loaded(&mut app, &there);
+        run_until_loaded(&mut app);
         assert_eq!(current(&app), there);
         assert!(added::<WayBack>(&mut app).is_empty());
 

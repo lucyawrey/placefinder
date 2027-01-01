@@ -304,7 +304,7 @@ mod tests {
     fn pressing_a_bookmark_goes_there_and_closes_it() {
         let mut app = opened();
         press(&mut app, "", 0);
-        run_until_loaded(&mut app, "a bookmark");
+        run_until_loaded(&mut app);
         assert_eq!(current(&app), example(""));
         assert_eq!(open(&app), None);
     }

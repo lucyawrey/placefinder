@@ -810,9 +810,10 @@ mod tests {
     use crate::controllers::{TOUCH, VIVE};
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
-    use crate::places::tests::{add_walking, app_with, example, tap, travel};
+    use crate::places::tests::{add_walking, app_with, current, example, tap, travel};
     use crate::sheets::SheetsPlugin;
     use crate::top_bar::{TopBar, TopBarPlugin};
+    use crate::waiting::until;
     use crate::window_mode::Corner;
 
     fn opened(place: &str) -> App {
@@ -1123,13 +1124,6 @@ mod tests {
     fn keys_go_back_and_forward_and_to_the_address() {
         let mut app = opened("");
         travel(&mut app, &example("meadow"));
-        let here = |app: &mut App| {
-            for _ in 0..200 {
-                app.update();
-            }
-            let status = app.world().resource::<Status>();
-            status.current.as_ref().unwrap().address.to_string()
-        };
         for (button, place) in [(MouseButton::Back, ""), (MouseButton::Forward, "meadow")] {
             let mut windows = (app.world_mut()).query_filtered::<Entity, With<PrimaryWindow>>();
             let window = windows.single(app.world()).unwrap();
@@ -1140,7 +1134,7 @@ mod tests {
                     window,
                 });
             }
-            assert_eq!(here(&mut app), example(place));
+            until(&mut app, |app| current(app) == example(place));
         }
         let mut binds = app.world_mut().resource_mut::<Keybinds>();
         assert!(binds.set(Action::Address, 1, Keybind::read("G").unwrap()));

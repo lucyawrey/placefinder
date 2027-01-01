@@ -584,7 +584,7 @@ fn limits(quota: &Value) -> Vec<(String, f64)> {
 #[cfg(test)]
 pub mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use agent_client_protocol::Channel;
     use agent_client_protocol::v1::schema::{
@@ -600,21 +600,11 @@ pub mod tests {
     use super::*;
     use crate::chat::claude;
     use crate::chat::tools::WINDOW;
+    use crate::waiting::wait_for;
 
     /// The next thing the agent says.
     fn next(chat: &mut Chat) -> Said {
-        wait_for(chat, Duration::from_secs(10))
-    }
-
-    fn wait_for(chat: &mut Chat, time: Duration) -> Said {
-        let start = Instant::now();
-        loop {
-            if let Some(said) = chat.next() {
-                return said;
-            }
-            assert!(start.elapsed() < time, "the agent said nothing");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(|| chat.next())
     }
 
     fn says(text: &str) -> SessionUpdate {
@@ -998,15 +988,10 @@ pub mod tests {
             None,
             None,
         );
-        let start = Instant::now();
-        let child = loop {
+        let child = wait_for(|| {
             let text = std::fs::read_to_string(&started).unwrap_or_default();
-            if text.ends_with('\n') {
-                break text.trim().to_string();
-            }
-            assert!(start.elapsed() < Duration::from_secs(10));
-            std::thread::sleep(Duration::from_millis(5));
-        };
+            text.ends_with('\n').then(|| text.trim().to_string())
+        });
         let runs = || {
             let mut ps = std::process::Command::new("ps");
             let state = ps
@@ -1039,10 +1024,9 @@ pub mod tests {
             None,
             None,
         );
-        let long = Duration::from_secs(120);
         // Its list of commands can come first.
         let said = loop {
-            match wait_for(&mut chat, long) {
+            match next(&mut chat) {
                 Said::Update(_) => {}
                 said => break said,
             }
@@ -1052,7 +1036,7 @@ pub mod tests {
         let finish = |chat: &mut Chat, kind: PermissionOptionKind| {
             let mut asked = 0;
             loop {
-                match wait_for(chat, long) {
+                match next(chat) {
                     Said::Update(it) => println!("{it:?}"),
                     Said::Options(it) => println!("{it:?}"),
                     Said::Asks(approval) => {
