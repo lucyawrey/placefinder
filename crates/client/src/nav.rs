@@ -276,6 +276,11 @@ fn is_here(status: &Status, address: &str) -> bool {
     to == current.address || to == current.address.without_fragment()
 }
 
+/// Whether a Place is loading for the player, also one around them.
+fn loads(status: &Status) -> bool {
+    status.loading.is_some() || status.reloading.is_some()
+}
+
 /// Does what's pressed or typed asks for.
 pub fn act(
     mut events: MessageReader<Event>,
@@ -352,7 +357,7 @@ pub fn act(
                         }
                     }
                 }
-                "reload" if status.loading.is_some() => _ = stop.write(Stop),
+                "reload" if loads(&status) => _ = stop.write(Stop),
                 "again" if status.no_room.is_some() => portal = status.no_room.clone(),
                 "reload" | "again" => {
                     let current = status.current.as_ref().map(|c| c.address.to_string());
@@ -580,20 +585,21 @@ pub fn show(
                 e.color = Some(Token::Muted);
             }
         });
+        let loads = loads(&status);
         set("reload", &|e| {
-            let text = match loading {
+            let text = match loads {
                 true => Text::stop_loading,
                 false => Text::reload,
             };
             e.tooltip = text.get().into();
         });
         set("reload_icon", &|e| {
-            e.icon = Some(match loading {
+            e.icon = Some(match loads {
                 true => IconName::X,
                 false => IconName::RotateCw,
             })
         });
-        set("line", &|e| e.hidden = !loading);
+        set("line", &|e| e.hidden = !loads);
         set("failed", &|e| e.hidden = !(nav.card && failed));
         set("failed_title", &|e| {
             let title = match no_room {
@@ -629,7 +635,7 @@ fn move_line(
     status: Res<Status>,
     mut transforms: Query<&mut UiTransform>,
 ) {
-    if status.loading.is_none() {
+    if !loads(&status) {
         return;
     }
     for (ui, drawn) in &navs {

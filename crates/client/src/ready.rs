@@ -10,7 +10,7 @@ use bevy::render::render_resource::{PipelineCache, TextureFormat};
 use bevy::render::{Render, RenderApp, RenderSystems};
 use place::Sky;
 
-use crate::places::{Place, Prefetching, Status, Traveling, ways};
+use crate::places::{Place, Prefetching, Status, Traveling, Waiting, ways};
 use crate::player::Player;
 use crate::portals::Portal;
 use crate::settings::PortalDistances;
@@ -43,6 +43,10 @@ impl Plugin for ReadyPlugin {
 #[derive(Component)]
 pub struct Ready;
 
+/// On the root of a `Waiting` Place, in place of `Ready`.
+#[derive(Component)]
+pub struct Drawable;
+
 /// On a Place's root, the camera that draws all of it out of sight.
 #[derive(Component)]
 struct Rehearsal {
@@ -72,13 +76,14 @@ fn count(cache: Res<PipelineCache>, compiling: Res<Compiling>) {
     compiling.0.store(waiting, Ordering::Relaxed);
 }
 
-/// Works on one Place at a time, the current one first and then the nearest. The current one takes
-/// over from any other, and one behind a near Portal from a far one.
+/// Works on one Place at a time, the current one first, then its newer version, and then the nearest.
+/// Those two take over from any other, and one behind a near Portal from a far one.
 fn rehearse(
     status: Res<Status>,
     time: Res<Time<Real>>,
     rehearsing: Query<(Entity, &Rehearsal)>,
-    places: Query<(Entity, &Place), Without<Ready>>,
+    places: Query<(Entity, &Place), (Without<Ready>, Without<Drawable>)>,
+    waiting: Query<(), With<Waiting>>,
     player: Option<Single<&Transform, With<Player>>>,
     portals: Query<(&Portal, &Transform, &ChildOf)>,
     viewers: Query<&Msaa, With<Viewer>>,
@@ -93,6 +98,9 @@ fn rehearse(
     let ways = ways(current, player.as_deref().copied(), &portals, &distances);
     let distance = |root, place: &Place| {
         if root == current.root {
+            return -2.0;
+        }
+        if waiting.contains(root) {
             return -1.0;
         }
         let way = ways.iter().find(|w| w.address == place.address);
@@ -110,7 +118,7 @@ fn rehearse(
             .get(busy)
             .map_or(f32::INFINITY, |(root, place)| distance(root, place));
         let near = distances.load;
-        let takes_over = root == current.root || (nearest <= near && busy_at > near);
+        let takes_over = nearest < 0.0 || (nearest <= near && busy_at > near);
         if busy == root || !takes_over {
             return;
         }
@@ -140,12 +148,12 @@ fn rehearse(
 
 fn finish(
     time: Res<Time<Real>>,
-    mut places: Query<(Entity, &Place, &mut Rehearsal)>,
+    mut places: Query<(Entity, &Place, &mut Rehearsal, Has<Waiting>)>,
     lit: Query<(), With<EnvironmentMapLight>>,
     compiling: Res<Compiling>,
     mut commands: Commands,
 ) {
-    for (root, place, mut rehearsal) in &mut places {
+    for (root, place, mut rehearsal, waiting) in &mut places {
         // The sky's light changes the shaders too, and can come some frames later.
         let lit = place.manifest.sky == Sky::None || lit.contains(rehearsal.camera);
         if !lit || compiling.any() {
@@ -155,7 +163,12 @@ fn finish(
         }
         if rehearsal.quiet > QUIET || time.elapsed() - rehearsal.started > PATIENCE {
             commands.entity(rehearsal.camera).despawn();
-            commands.entity(root).remove::<Rehearsal>().insert(Ready);
+            let mut root = commands.entity(root);
+            root.remove::<Rehearsal>();
+            match waiting {
+                true => root.insert(Drawable),
+                false => root.insert(Ready),
+            };
         }
     }
 }

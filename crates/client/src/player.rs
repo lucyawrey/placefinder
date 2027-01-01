@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use bevy::ecs::system::SystemParam;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::mesh::PrimitiveTopology;
 use bevy::prelude::*;
@@ -8,7 +9,7 @@ use bevy::window::{CursorGrabMode, CursorOptions};
 use bevy::world_serialization::WorldInstanceReady;
 use bevy_mod_xr::session::{XrState, session_running};
 use motor::{Input, Settings, State};
-use place::manifest;
+use place::{Manifest, manifest};
 
 use crate::history::History;
 use crate::keybinds::{Action, Keybinds, Pressed};
@@ -16,7 +17,7 @@ use crate::labels::TextQuad;
 use crate::last_place::LastPlace;
 use crate::loading::{Loading, loading};
 use crate::places::{Arrived, Place, Status, Traveling};
-use crate::portals::{self, PortalBack, PortalPanel, Pose};
+use crate::portals::{self, LastEye, PortalBack, PortalPanel, Pose};
 use crate::settings::LookSpeed;
 use crate::sky;
 use crate::toasts::Toast;
@@ -379,6 +380,63 @@ fn place_on_arrival(
         }
         land(transform, player, world, &movement.0);
         *collision = Collision::Built(world.clone());
+    }
+}
+
+/// For keeping the player where they are while the current Place is loaded again.
+#[derive(SystemParam)]
+pub struct Staying<'w, 's> {
+    player: Option<Single<'w, 's, (&'static mut Transform, &'static mut Player)>>,
+    solids: Query<'w, 's, &'static Solids>,
+    collision: Option<ResMut<'w, Collision>>,
+    movement: Option<ResMut<'w, Movement>>,
+    last_eye: Option<ResMut<'w, LastEye>>,
+    headset: Option<Res<'w, XrState>>,
+}
+
+impl Staying<'_, '_> {
+    /// Puts the version of the Place at `new` around the player, in place of the one at `old`. They
+    /// move a little if that left no room for them. Returns whether there's room near enough, and
+    /// does nothing if not.
+    pub fn stay(&mut self, old: Entity, new: Entity, was: &Manifest, now: &Manifest) -> bool {
+        let (Some(player), Some(collision), Some(movement)) =
+            (&mut self.player, &mut self.collision, &mut self.movement)
+        else {
+            return true;
+        };
+        let (Ok(Solids(world)), before) = (self.solids.get(new), self.solids.get(old)) else {
+            return true;
+        };
+        let (transform, player) = &mut **player;
+        let settings = rules(&now.movement);
+        let headset = session_running(self.headset.take());
+        let locks = now.movement.locked() && !was.movement.locked();
+        // No control could stop it then.
+        let lets_go = was.capture_mouse && !now.capture_mouse && !headset;
+        let lands = player.mode != Mode::Walking && (locks || lets_go);
+        if player.mode != Mode::Noclip || lands {
+            let before = before.ok().filter(|_| player.mode != Mode::Noclip);
+            let before = before.map(|solids| &*solids.0);
+            let feet = player.state.feet;
+            let Some(room) = motor::make_room(world, before, &settings, feet) else {
+                return false;
+            };
+            if room != feet {
+                player.state.feet = room;
+                player.previous += room - feet;
+                transform.translation += room - feet;
+                if let Some(last_eye) = &mut self.last_eye {
+                    last_eye.0 = None;
+                }
+            }
+        }
+        if lands {
+            player.fly(false);
+        }
+        player.state.spawn = portals::arrival(now, None, None, settings.radius).feet;
+        movement.0 = settings;
+        **collision = Collision::Built(world.clone());
+        true
     }
 }
 

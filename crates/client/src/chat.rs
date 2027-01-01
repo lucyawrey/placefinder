@@ -1269,8 +1269,12 @@ impl Talk {
     }
 
     /// Lets a tool of Placefinder's do something, or asks the person first.
-    fn judge(&mut self, tree: &mut Tree, act: Act, known: &Known) {
+    fn judge(&mut self, tree: &mut Tree, act: Act, known: &Known, here: Option<&Address>) {
         let address = act.address().and_then(|it| Address::parse(it).ok());
+        // Loading the Place they're in again leaves them where they are.
+        if act.in_window && act.tool == "load_place" && here.is_some() && address.as_ref() == here {
+            return act.allow();
+        }
         let site = address.as_ref().and_then(site);
         let strange = site.clone().filter(|site| {
             !self.sites.contains(site) && !address.is_some_and(|address| known.has(&address))
@@ -2264,15 +2268,17 @@ fn listen(
     panel: Single<(&mut UiRoot, &mut Panel)>,
     mut chats: ResMut<Chats>,
     known: Known,
+    status: Res<Status>,
     time: Res<Time<Real>>,
 ) {
+    let here = status.current.as_ref().map(|c| &c.address);
     let (mut ui, mut panel) = panel.into_inner();
     let mut refused = false;
     let mut usage = None;
     for talk in &mut panel.talks {
         while let Some(said) = talk.chat.as_mut().and_then(Chat::next) {
             match said {
-                Said::Acts(act) => talk.judge(&mut ui.tree, act, &known),
+                Said::Acts(act) => talk.judge(&mut ui.tree, act, &known, here),
                 Said::Usage(now) => usage = Some(now),
                 said => {
                     refused |= matches!(said, Said::SignedOut);
@@ -3242,6 +3248,19 @@ mod tests {
         tap(&mut app, KeyCode::KeyW);
         run_until(&mut app, |panel| !panel.working);
         assert!(uses(&mut app, "move_player", go, true).0);
+    }
+
+    #[test]
+    fn the_agent_loads_the_current_place_again_without_asking_or_closing_the_chat() {
+        let mut app = chatting(false);
+        let here = crate::places::tests::current(&app);
+        let again = json!({ "address": here });
+        let (asked, loaded) = uses(&mut app, "load_place", again, false);
+        assert!(!asked);
+        assert_eq!(loaded, here);
+        assert!(state(&mut app).1);
+        let elsewhere = json!({ "address": format!("{here}#elsewhere") });
+        assert!(uses(&mut app, "load_place", elsewhere, false).0);
     }
 
     #[test]

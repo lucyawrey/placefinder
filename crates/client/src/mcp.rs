@@ -318,7 +318,7 @@ struct TypeText {
 #[tool_router(server_handler)]
 impl Tools {
     #[tool(
-        description = "Travel to a Place and wait until it has loaded and can be seen. Returns the Place's address, or why it failed to load; on failure the current Place stays. The current Place's own address loads it again from its files, and so do the Places its Portals lead to."
+        description = "Travel to a Place and wait until it has loaded and can be seen. Returns the Place's address, or why it failed to load; on failure the current Place stays. The current Place's own address loads it again from its files around the player, who stays where they are, and so do the Places its Portals lead to. A Place opened from a folder does that by itself when one of its files is saved."
     )]
     async fn load_place(
         &self,
@@ -552,7 +552,7 @@ fn failure(e: String) -> CallToolResult {
 fn answer(
     mut commands: Commands,
     inbox: Res<Inbox<Request>>,
-    mut loads: Local<Vec<(String, Reply<String>)>>,
+    mut loads: Local<Vec<(String, Option<Entity>, Reply<String>)>>,
     mut opens: Local<Vec<(String, Reply<String>)>>,
     mut screenshots: Local<VecDeque<Shot>>,
     status: Res<Status>,
@@ -569,10 +569,10 @@ fn answer(
     hands: Res<Hands>,
     mut view: View,
 ) {
-    for (address, reply) in std::mem::take(&mut *loads) {
-        match outcome(&status, loading.0, &address) {
+    for (address, old, reply) in std::mem::take(&mut *loads) {
+        match outcome(&status, loading.0, &address, old) {
             Some(result) => _ = reply.send(result),
-            None => loads.push((address, reply)),
+            None => loads.push((address, old, reply)),
         }
     }
     for (target, reply) in std::mem::take(&mut *opens) {
@@ -589,8 +589,18 @@ fn answer(
                     if let Some(sites) = &mut sites {
                         sites.allow(&address);
                     }
-                    travel.write(Travel::to(target));
-                    loads.push((address.to_string(), reply));
+                    let go = Travel {
+                        agent: true,
+                        ..Travel::to(target)
+                    };
+                    let current = status.current.as_ref().filter(|_| go.reloads(&status));
+                    if current.is_some() && status.loading.is_some() {
+                        // The player is going somewhere.
+                        _ = reply.send(Err(Text::mcp_replaced.get().into()));
+                        continue;
+                    }
+                    loads.push((address.to_string(), current.map(|c| c.root), reply));
+                    travel.write(go);
                 }
                 Err(e) => _ = reply.send(Err(e.to_string())),
             },
@@ -607,7 +617,7 @@ fn answer(
                 _ => _ = reply.send(Err(Text::mcp_no_portals_here.get().into())),
             },
             Request::Drop(reply) => {
-                drop.write(DropPlaces);
+                drop.write(DropPlaces::All);
                 _ = reply.send(Ok(json!({})));
             }
             Request::Places(reply) => _ = reply.send(Ok(known.list())),
@@ -672,12 +682,22 @@ fn opening(
 }
 
 /// How a load the MCP asked for ended, checked after the travel systems have seen its
-/// `Travel`. `None` until the Place shows.
-fn outcome(status: &Status, hidden: bool, address: &str) -> Option<Result<String, String>> {
+/// `Travel`. `None` until the Place shows. For a reload, `old` is the version there was.
+fn outcome(
+    status: &Status,
+    hidden: bool,
+    address: &str,
+    old: Option<Entity>,
+) -> Option<Result<String, String>> {
+    if old.is_some() && status.reloading.is_some() {
+        return None;
+    }
     match (&status.loading, &status.error, &status.current) {
         (Some(loading), _, _) if loading == address => None,
         (None, Some(error), _) => Some(Err(error.clone())),
-        (None, None, Some(current)) if current.address.to_string() == address => {
+        (None, None, Some(current))
+            if current.address.to_string() == address && Some(current.root) != old =>
+        {
             (!hidden).then(|| Ok(address.into()))
         }
         _ => Some(Err(Text::mcp_replaced.get().into())),
@@ -753,7 +773,9 @@ pub(crate) mod tests {
     use super::*;
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
-    use crate::places::tests::{NoneReady, add_walking, app_with, current, example, load_within};
+    use crate::places::tests::{
+        NoneReady, add_walking, app_with, current, example, load_within, run_until_loaded,
+    };
     use crate::top_bar::TopBarPlugin;
 
     /// The test app with the MCP on a free port, keeping logs in the one global subscriber a
@@ -859,7 +881,9 @@ pub(crate) mod tests {
         message["result"].clone()
     }
 
+    /// Goes there once nothing else is loading.
     pub(crate) fn load(app: &mut App, port: u16, name: &str) {
+        run_until_loaded(app, name);
         let loaded = call(app, port, "load_place", json!({ "address": example(name) }));
         assert_eq!(loaded["isError"], false, "{loaded}");
     }
@@ -937,6 +961,38 @@ pub(crate) mod tests {
             },
         );
         assert_eq!(text(&replaced), place::Text::mcp_replaced.get());
+    }
+
+    #[test]
+    fn loading_the_current_place_again_answers_once_it_has_or_that_it_was_stopped() {
+        let (mut app, port) = mcp_app();
+        load(&mut app, port, "meadow");
+        let root = |app: &App| {
+            let status = app.world().resource::<Status>();
+            status.current.as_ref().unwrap().root
+        };
+        let old = root(&app);
+        load(&mut app, port, "meadow");
+        let new = root(&app);
+        assert_ne!(new, old);
+        let here = json!({ "address": example("meadow") });
+        let stopped = call_each_frame(&mut app, port, "load_place", here, |app| {
+            if app.world().resource::<Status>().reloading.is_some() {
+                app.world_mut().write_message(crate::places::Stop);
+            }
+        });
+        assert_eq!(text(&stopped), place::Text::mcp_replaced.get());
+        assert_eq!(root(&app), new);
+    }
+
+    #[test]
+    fn loading_the_current_place_again_leaves_the_player_going_elsewhere_alone() {
+        let (mut app, port) = mcp_app();
+        load(&mut app, port, "meadow");
+        app.world_mut().resource_mut::<Status>().loading = Some("/nowhere".into());
+        let here = json!({ "address": example("meadow") });
+        let refused = call(&mut app, port, "load_place", here);
+        assert_eq!(text(&refused), place::Text::mcp_replaced.get());
     }
 
     #[test]
