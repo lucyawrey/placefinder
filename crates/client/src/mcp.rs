@@ -594,6 +594,11 @@ fn answer(
                         ..Travel::to(target)
                     };
                     let current = status.current.as_ref().filter(|_| go.reloads(&status));
+                    if current.is_some() && status.loading.is_some() {
+                        // The player is going somewhere.
+                        _ = reply.send(Err(Text::mcp_replaced.get().into()));
+                        continue;
+                    }
                     loads.push((address.to_string(), current.map(|c| c.root), reply));
                     travel.write(go);
                 }
@@ -768,7 +773,9 @@ pub(crate) mod tests {
     use super::*;
     use crate::frame::FramePlugin;
     use crate::history::HistoryPlugin;
-    use crate::places::tests::{NoneReady, add_walking, app_with, current, example, load_within};
+    use crate::places::tests::{
+        NoneReady, add_walking, app_with, current, example, load_within, run_until_loaded,
+    };
     use crate::top_bar::TopBarPlugin;
 
     /// The test app with the MCP on a free port, keeping logs in the one global subscriber a
@@ -874,7 +881,9 @@ pub(crate) mod tests {
         message["result"].clone()
     }
 
+    /// Goes there once nothing else is loading.
     pub(crate) fn load(app: &mut App, port: u16, name: &str) {
+        run_until_loaded(app, name);
         let loaded = call(app, port, "load_place", json!({ "address": example(name) }));
         assert_eq!(loaded["isError"], false, "{loaded}");
     }
@@ -974,6 +983,16 @@ pub(crate) mod tests {
         });
         assert_eq!(text(&stopped), place::Text::mcp_replaced.get());
         assert_eq!(root(&app), new);
+    }
+
+    #[test]
+    fn loading_the_current_place_again_leaves_the_player_going_elsewhere_alone() {
+        let (mut app, port) = mcp_app();
+        load(&mut app, port, "meadow");
+        app.world_mut().resource_mut::<Status>().loading = Some("/nowhere".into());
+        let here = json!({ "address": example("meadow") });
+        let refused = call(&mut app, port, "load_place", here);
+        assert_eq!(text(&refused), place::Text::mcp_replaced.get());
     }
 
     #[test]

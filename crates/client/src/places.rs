@@ -413,10 +413,6 @@ fn start_travel(
     };
     let key = address.without_fragment();
     let reload = request.reloads(&status);
-    if *agent && reload && status.loading.is_some() {
-        // The player is going somewhere.
-        return;
-    }
     status.clear_problems();
     match (*agent, reload) {
         (true, true) => held.hold(&places, &portals),
@@ -1870,21 +1866,6 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(root(&app), old);
-    }
-
-    #[test]
-    fn an_agents_reload_leaves_the_player_going_elsewhere_alone() {
-        let place = place_of("reload-by-agent", "", &[]);
-        let mut app = standing_in(&place);
-        app.world_mut().write_message(Travel::to(example("meadow")));
-        app.update();
-        app.world_mut().write_message(Travel {
-            agent: true,
-            ..Travel::to(place)
-        });
-        app.update();
-        run_until_loaded(&mut app, "meadow");
-        assert_eq!(current(&app), example("meadow"));
     }
 
     #[test]
