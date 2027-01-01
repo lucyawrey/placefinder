@@ -376,6 +376,41 @@ fn fits_on_the_ground_and_beside_a_box_but_not_in_it() {
 }
 
 #[test]
+fn makes_room_on_what_now_stands_there_or_beside_it() {
+    let floor = || Shapes::default().floor(0.0, 10);
+    let feet = Vec3::new(0.0, 0.01, 0.0);
+    let room = |before: Shapes, now: Shapes| {
+        motor::make_room(
+            &now.world(),
+            Some(&before.world()),
+            &Settings::default(),
+            feet,
+        )
+    };
+    let block = |from, to| floor().block(from, to);
+    assert_eq!(room(floor(), floor()), Some(feet));
+    let step = block(Vec3::new(-5.0, 0.0, -5.0), Vec3::new(5.0, 0.5, 5.0));
+    assert!((room(floor(), step).unwrap().y - 0.5).abs() < 0.05);
+    let wall = block(Vec3::new(0.2, 0.0, -5.0), Vec3::new(5.0, 9.0, 5.0));
+    let beside = room(floor(), wall).unwrap();
+    assert!(beside.x < -0.05 && beside.distance(feet) < 0.3, "{beside}");
+    let hill = block(Vec3::new(-5.0, 0.0, -5.0), Vec3::new(5.0, 9.0, 5.0));
+    assert_eq!(room(floor(), hill), None);
+    // A ceiling that's only a surface, facing up, seems to have the player inside something.
+    let under = || {
+        let mut shapes = floor();
+        shapes.quad([
+            Vec3::new(-5.0, 4.0, -5.0),
+            Vec3::new(-5.0, 4.0, 5.0),
+            Vec3::new(5.0, 4.0, 5.0),
+            Vec3::new(5.0, 4.0, -5.0),
+        ]);
+        shapes
+    };
+    assert_eq!(room(under(), under()), Some(feet));
+}
+
+#[test]
 fn respawns_after_falling_past_the_depth() {
     let world = Shapes::default().floor(0.0, 1).world();
     let spawn = Vec3::new(5.0, 0.0, 5.0);

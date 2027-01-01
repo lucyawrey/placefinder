@@ -6,7 +6,7 @@ use ui::{Element, UiRoot};
 use crate::menu::MenuOpen;
 use crate::nav::{change, find, read};
 use crate::panels::Panel;
-use crate::places::Arrived;
+use crate::places::{Arrived, Status};
 use crate::settings::Immersive;
 use crate::sheets::{OpenSheet, Sheet};
 use crate::theme::green_islands;
@@ -23,7 +23,7 @@ impl Plugin for ToastsPlugin {
             .add_systems(Startup, spawn)
             .add_systems(
                 Update,
-                (remind, show, let_clicks_through)
+                (remind, warn, show, let_clicks_through)
                     .chain()
                     .after(window_mode::act),
             );
@@ -42,6 +42,7 @@ pub enum Toast {
     #[cfg_attr(not(feature = "agent-chat"), expect(dead_code))]
     AgentAsks,
     TeleportingLocked,
+    ReloadFailed,
 }
 
 impl Toast {
@@ -52,6 +53,7 @@ impl Toast {
             Toast::AgentDone => Text::agent_done,
             Toast::AgentAsks => Text::agent_asks,
             Toast::TeleportingLocked => Text::teleporting_locked,
+            Toast::ReloadFailed => Text::reload_failed,
         }
     }
 
@@ -62,6 +64,7 @@ impl Toast {
             Toast::OpenPanel(button) => Some(button),
             Toast::MovementLocked
             | Toast::TeleportingLocked
+            | Toast::ReloadFailed
             | Toast::AgentDone
             | Toast::AgentAsks => None,
         }
@@ -132,6 +135,19 @@ fn remind(
     }
 }
 
+/// Says that the current Place failed to load again, where the top bar doesn't show it.
+fn warn(
+    immersive: IsImmersive,
+    status: Res<Status>,
+    mut reloading: Local<bool>,
+    mut toasts: MessageWriter<Toast>,
+) {
+    let was = std::mem::replace(&mut *reloading, status.reloading.is_some());
+    if was && !*reloading && status.failed.is_some() && immersive.on() {
+        toasts.write(Toast::ReloadFailed);
+    }
+}
+
 pub fn show(
     mut root: Single<&mut UiRoot, With<Toasts>>,
     immersive: IsImmersive,
@@ -149,7 +165,7 @@ pub fn show(
             Toast::OpenPanel(_) => {
                 !immersive.in_headset() || panel.is_some_and(|panel| panel.shows_menu())
             }
-            Toast::MovementLocked | Toast::TeleportingLocked => false,
+            Toast::MovementLocked | Toast::TeleportingLocked | Toast::ReloadFailed => false,
             Toast::AgentDone | Toast::AgentAsks => sheet.is(Sheet::Chat),
         };
         if done || *left <= 0.0 {

@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use motor::{Settings, World};
 use place::{Address, Back, LoadDistance, Sides, manifest};
 
-use crate::places::{Arrived, Failed, Place, Prefetching, Status, Traveling};
+use crate::places::{Arrived, Failed, Place, Prefetching, Status, Stays, Traveling};
 use crate::player::{Collision, Eye, Mode, Movement, Player, Showing};
 use crate::portals::{Builder, Portal, at_spawn, turned};
 use crate::settings::PortalDistances;
@@ -30,10 +30,12 @@ pub struct OpenPortal(pub String);
 
 /// The Portal the player opened. Another one replaces it.
 #[derive(Component)]
+#[require(Stays)]
 pub struct Opened;
 
 /// Leads back to the Portal the player came through.
 #[derive(Component)]
+#[require(Stays)]
 struct WayBack(Entity);
 
 /// How far from it the player is when a way back goes, in metres.
@@ -254,7 +256,7 @@ mod tests {
     use bevy::ecs::system::SystemState;
 
     use super::*;
-    use crate::places::Unseen;
+    use crate::places::{Travel, Unseen};
     use crate::places::tests::{
         add_walking, app_with, current, example, loaded, run_until, run_until_loaded, stand,
         to_the_meadow, travel,
@@ -375,6 +377,25 @@ mod tests {
         wait(&mut app, Vec3::Z * -3.5);
         assert!(added::<WayBack>(&mut app).is_empty());
         assert!(added::<Opened>(&mut app).is_empty());
+    }
+
+    #[test]
+    fn an_opened_portal_stays_when_the_place_is_loaded_again() {
+        let mut app = app();
+        travel(&mut app, &example(""));
+        open(&mut app, &example("meadow"));
+        wait(&mut app, Vec3::new(0.0, 0.0, 3.0));
+        let before = added::<Opened>(&mut app);
+        app.world_mut().write_message(Travel::to(example("")));
+        app.update();
+        run_until(&mut app, Vec3::new(0.0, 0.0, 3.0), |app| {
+            app.world().resource::<Status>().reloading.is_none()
+        });
+        app.update();
+        let after = added::<Opened>(&mut app);
+        assert_eq!(after.len(), 1);
+        assert_ne!(after[0].0, before[0].0, "it's in the new version");
+        assert_eq!(after[0].2, before[0].2);
     }
 
     #[test]

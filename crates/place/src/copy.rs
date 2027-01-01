@@ -75,6 +75,7 @@ texts! {
     window_modes,
     teleporting_locked,
     flying_locked,
+    reload_failed,
     drop_places,
     reset_page,
     reset_page_sure,

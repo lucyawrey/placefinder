@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use bevy::app::{HierarchyPropagatePlugin, Propagate, PropagateSet};
@@ -11,14 +12,16 @@ use place::fetch::FetchError;
 use place::{Address, Base, Manifest};
 use ui::{FollowLink, ReadError, Tree, UiRoot};
 
-use crate::player::{Player, Showing};
+use crate::player::{Player, Showing, Solids, Staying};
 use crate::portals::{Crossing, Portal};
+use crate::ready::{Drawable, Ready};
 use crate::settings::PortalDistances;
-use crate::source::{Bases, SOURCE};
+use crate::source::{Bases, Files, SOURCE};
 
 /// Loads Places and moves between them. Travel only swaps Places once the new one has fully
 /// loaded; a failed load leaves the current Place as it was. The destinations of nearby Portals
-/// load in the background, so travel to them is instant.
+/// load in the background, so travel to them is instant. Loading the current Place again, as
+/// saving one of its files does, swaps in the new version around the player.
 pub struct PlacesPlugin;
 
 impl Plugin for PlacesPlugin {
@@ -32,6 +35,7 @@ impl Plugin for PlacesPlugin {
             .init_resource::<PortalDistances>()
             .init_resource::<Failed>()
             .init_resource::<Unseen>()
+            .init_resource::<Held>()
             .add_plugins(HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate))
             // A Place's scene would show in every view for a frame before it has its layer.
             .configure_sets(
@@ -45,8 +49,11 @@ impl Plugin for PlacesPlugin {
                     drop_places,
                     start_travel,
                     stop,
+                    give_up_reload,
+                    watch,
                     fetch_manifest,
                     finish_travel,
+                    swap,
                 )
                     .chain()
                     .in_set(Traveling),
@@ -71,6 +78,9 @@ const UNLOAD: f32 = 1.5;
 const DROP_GAP: Duration = Duration::from_millis(500);
 /// How long a failed destination waits before it's tried again. A placeholder.
 const RETRY: Duration = Duration::from_secs(30);
+/// How often the files of loaded Places are checked for changes. One is read again once it's the
+/// same in two checks in a row, so that it's whole.
+const CHECK: Duration = Duration::from_millis(250);
 
 /// The systems that act on `Travel`.
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
@@ -90,6 +100,8 @@ pub struct Travel {
     pub crossing: Option<Crossing>,
     /// The entry in `History` this goes back or forward to.
     pub entry: Option<usize>,
+    /// Whether an agent asked for it.
+    pub agent: bool,
 }
 
 impl Travel {
@@ -100,6 +112,7 @@ impl Travel {
             from_portal: false,
             crossing: None,
             entry: None,
+            agent: false,
         }
     }
 
@@ -112,7 +125,7 @@ impl Travel {
     }
 
     /// Whether it opens the address the player is at, which loads it again as a browser does.
-    fn reloads(&self, status: &Status) -> bool {
+    pub fn reloads(&self, status: &Status) -> bool {
         let here = status.current.as_ref().map(|c| &c.address);
         !self.from_portal
             && self.entry.is_none()
@@ -120,9 +133,13 @@ impl Travel {
     }
 }
 
-/// A request to drop every Place loaded beside the current one.
-#[derive(Message)]
-pub struct DropPlaces;
+/// A request to drop Places loaded beside the current one.
+#[derive(Message, PartialEq)]
+pub enum DropPlaces {
+    All,
+    /// Those the current one's Portals lead to.
+    LedTo,
+}
 
 /// A request to stop the travel underway and stay in the current Place.
 #[derive(Message)]
@@ -153,9 +170,11 @@ pub struct Arrived {
 pub struct Status {
     pub current: Option<Current>,
     pub loading: Option<String>,
-    /// Why the last travel failed.
+    /// The Place that's loading again around the player, without a fragment.
+    pub reloading: Option<Address>,
+    /// Why the last travel or reload failed.
     pub error: Option<String>,
-    /// Where the last travel was to, if it failed.
+    /// Where the last travel or reload was to, if it failed.
     pub failed: Option<String>,
     /// Where the last travel was to, if it was stopped with no Place to stay in.
     pub stopped: Option<String>,
@@ -167,6 +186,10 @@ impl Status {
     pub fn clear_problems(&mut self) {
         (self.error, self.failed, self.no_room) = (None, None, None);
         self.stopped = None;
+    }
+
+    fn is_at(&self, place: &Address) -> bool {
+        (self.current.as_ref()).is_some_and(|c| c.address.without_fragment() == *place)
     }
 
     /// Whether the current Place is explored with the mouse captured.
@@ -191,6 +214,14 @@ pub struct Place {
     number: u32,
     pub layer: usize,
 }
+
+/// On the root of the current Place's newer version, until it can take its place.
+#[derive(Component)]
+pub struct Waiting(By);
+
+/// On a child of a Place's root that stays when the Place is loaded again.
+#[derive(Component, Default)]
+pub struct Stays;
 
 /// Destinations that failed to load beside the current Place, and so stay unloaded for `RETRY`, or
 /// until the player has left the load distance of every Portal to them.
@@ -230,6 +261,29 @@ impl Unseen {
     }
 }
 
+/// The sites on the web that loaded Places were on or led to before a reload the player didn't ask for. Until
+/// they reload or go somewhere, no other loads by itself: an agent could write a Portal whose
+/// address carries what it has read.
+#[derive(Resource, Default)]
+pub struct Held(Option<Vec<String>>);
+
+impl Held {
+    pub fn holds(&self, address: &Address) -> bool {
+        (self.0.as_ref().zip(site(address))).is_some_and(|(known, site)| !known.contains(&site))
+    }
+
+    fn hold(&mut self, places: &Query<(Entity, &Place)>, portals: &Query<(&Portal, &ChildOf)>) {
+        self.0.get_or_insert_with(|| {
+            let led_to = portals.iter().filter_map(|(portal, parent)| {
+                let (_, place) = places.get(parent.parent()).ok()?;
+                place.address.resolve(&portal.target).ok()
+            });
+            let own = places.iter().map(|(_, place)| place.address.clone());
+            led_to.chain(own).filter_map(|it| site(&it)).collect()
+        });
+    }
+}
+
 /// The site an address is on, unless it's this computer.
 pub fn site(address: &Address) -> Option<String> {
     let Base::Http(url) = address.base() else {
@@ -252,13 +306,21 @@ impl Sites {
         self.0.extend(site(address));
     }
 
-    fn has(&self, address: &Address) -> bool {
+    pub fn has(&self, address: &Address) -> bool {
         site(address).is_none_or(|site| self.0.contains(&site))
     }
 }
 
-/// A UI-only Place's tree comes with its manifest.
-type Loaded = Result<(Base, Manifest, Option<Tree>), String>;
+/// A UI-only Place's tree comes with its manifest. Beside it are the files read, also for an error.
+type Loaded = (Result<(Base, Manifest, Option<Tree>), String>, Files);
+
+/// Who asked for a reload.
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    Player,
+    Agent,
+    SavedFile,
+}
 
 #[derive(Clone, Copy)]
 enum Purpose {
@@ -268,6 +330,8 @@ enum Purpose {
     },
     /// Loading beside the current Place.
     Prefetch,
+    /// Loading the current Place again, to swap around the player.
+    Reload(By),
 }
 
 #[derive(Component)]
@@ -309,8 +373,11 @@ fn start_travel(
     mut fetching: Query<(Entity, &mut Fetching)>,
     mut pending: Query<(Entity, &mut Pending)>,
     places: Query<(Entity, &Place)>,
+    waiting: Query<Entity, With<Waiting>>,
+    portals: Query<(&Portal, &ChildOf)>,
     bases: Res<Bases>,
     sites: Option<Res<Sites>>,
+    mut held: ResMut<Held>,
 ) {
     let Some(request) = requests.read().last() else {
         return;
@@ -320,6 +387,7 @@ fn start_travel(
         from_portal,
         crossing,
         entry,
+        agent,
     } = request;
     let address = match (&status.current, from_portal) {
         (Some(current), true) => current.address.resolve(target),
@@ -336,13 +404,32 @@ fn start_travel(
     };
     status.clear_problems();
     let key = address.without_fragment();
-    let purpose = Purpose::Travel {
-        crossing: *crossing,
-        entry: *entry,
+    let reload = request.reloads(&status);
+    if *agent && reload {
+        held.hold(&places, &portals);
+    } else if !agent && (reload || !status.is_at(&key)) {
+        held.0 = None;
+    }
+    let purpose = match reload {
+        true => Purpose::Reload(if *agent { By::Agent } else { By::Player }),
+        false => Purpose::Travel {
+            crossing: *crossing,
+            entry: *entry,
+        },
+    };
+    // A reload starts over, since it may have read files from before they changed. Going somewhere
+    // leaves one alone, until the player is there.
+    let keeps = |other| match other {
+        Purpose::Reload(_) => !reload,
+        Purpose::Prefetch => reload,
+        Purpose::Travel { .. } => false,
     };
     let mut underway = false;
     for (entity, mut fetch) in &mut fetching {
-        if fetch.address.without_fragment() == key {
+        if keeps(fetch.purpose) {
+            continue;
+        }
+        if !reload && fetch.address.without_fragment() == key {
             (fetch.address, fetch.purpose) = (address.clone(), purpose);
             underway = true;
         } else {
@@ -351,7 +438,10 @@ fn start_travel(
     }
     for (entity, mut place) in &mut pending {
         let visit = &mut place.visit;
-        if visit.address.without_fragment() == key {
+        if keeps(visit.purpose) {
+            continue;
+        }
+        if !reload && visit.address.without_fragment() == key {
             (visit.address, visit.purpose) = (address.clone(), purpose);
             underway = true;
         } else {
@@ -359,8 +449,18 @@ fn start_travel(
             bases.remove(visit.number);
         }
     }
-    let reload = request.reloads(&status);
-    if !reload && let Some((root, place)) = places.iter().find(|(_, p)| p.address == key) {
+    if reload {
+        for root in &waiting {
+            commands.entity(root).despawn();
+            bases.remove(places.get(root).expect("it's a Place").1.number);
+        }
+        status.loading = None;
+        status.reloading = Some(key);
+        commands.spawn(fetch(address, purpose, sites.as_deref()));
+        return;
+    }
+    let found = (places.iter()).find(|(root, p)| p.address == key && !waiting.contains(*root));
+    if let Some((root, place)) = found {
         let visit = Visit {
             address,
             number: place.number,
@@ -384,23 +484,23 @@ fn start_travel(
 }
 
 /// Drops the Places loaded beside the current one, and what's known of those that aren't, so each loads
-/// again from its files. Loading the current Place again drops only those its Portals lead to.
+/// again from its files.
 fn drop_places(
     mut commands: Commands,
-    mut all: MessageReader<DropPlaces>,
-    mut travel: MessageReader<Travel>,
+    mut asked: MessageReader<DropPlaces>,
     status: Res<Status>,
     portals: Query<(&Portal, &ChildOf)>,
-    places: Query<(Entity, &Place)>,
+    places: Query<(Entity, &Place), Without<Waiting>>,
     fetching: Query<(Entity, &Fetching)>,
     pending: Query<(Entity, &Pending)>,
     mut failed: ResMut<Failed>,
     mut unseen: ResMut<Unseen>,
     bases: Res<Bases>,
 ) {
-    let all = all.read().count() > 0;
-    let reload = (travel.read().last()).is_some_and(|travel| travel.reloads(&status));
-    let Some(current) = status.current.as_ref().filter(|_| all || reload) else {
+    let (all, asked) = asked.read().fold((false, false), |(all, _), asked| {
+        (all || *asked == DropPlaces::All, true)
+    });
+    let Some(current) = status.current.as_ref().filter(|_| asked) else {
         return;
     };
     let led_to: Vec<Address> = (portals.iter())
@@ -436,24 +536,115 @@ fn stop(
     mut status: ResMut<Status>,
     fetching: Query<(Entity, &Fetching)>,
     pending: Query<(Entity, &Pending)>,
+    waiting: Query<(Entity, &Place), With<Waiting>>,
     bases: Res<Bases>,
 ) {
     if stops.read().count() == 0 {
         return;
+    }
+    status.reloading = None;
+    for (root, place) in &waiting {
+        commands.entity(root).despawn();
+        bases.remove(place.number);
     }
     let stopped = status.loading.take();
     if status.current.is_none() {
         status.stopped = stopped;
     }
     for (entity, fetch) in &fetching {
-        if let Purpose::Travel { .. } = fetch.purpose {
+        if !matches!(fetch.purpose, Purpose::Prefetch) {
             commands.entity(entity).despawn();
         }
     }
     for (entity, Pending { visit, .. }) in &pending {
-        if let Purpose::Travel { .. } = visit.purpose {
+        if !matches!(visit.purpose, Purpose::Prefetch) {
             commands.entity(entity).despawn();
             bases.remove(visit.number);
+        }
+    }
+}
+
+/// Gives up loading a Place again once the player is in another. The old version goes too, so it
+/// isn't what they see when they look back.
+fn give_up_reload(
+    mut commands: Commands,
+    mut status: ResMut<Status>,
+    fetching: Query<(Entity, &Fetching)>,
+    pending: Query<(Entity, &Pending)>,
+    places: Query<(Entity, &Place)>,
+    bases: Res<Bases>,
+) {
+    let Some(left) = (status.reloading.clone()).filter(|place| !status.is_at(place)) else {
+        return;
+    };
+    status.reloading = None;
+    for (entity, fetch) in &fetching {
+        if let Purpose::Reload(_) = fetch.purpose {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (entity, Pending { visit, .. }) in &pending {
+        if let Purpose::Reload(_) = visit.purpose {
+            commands.entity(entity).despawn();
+            bases.remove(visit.number);
+        }
+    }
+    for (root, place) in &places {
+        if place.address == left {
+            commands.entity(root).despawn();
+            bases.remove(place.number);
+        }
+    }
+}
+
+/// Loads the current Place again when a file it was read from changes, and drops a Place beside it
+/// whose files do. Only Places in folders can tell.
+fn watch(
+    mut commands: Commands,
+    mut status: ResMut<Status>,
+    mut held: ResMut<Held>,
+    places: Query<(Entity, &Place)>,
+    portals: Query<(&Portal, &ChildOf)>,
+    bases: Res<Bases>,
+    sites: Option<Res<Sites>>,
+    time: Res<Time<Real>>,
+    mut since: Local<Duration>,
+    mut check: Local<Option<Task<HashMap<u32, Files>>>>,
+    mut last: Local<HashMap<u32, Files>>,
+) {
+    *since += time.delta();
+    let Some(task) = &mut *check else {
+        if *since >= CHECK {
+            *since = Duration::ZERO;
+            let bases = bases.clone();
+            *check = Some(AsyncComputeTaskPool::get().spawn(async move { bases.changed() }));
+        }
+        return;
+    };
+    let Some(changed) = block_on(poll_once(task)) else {
+        return;
+    };
+    *check = None;
+    let last = std::mem::replace(&mut *last, changed.clone());
+    if status.loading.is_some() || status.reloading.is_some() {
+        return;
+    }
+    for (number, files) in changed {
+        if last.get(&number) != Some(&files) {
+            continue;
+        }
+        let current = status.current.as_ref().filter(|c| c.number == number);
+        if let Some(address) = current.map(|c| c.address.clone()) {
+            held.hold(&places, &portals);
+            bases.update(number, files);
+            status.clear_problems();
+            status.reloading = Some(address.without_fragment());
+            let purpose = Purpose::Reload(By::SavedFile);
+            commands.spawn(fetch(address, purpose, sites.as_deref()));
+        } else if let Some((root, _)) = places.iter().find(|(_, p)| p.number == number) {
+            held.hold(&places, &portals);
+            commands.entity(root).despawn();
+            bases.remove(number);
         }
     }
 }
@@ -465,7 +656,10 @@ fn fetch(address: Address, purpose: Purpose, sites: Option<&Sites>) -> Fetching 
         task: AsyncComputeTaskPool::get().spawn(async move {
             match allowed {
                 true => load(&loading),
-                false => Err(place::Text::mcp_new_site.get().into()),
+                false => (
+                    Err(place::Text::mcp_new_site.get().into()),
+                    Files::default(),
+                ),
             }
         }),
         address,
@@ -474,15 +668,30 @@ fn fetch(address: Address, purpose: Purpose, sites: Option<&Sites>) -> Fetching 
 }
 
 fn load(address: &Address) -> Loaded {
+    let mut files = Files::default();
+    (read(address, &mut files), files)
+}
+
+fn read(address: &Address, files: &mut Files) -> Result<(Base, Manifest, Option<Tree>), String> {
+    let base = address.base();
+    match address.manifest() {
+        Some(name) => files.note(&base, name),
+        None => [place::MANIFEST, place::MANIFEST_JSON]
+            .iter()
+            .for_each(|name| files.note(&base, name)),
+    }
     let (base, manifest) = place::load(address).map_err(|e| e.to_string())?;
     let Some(path) = &manifest.ui else {
         return Ok((base, manifest, None));
     };
+    files.note(&base, path);
     let bytes = base.fetch(path).map_err(|e| e.to_string())?;
     let text = String::from_utf8(bytes).map_err(|_| place::Text::page_not_text.get())?;
     let folder = path.rfind('/').map_or("", |end| &path[..=end]);
     let tree = ui::read_with(path, &text, |name| {
-        let bytes = match base.fetch(&format!("{folder}{name}.cmlx")) {
+        let file = format!("{folder}{name}.cmlx");
+        files.note(&base, &file);
+        let bytes = match base.fetch(&file) {
             Ok(bytes) => bytes,
             Err(FetchError::NotFound(_)) => return Ok(None),
             Err(e) => return Err(ReadError::Invalid(e.to_string())),
@@ -530,15 +739,19 @@ fn fetch_manifest(
     assets: Res<AssetServer>,
 ) {
     for (entity, mut fetch) in &mut fetching {
-        let Some(result) = block_on(poll_once(&mut fetch.task)) else {
+        let Some((result, files)) = block_on(poll_once(&mut fetch.task)) else {
             continue;
         };
         commands.entity(entity).despawn();
         let (address, purpose) = (fetch.address.clone(), fetch.purpose);
+        if matches!(purpose, Purpose::Reload(_)) && !status.is_at(&address.without_fragment()) {
+            continue;
+        }
         let (base, manifest, tree) = match result {
             Ok(loaded) => loaded,
             Err(e) => {
                 fail(&mut status, &mut failed, purpose, &address, e);
+                watch_also(&status, &bases, purpose, files);
                 continue;
             }
         };
@@ -547,7 +760,7 @@ fn fetch_manifest(
             continue;
         }
         *next_number += 1;
-        bases.insert(*next_number, base);
+        bases.insert(*next_number, base, files);
         let visit = Visit {
             address,
             number: *next_number,
@@ -584,6 +797,14 @@ fn fetch_manifest(
                 address: visit.address.without_fragment(),
                 manifest: visit.manifest.clone(),
             });
+            let current = status.current.as_ref();
+            if let Purpose::Reload(_) = purpose
+                && let Some(current) = current.filter(|c| c.manifest.ui.is_some())
+            {
+                commands.entity(current.root).despawn();
+                replace(&mut status, &bases, root, &visit);
+                continue;
+            }
             arrive(
                 &mut commands,
                 &mut status,
@@ -633,7 +854,8 @@ fn finish_travel(
             .and_then(|g| g.default_scene.clone().or(g.scenes.first().cloned()));
         let Some(scene) = scene.filter(|_| error.is_none()) else {
             commands.entity(entity).despawn();
-            bases.remove(visit.number);
+            let files = bases.remove(visit.number);
+            watch_also(&status, &bases, visit.purpose, files);
             fail(
                 &mut status,
                 &mut failed,
@@ -672,16 +894,88 @@ fn finish_travel(
             address,
             manifest: visit.manifest.clone(),
         });
-        if let Purpose::Travel { .. } = visit.purpose {
-            arrive(
+        let was_page = (status.current.as_ref()).is_some_and(|c| c.manifest.ui.is_some());
+        match visit.purpose {
+            Purpose::Prefetch => {}
+            Purpose::Reload(by) if !was_page => _ = commands.entity(root).insert(Waiting(by)),
+            _ => arrive(
                 &mut commands,
                 &mut status,
                 &mut arrived,
                 &bases,
                 root,
                 visit,
-            );
+            ),
         }
+    }
+}
+
+/// Puts the newer version of the current Place around the player once it's solid and can be drawn.
+fn swap(
+    mut commands: Commands,
+    newer: Option<Single<(Entity, &Place, &Waiting), (With<Solids>, With<Drawable>)>>,
+    stays: Query<(Entity, &ChildOf), With<Stays>>,
+    mut staying: Staying,
+    mut status: ResMut<Status>,
+    mut arrived: MessageWriter<Arrived>,
+    mut drop: MessageWriter<DropPlaces>,
+    bases: Res<Bases>,
+) {
+    let (Some(newer), Some(current)) = (newer, &status.current) else {
+        return;
+    };
+    let (root, place, &Waiting(by)) = *newer;
+    if !status.is_at(&place.address) {
+        return;
+    }
+    let old = current.root;
+    let visit = Visit {
+        address: current.address.clone(),
+        number: place.number,
+        manifest: place.manifest.clone(),
+        purpose: Purpose::Reload(by),
+    };
+    (commands.entity(root))
+        .remove::<(Waiting, Drawable)>()
+        .insert(Ready);
+    for (entity, parent) in &stays {
+        if parent.parent() == old {
+            commands.entity(entity).insert(ChildOf(root));
+        }
+    }
+    if staying.stay(old, root, &current.manifest, &place.manifest) {
+        commands.entity(old).despawn();
+        replace(&mut status, &bases, root, &visit);
+    } else {
+        arrive(
+            &mut commands,
+            &mut status,
+            &mut arrived,
+            &bases,
+            root,
+            &visit,
+        );
+    }
+    // The Places beside a saved one haven't changed.
+    if by != By::SavedFile {
+        drop.write(DropPlaces::LedTo);
+    }
+}
+
+/// Makes the newer version of the current Place the current one, with the player where they are.
+fn replace(status: &mut Status, bases: &Bases, root: Entity, visit: &Visit) {
+    let current = status.current.as_mut().expect("it's loaded again");
+    bases.remove(current.number);
+    (current.number, current.root) = (visit.number, root);
+    current.manifest = visit.manifest.clone();
+    status.reloading = None;
+    info!("loaded {} again", visit.address);
+}
+
+/// Watches the files of a reload that failed, so that fixing one tries again.
+fn watch_also(status: &Status, bases: &Bases, purpose: Purpose, files: Files) {
+    if let (Purpose::Reload(_), Some(current)) = (purpose, &status.current) {
+        bases.update(current.number, files);
     }
 }
 
@@ -731,10 +1025,10 @@ fn prefetch(
     mut commands: Commands,
     status: Res<Status>,
     mut failed: ResMut<Failed>,
-    unseen: Res<Unseen>,
+    (unseen, held): (Res<Unseen>, Res<Held>),
     player: Option<Single<&Transform, With<Player>>>,
     portals: Query<(&Portal, &Transform, &ChildOf)>,
-    places: Query<(Entity, &Place)>,
+    places: Query<(Entity, &Place), Without<Waiting>>,
     fetching: Query<(Entity, &Fetching)>,
     pending: Query<(Entity, &Pending)>,
     bases: Res<Bases>,
@@ -807,6 +1101,7 @@ fn prefetch(
             && !loaded(&w.address)
             && !failed.contains(&w.address)
             && !unseen.contains(&w.address)
+            && !held.holds(&w.address)
     });
     if let Some(way) = next {
         commands.spawn(fetch(
@@ -843,9 +1138,15 @@ fn arrive(
         root,
     });
     info!("arrived at {}", visit.address);
-    status.loading = None;
-    let Purpose::Travel { crossing, entry } = visit.purpose else {
-        unreachable!("only travel arrives");
+    let (crossing, entry) = match visit.purpose {
+        Purpose::Travel { crossing, entry } => {
+            status.loading = None;
+            (crossing, entry)
+        }
+        _ => {
+            status.reloading = None;
+            (None, None)
+        }
     };
     arrived.write(Arrived {
         root,
@@ -863,9 +1164,12 @@ fn fail(
     reason: String,
 ) {
     match purpose {
-        Purpose::Travel { .. } => {
+        Purpose::Travel { .. } | Purpose::Reload(_) => {
             warn!("failed to load a Place: {reason}");
-            status.loading = None;
+            match purpose {
+                Purpose::Reload(_) => status.reloading = None,
+                _ => status.loading = None,
+            }
             status.error = Some(reason);
             status.failed = Some(address.to_string());
         }
@@ -1137,11 +1441,13 @@ pub(crate) mod tests {
     fn make_ready(
         all: Res<AllReady>,
         status: Res<Status>,
-        unready: Query<Entity, (With<Place>, Without<Ready>)>,
+        unready: Query<(Entity, Has<Waiting>), (With<Place>, Without<Ready>)>,
         mut commands: Commands,
     ) {
-        for root in &unready {
-            if all.0 || status.current.as_ref().is_some_and(|c| c.root == root) {
+        for (root, waiting) in &unready {
+            if all.0 && waiting {
+                commands.entity(root).insert(Drawable);
+            } else if all.0 || status.current.as_ref().is_some_and(|c| c.root == root) {
                 commands.entity(root).insert(Ready);
             }
         }
@@ -1243,9 +1549,9 @@ pub(crate) mod tests {
         for reload in [true, false] {
             let before = loaded(&mut app, "meadow").unwrap();
             if reload {
-                app.world_mut().write_message(Travel::to(example("")));
+                reload_here(&mut app);
             } else {
-                app.world_mut().write_message(DropPlaces);
+                app.world_mut().write_message(DropPlaces::All);
             }
             app.update();
             assert_eq!(loaded(&mut app, "meadow"), None);
@@ -1253,6 +1559,376 @@ pub(crate) mod tests {
                 loaded(app, "meadow").is_some_and(|now| now != before)
             });
         }
+    }
+
+    /// Loads the current Place again as its button does, until it has.
+    fn reload_here(app: &mut App) {
+        let here = current(app);
+        app.world_mut().write_message(Travel::to(here));
+        app.update();
+        until_reloaded(app);
+    }
+
+    fn until_reloaded(app: &mut App) {
+        until(app, |app| {
+            app.world().resource::<Status>().reloading.is_none()
+        });
+    }
+
+    fn until(app: &mut App, mut done: impl FnMut(&mut App) -> bool) {
+        let start = Instant::now();
+        while !done(app) {
+            assert!(start.elapsed() < Duration::from_secs(20), "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+        }
+    }
+
+    type Block = [[f32; 3]; 2];
+    const FLOOR: Block = [[-20.0, -1.0, -20.0], [20.0, 0.0, 20.0]];
+
+    /// A scene of solid blocks, each between two corners.
+    fn blocks(blocks: &[Block]) -> String {
+        use base64::Engine;
+        let corners = (0..8u8).flat_map(|i| [i & 1, i >> 1 & 1, i >> 2 & 1]);
+        let corners = corners.flat_map(|c| f32::from(c).to_le_bytes());
+        // Counter-clockwise from outside.
+        let sides = [
+            [0, 2, 3, 1],
+            [4, 5, 7, 6],
+            [0, 1, 5, 4],
+            [2, 6, 7, 3],
+            [0, 4, 6, 2],
+            [1, 3, 7, 5],
+        ];
+        let corners: Vec<u8> = (corners)
+            .chain((sides.into_iter()).flat_map(|[a, b, c, d]| [a, b, c, a, c, d]))
+            .collect();
+        let nodes = blocks.iter().map(|[from, to]| {
+            let size: Vec<f32> = from.iter().zip(to).map(|(from, to)| to - from).collect();
+            format!(r#"{{"mesh": 0, "translation": {from:?}, "scale": {size:?}}}"#)
+        });
+        format!(
+            r#"{{"asset": {{"version": "2.0"}}, "scene": 0, "scenes": [{{"nodes": {:?}}}],
+            "nodes": [{}],
+            "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}, "indices": 1}}]}}],
+            "accessors": [{{"bufferView": 0, "componentType": 5126, "count": 8, "type": "VEC3",
+                "min": [0, 0, 0], "max": [1, 1, 1]}},
+                {{"bufferView": 1, "componentType": 5121, "count": 36, "type": "SCALAR"}}],
+            "bufferViews": [{{"buffer": 0, "byteLength": 96}},
+                {{"buffer": 0, "byteOffset": 96, "byteLength": 36}}],
+            "buffers": [{{"byteLength": 132,
+                "uri": "data:application/octet-stream;base64,{}"}}]}}"#,
+            (0..blocks.len()).collect::<Vec<_>>(),
+            nodes.collect::<Vec<_>>().join(", "),
+            base64::engine::general_purpose::STANDARD.encode(corners),
+        )
+    }
+
+    /// The manifest of a Place of blocks, with `more` in it. Its spawn is at (0, 0, 5).
+    fn manifest(more: &str) -> String {
+        format!(
+            "version = \"0.6.0\"\nname = \"A\"\nscene = \"s.gltf\"\n\
+             spawn = (center = (0.0, 0.0, 5.0))\n{more}"
+        )
+    }
+
+    /// A Place of blocks on a floor.
+    fn place_of(name: &str, more: &str, others: &[Block]) -> String {
+        let scene = blocks(&[&[FLOOR], others].concat());
+        temp_place(name, &[("place.con", &manifest(more)), ("s.gltf", &scene)])
+    }
+
+    /// An app with the player in the Place, standing at the start of the world, without a watch
+    /// over its files.
+    fn standing_in(place: &str) -> App {
+        let mut app = walking_app();
+        travel(&mut app, place);
+        assert_eq!(app.world().resource::<Status>().error, None);
+        run_until_solid(&mut app);
+        stand(&mut app, Vec3::ZERO);
+        app
+    }
+
+    fn save(place: &str, file: &str, text: &str) {
+        std::fs::write(Path::new(place).join(file), text).unwrap();
+    }
+
+    fn root(app: &App) -> Entity {
+        (app.world().resource::<Status>().current.as_ref())
+            .unwrap()
+            .root
+    }
+
+    #[test]
+    fn a_reload_leaves_the_player_as_they_are_with_the_old_version_until_the_new_one_is_ready() {
+        let place = place_of("reload-stays", "", &[]);
+        let mut app = standing_in(&place);
+        put(&mut app, Vec3::new(1.0, 2.0, -3.0), Mode::Flying);
+        let old = root(&app);
+        app.insert_resource(NoneReady);
+        app.world_mut().write_message(Travel::to(place.clone()));
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+            assert_eq!(root(&app), old);
+            assert!(!app.world().resource::<Loading>().0);
+        }
+        assert_eq!(count::<Waiting>(&mut app), 1);
+        app.world_mut().remove_resource::<NoneReady>();
+        until_reloaded(&mut app);
+        assert_ne!(root(&app), old);
+        assert_eq!(
+            (count::<Place>(&mut app), count::<Waiting>(&mut app)),
+            (1, 0)
+        );
+        app.update();
+        assert!(!app.world().resource::<Loading>().0);
+        let stays = (Mode::Flying, Vec3::new(1.0, 2.0, -3.0));
+        assert_eq!(player(&mut app), stays);
+    }
+
+    #[test]
+    fn stopping_or_going_elsewhere_leaves_no_newer_version() {
+        let place = place_of("reload-leaves", "", &[]);
+        let other = place_of("reload-left-for", "", &[]);
+        for waits in [false, true] {
+            for elsewhere in [false, true] {
+                let mut app = standing_in(&place);
+                let old = root(&app);
+                app.insert_resource(NoneReady);
+                app.world_mut().write_message(Travel::to(place.clone()));
+                app.update();
+                if waits {
+                    until(&mut app, |app| count::<Waiting>(app) == 1);
+                }
+                if elsewhere {
+                    travel(&mut app, &other);
+                    app.update();
+                    assert!(app.world().get_entity(old).is_err(), "it's out of date");
+                } else {
+                    app.world_mut().write_message(Stop);
+                    app.update();
+                    assert_eq!(root(&app), old);
+                }
+                for _ in 0..20 {
+                    std::thread::sleep(Duration::from_millis(5));
+                    app.update();
+                }
+                assert_eq!(app.world().resource::<Status>().reloading, None);
+                assert_eq!(count::<Place>(&mut app), 1);
+                assert_eq!(count::<Fetching>(&mut app) + count::<Pending>(&mut app), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn moving_within_a_place_goes_on_in_the_old_version_while_it_reloads() {
+        let portal = "portals = [(name = \"p\", target = \"#p\", center = (9.0, 1.0, 0.0), size = (1.0, 2.0))]";
+        let place = place_of("reload-within", portal, &[]);
+        let mut app = standing_in(&place);
+        let old = root(&app);
+        app.insert_resource(NoneReady);
+        app.world_mut().write_message(Travel::to(place.clone()));
+        until(&mut app, |app| count::<Waiting>(app) == 1);
+        let there = format!("{place}#p");
+        app.world_mut().write_message(Travel {
+            from_portal: true,
+            ..Travel::to("#p")
+        });
+        app.update();
+        assert_eq!((root(&app), current(&app)), (old, there.clone()));
+        app.world_mut().remove_resource::<NoneReady>();
+        until_reloaded(&mut app);
+        assert_ne!(root(&app), old);
+        assert_eq!(current(&app), there);
+    }
+
+    #[test]
+    fn a_reload_that_leaves_no_room_moves_the_player_aside_or_else_to_the_spawn() {
+        let bench = [[-5.0, 0.0, -5.0], [-0.2, 3.0, 5.0]];
+        let hill = [[-19.0, 0.0, -19.0], [19.0, 30.0, 4.0]];
+        let start = Vec3::new(0.0, 0.01, 0.0);
+        for (name, block, mode, far) in [
+            ("bench", bench, Mode::Walking, 0.01..0.3),
+            ("hill", hill, Mode::Walking, 4.9..5.1),
+            ("noclip", hill, Mode::Noclip, 0.0..0.001),
+        ] {
+            let place = place_of(&format!("reload-{name}"), "", &[]);
+            let mut app = standing_in(&place);
+            put(&mut app, start, mode);
+            save(&place, "s.gltf", &blocks(&[FLOOR, block]));
+            reload_here(&mut app);
+            let moved = player(&mut app).1.xz().distance(start.xz());
+            assert!(far.contains(&moved), "{name}: {moved}");
+        }
+    }
+
+    #[test]
+    fn a_reload_into_a_lock_ends_flying() {
+        let place = place_of("reload-lock", "", &[]);
+        let mut app = standing_in(&place);
+        put(&mut app, Vec3::Y, Mode::Flying);
+        save(
+            &place,
+            "place.con",
+            &manifest("movement = (lock = Locked, speed = 2.0)"),
+        );
+        reload_here(&mut app);
+        assert_eq!(player(&mut app).0, Mode::Walking);
+        assert_eq!(app.world().resource::<Movement>().0.speed, 2.0);
+    }
+
+    #[test]
+    fn saving_a_file_of_a_place_in_a_folder_loads_it_again() {
+        let place = place_of("watch", "", &[]);
+        let mut app = standing_in(&place);
+        for (file, text) in [
+            (
+                "s.gltf",
+                blocks(&[FLOOR, [[3.0, 0.0, 3.0], [4.0, 1.0, 4.0]]]),
+            ),
+            ("place.con", manifest("sky = None")),
+        ] {
+            let old = root(&app);
+            save(&place, file, &text);
+            until(&mut app, |app| root(app) != old);
+        }
+        let status = app.world().resource::<Status>();
+        assert_eq!(
+            status.current.as_ref().unwrap().manifest.sky,
+            place::Sky::None
+        );
+
+        save(&place, "place.con", "version = ");
+        until(&mut app, |app| {
+            app.world().resource::<Status>().error.is_some()
+        });
+        let old = root(&app);
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+            let status = app.world().resource::<Status>();
+            assert!(status.error.is_some() && status.reloading.is_none());
+        }
+        assert_eq!(root(&app), old);
+        save(&place, "place.con", &manifest(""));
+        until(&mut app, |app| root(app) != old);
+        assert_eq!(app.world().resource::<Status>().error, None);
+    }
+
+    #[test]
+    fn saving_a_pages_component_loads_it_again_without_arriving() {
+        let text = |text| format!("<Text>{text}</Text>");
+        let place = temp_place(
+            "watch-page",
+            &[
+                (
+                    "place.con",
+                    "version = \"0.6.0\"\nname = \"A\"\nui = \"page.cml\"",
+                ),
+                ("page.cml", "<Box><Card/></Box>"),
+                (
+                    "Card.cmlx",
+                    &format!("<Script>class Card: Element {{}}</Script>\n{}", text("a")),
+                ),
+            ],
+        );
+        let mut app = walking_app();
+        travel(&mut app, &place);
+        assert_eq!(app.world().resource::<Status>().error, None);
+        app.update();
+        app.update();
+        let old = root(&app);
+        let card = format!("<Script>class Card: Element {{}}</Script>\n{}", text("b"));
+        save(&place, "Card.cmlx", &card);
+        until(&mut app, |app| root(app) != old);
+        assert!(app.world().resource::<Messages<Arrived>>().is_empty());
+        app.update();
+        assert_eq!(count::<UiRoot>(&mut app), 1);
+    }
+
+    #[test]
+    fn saving_a_file_of_a_place_beside_the_current_one_loads_only_that_one_again() {
+        let there = place_of("watch-beside", "", &[]);
+        let portal = format!(
+            "portals = [(target = {there:?}, center = (0.0, 1.0, -3.0), size = (1.0, 2.0))]"
+        );
+        let place = place_of("watch-from", &portal, &[]);
+        let mut app = standing_in(&place);
+        let beside = |app: &mut App| {
+            let mut places = app.world_mut().query::<(Entity, &Place)>();
+            (places.iter(app.world()))
+                .find(|(_, p)| p.address.to_string() == there)
+                .map(|(root, _)| root)
+        };
+        until(&mut app, |app| beside(app).is_some());
+        let (here, old) = (root(&app), beside(&mut app));
+        save(&there, "place.con", &manifest("sky = None"));
+        until(&mut app, |app| {
+            beside(app).is_some_and(|new| Some(new) != old)
+        });
+        assert_eq!(root(&app), here);
+    }
+
+    #[test]
+    fn a_save_leaves_going_elsewhere_alone() {
+        let place = place_of("watch-leaving", "", &[]);
+        let mut app = standing_in(&place);
+        save(&place, "place.con", &manifest("sky = None"));
+        let mut status = app.world_mut().resource_mut::<Status>();
+        status.loading = Some("somewhere".into());
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(5));
+            app.update();
+            assert_eq!(app.world().resource::<Status>().reloading, None);
+        }
+        app.world_mut().resource_mut::<Status>().loading = None;
+        until(&mut app, |app| {
+            app.world().resource::<Status>().reloading.is_some()
+        });
+    }
+
+    #[test]
+    fn a_site_first_led_to_by_a_save_isnt_loaded_until_the_player_reloads() {
+        let to = |site: &str| {
+            manifest(&format!(
+                "portals = [(target = \"place://{site}/x\", center = (0.0, 1.0, -3.0), size = (1.0, 2.0))]"
+            ))
+        };
+        let place = place_of("watch-sites", "", &[]);
+        save(&place, "place.con", &to("old.invalid"));
+        let mut app = standing_in(&place);
+        let held = |app: &App, site: &str| {
+            let address = Address::parse(&format!("place://{site}/y")).unwrap();
+            app.world().resource::<Held>().holds(&address)
+        };
+        assert!(!held(&app, "new.invalid"));
+        for _ in 0..2 {
+            let old = root(&app);
+            save(&place, "place.con", &(to("new.invalid") + "\n"));
+            until(&mut app, |app| root(app) != old);
+            assert!(held(&app, "new.invalid") && !held(&app, "old.invalid"));
+            let old = root(&app);
+            save(&place, "place.con", &to("new.invalid"));
+            until(&mut app, |app| root(app) != old);
+        }
+        run_until(&mut app, Vec3::ZERO, |app| {
+            app.world().resource::<Status>().reloading.is_none()
+        });
+        let fetched = app
+            .world_mut()
+            .query::<&Fetching>()
+            .iter(app.world())
+            .count();
+        assert_eq!(fetched, 0);
+        assert!(
+            !app.world()
+                .resource::<Failed>()
+                .contains(&Address::parse("place://new.invalid/x").unwrap())
+        );
+        reload_here(&mut app);
+        assert!(!held(&app, "new.invalid"));
     }
 
     #[test]
@@ -1697,6 +2373,7 @@ pub(crate) mod tests {
                     ..default()
                 }),
                 entry: None,
+                agent: false,
             });
             app.update();
             run_until_loaded(&mut app, &there);
@@ -1814,6 +2491,7 @@ pub(crate) mod tests {
                 ..default()
             }),
             entry: None,
+            agent: false,
         });
         run_until_loaded(&mut app, &museum);
         let feet = ticks(&mut app, 30);
@@ -2025,8 +2703,7 @@ pub(crate) mod tests {
             .unwrap()
             .replace("name = \"A\"", "name = \"B\"");
         std::fs::write(&file, edited).unwrap();
-        travel(&mut app, &folder);
-        app.update();
+        reload_here(&mut app);
         let new = loaded_as(&app);
         assert_eq!((old.1.as_str(), new.1.as_str()), ("A", "B"));
         assert!(app.world().get_entity(old.0).is_err());

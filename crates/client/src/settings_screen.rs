@@ -424,7 +424,7 @@ fn act(
                 screen.resetting = !screen.resetting;
             }
             EventKind::Activate if id == "drop_places" => {
-                drop_places.write(DropPlaces);
+                drop_places.write(DropPlaces::All);
             }
             EventKind::Activate => match id {
                 _ if key_buttons().any(|(.., button)| button == id) => {

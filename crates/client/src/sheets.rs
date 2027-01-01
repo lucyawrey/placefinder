@@ -8,7 +8,7 @@ use crate::bookmarks_screen::BookmarksScreenPlugin;
 use crate::labels::WorldText;
 use crate::menu::MenuOpen;
 use crate::nav::{self, Nav, change, find};
-use crate::places::Travel;
+use crate::places::{Status, Travel};
 use crate::portals::Portal;
 use crate::settings::ChatExpanded;
 use crate::settings_screen::SettingsScreenPlugin;
@@ -116,6 +116,7 @@ pub fn close(
     mut events: MessageReader<Event>,
     mut travels: MessageReader<Travel>,
     mut opened: MessageReader<OpenPortal>,
+    status: Res<Status>,
     sheets: Query<&UiRoot, With<Sheet>>,
     navs: Query<(&Drawn, &Suggestions), With<Nav>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -126,7 +127,7 @@ pub fn close(
         e.kind == EventKind::Activate
             && (sheets.get(e.root)).is_ok_and(|ui| ui.tree.element(e.element).id == "done")
     });
-    let went = travels.read().count() + opened.read().count() > 0;
+    let went = travels.read().filter(|t| !t.reloads(&status)).count() + opened.read().count() > 0;
     if !open.any() {
         return;
     }
