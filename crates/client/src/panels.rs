@@ -346,6 +346,7 @@ impl Panel {
     pub fn close(&mut self, pointer: &mut MessageWriter<PointerInput>) {
         self.let_go(pointer);
         self.open = false;
+        self.pulled = false;
     }
 }
 

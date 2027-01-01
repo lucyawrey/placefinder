@@ -2091,6 +2091,7 @@ fn act(
                             chats.change(id, |chat| chat.title = title.clone());
                         }
                     }
+                    focus.clear();
                 }
                 (EventKind::Activate, "name" | "folder") => {
                     if let Some(input) = drawn.entity(find(tree, &format!("{id}_input"))) {
@@ -2104,6 +2105,7 @@ fn act(
                         continue;
                     };
                     panel.choose(tree, folder);
+                    focus.clear();
                 }
                 (EventKind::Activate, "work_here") => {
                     if let Some(folder) = place_folder(&status) {
@@ -3290,12 +3292,56 @@ mod tests {
     }
 
     #[test]
+    fn in_a_headset_a_real_keyboards_enter_ends_renaming() {
+        let mut app = chatting_in_vr();
+        app.insert_resource(TimeUpdateStrategy::Automatic);
+        say(&mut app, "hello");
+        run_until(&mut app, |panel| !panel.working);
+        let input = find(&panel(&mut app).1.tree, "name_input");
+        let renaming = |app: &mut App| !panel(app).1.tree.element(input).hidden;
+        press(&mut app, "name");
+        assert!(renaming(&mut app));
+        send(&mut app, input, EventKind::Submit("Mine".into()));
+        assert!(!renaming(&mut app));
+        assert_eq!(listed(&mut app), ["Mine"]);
+    }
+
+    #[test]
+    fn the_headsets_menu_has_no_chat_while_its_off() {
+        let mut app = vr::at_with("", add_chat);
+        // Noclip only shows while flying.
+        crate::vr_ui::tests::press::<PanelMenu>(&mut app, "fly");
+        for on in [true, false] {
+            app.insert_resource(ChatOn(on));
+            (0..3).for_each(|_| app.update());
+            let mut menus = app
+                .world_mut()
+                .query_filtered::<(&UiRoot, &Drawn), With<PanelMenu>>();
+            let (ui, drawn) = menus.single(app.world()).unwrap();
+            assert_eq!(ui.tree.element(find(&ui.tree, "chat")).hidden, !on);
+            let [fly, noclip] = ["fly", "noclip_room"].map(|id| {
+                let entity = drawn.entity(find(&ui.tree, id)).unwrap();
+                app.world()
+                    .get::<UiGlobalTransform>(entity)
+                    .unwrap()
+                    .translation
+                    .x
+            });
+            assert!((fly - noclip).abs() <= 1.0, "{fly} {noclip}");
+        }
+    }
+
+    #[test]
     fn in_a_headset_the_chat_stays_open_while_the_agent_acts_and_a_trigger_takes_over() {
         let mut app = chatting_in_vr();
         app.insert_resource(TimeUpdateStrategy::Automatic);
         let go = json!({ "look_at": [0, 1, -5] });
-        assert!(uses(&mut app, "move_player", go.clone(), true).0);
-        assert!(!uses(&mut app, "move_player", go.clone(), true).0);
+        // It may act, but nothing moves someone in a headset.
+        let refused = Text::mcp_headset.get().to_string();
+        let moved = uses(&mut app, "move_player", go.clone(), true);
+        assert_eq!(moved, (true, refused.clone()));
+        let moved = uses(&mut app, "move_player", go.clone(), true);
+        assert_eq!(moved, (false, refused));
         assert!(app.world().resource::<OpenSheet>().is(Sheet::Chat));
 
         say(&mut app, &format!("use move_player {go}"));
