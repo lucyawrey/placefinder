@@ -4,7 +4,3 @@ resolver = "3"
 
 [profile.release]
 strip = true
-
-# Unoptimized dependencies make the tests slow.
-[profile.test.package."*"]
-opt-level = 1
