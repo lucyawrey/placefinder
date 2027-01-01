@@ -213,6 +213,7 @@ pub fn spawn(surfaces: &mut SurfaceSpawner) -> Surface {
             Node {
                 width: percent(100),
                 height: percent(100),
+                display: Display::None,
                 ..default()
             },
             UiRoot {
@@ -266,7 +267,7 @@ fn feel(
 
 /// Opens the keyboard while the input that was pressed has the focus and shows, and closes it.
 pub fn show(
-    keyboard: Single<(&mut UiRoot, &mut Keyboard, &Drawn)>,
+    keyboard: Single<(&mut UiRoot, &mut Node, &mut Keyboard, &Drawn)>,
     mut panel: ResMut<Panel>,
     focus: Res<InputFocus>,
     inputs: Query<&InheritedVisibility, With<EditableText>>,
@@ -277,13 +278,17 @@ pub fn show(
     mut send: MessageWriter<KeyboardInput>,
     mut commands: Commands,
 ) {
-    let (mut ui, mut keyboard, drawn) = keyboard.into_inner();
+    let (mut ui, mut node, mut keyboard, drawn) = keyboard.into_inner();
     let input = keyboard.input.filter(|_| panel.open);
     let typing = input.is_some_and(|input| {
         focus.get() == Some(input) && inputs.get(input).is_ok_and(|shows| shows.get())
     });
     if typing != panel.typing {
         panel.typing = typing;
+        node.display = match typing {
+            true => Display::Flex,
+            false => Display::None,
+        };
         if let Ok(mut camera) = cameras.get_mut(panel.keyboard.camera) {
             camera.is_active = typing;
         }
