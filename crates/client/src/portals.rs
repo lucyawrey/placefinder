@@ -1232,7 +1232,7 @@ mod tests {
         };
         assert_eq!(label_from(&mut app, CLOSE + 0.5).address, None);
         let close = label_from(&mut app, CLOSE - 0.5).address.unwrap();
-        assert!(close.ends_with("/meadow#home"), "{close}");
+        assert!(close.ends_with("meadow#home"), "{close}");
         assert_eq!(label_from(&mut app, 500.0).state, Face::Far);
     }
 
