@@ -231,10 +231,11 @@ fn describe(shown: Shown) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use place::Address;
+
     use super::*;
     use crate::mcp::tests::{call, load, mcp_app, text};
-    use crate::places::Status;
-    use crate::places::tests::{current, example};
+    use crate::places::tests::{current, example, run_until_loaded};
 
     /// The element of this role with these words.
     fn find(app: &mut App, port: u16, role: &str, words: &str) -> Value {
@@ -257,15 +258,8 @@ mod tests {
 
     /// Runs the app until the travel it's on ends and the top bar shows that, a frame later.
     fn finish(app: &mut App) {
-        for _ in 0..4000 {
-            if app.world().resource::<Status>().loading.is_none() {
-                app.update();
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            app.update();
-        }
-        panic!("the travel didn't end");
+        run_until_loaded(app);
+        app.update();
     }
 
     #[test]
@@ -307,7 +301,9 @@ mod tests {
             let hit = press(&mut app, port, "Link", "meadow");
             assert_eq!(hit["words"], "meadow", "{hit}");
             finish(&mut app);
-            assert_eq!(current(&app), format!("{}#home", example("meadow")));
+            let here = Address::parse(&example("ui-test")).unwrap();
+            let there = here.resolve("../meadow#home").unwrap();
+            assert_eq!(current(&app), there.to_string());
         }
     }
 

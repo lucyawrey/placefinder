@@ -2871,8 +2871,8 @@ fn follow(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::OnceLock;
-    use std::time::{Duration, Instant};
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
 
     use bevy::ecs::system::RunSystemOnce;
     use bevy::input::keyboard::Key;
@@ -2891,6 +2891,7 @@ mod tests {
     use crate::places::tests::{example, press_and_release, run_until_solid, tap, travel};
     use crate::top_bar::{BOTTOM, Over, TopBar};
     use crate::vr_ui::PanelMenu;
+    use crate::waiting::{run_for, until};
 
     fn add_chat(app: &mut App) {
         app.insert_resource(Agent {
@@ -2994,13 +2995,9 @@ mod tests {
         said
     }
 
+    #[track_caller]
     fn run_until(app: &mut App, done: impl Fn(&Panel) -> bool) {
-        let start = Instant::now();
-        while !done(panel(app).3) {
-            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
-            std::thread::sleep(Duration::from_millis(5));
-            app.update();
-        }
+        until(app, |app| done(panel(app).3));
     }
 
     #[test]
@@ -3440,7 +3437,9 @@ mod tests {
     #[test]
     fn someone_without_the_agent_installs_it_and_their_saved_chat_opens() {
         static SOURCE: OnceLock<Source> = OnceLock::new();
-        SOURCE.get_or_init(|| install::tests::source("panel"));
+        static HELD: Mutex<()> = Mutex::new(());
+        SOURCE
+            .get_or_init(|| install::tests::served("panel", install::tests::Answers::After(&HELD)));
         fn missing() -> Option<Source> {
             let source = SOURCE.get().unwrap();
             let installed = std::fs::read_dir(&source.folder).unwrap().next().is_some();
@@ -3475,8 +3474,10 @@ mod tests {
         };
         assert_eq!(shown(&mut app), ["sign_in", "install"]);
 
+        let held = HELD.lock().unwrap();
         press(&mut app, "install");
         assert!(panel(&mut app).3.install.is_some());
+        drop(held);
         run_until(&mut app, |panel| panel.offer.is_none() && !panel.loading);
         app.update();
         assert_eq!(shown(&mut app), ["talk", "typing"]);
@@ -3851,14 +3852,6 @@ mod tests {
         let (expanded, at) = place(&app);
         assert!(expanded < height * 0.9, "{height} {expanded}");
         assert!((at - 0.4).abs() < 0.01, "{at}");
-    }
-
-    fn run_for(app: &mut App, time: Duration) {
-        let start = Instant::now();
-        while start.elapsed() < time {
-            std::thread::sleep(Duration::from_millis(5));
-            app.update();
-        }
     }
 
     #[test]

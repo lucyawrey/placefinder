@@ -208,7 +208,7 @@ mod tests {
         let address = &app.world().resource::<History>().entries[entry].address;
         let go = Travel::step(address, entry);
         app.world_mut().write_message(go);
-        run_until_loaded(app, "an entry in history");
+        run_until_loaded(app);
     }
 
     fn feet(app: &mut App) -> Vec3 {

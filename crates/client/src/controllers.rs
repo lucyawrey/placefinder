@@ -164,26 +164,21 @@ fn light(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use crate::waiting::wait_for;
 
     /// Waits until the hand's model shows, and gives the names of its parts.
     fn parts(app: &mut App) -> Vec<String> {
-        let start = Instant::now();
-        loop {
+        wait_for(|| {
             app.update();
             let mut meshes = app
                 .world_mut()
                 .query_filtered::<&ChildOf, (With<Reaches>, With<Mesh3d>)>();
             let parts: Vec<Entity> = meshes.iter(app.world()).map(ChildOf::parent).collect();
-            if !parts.is_empty() {
-                let names = parts
-                    .iter()
-                    .filter_map(|part| app.world().get::<Name>(*part));
-                return names.map(Name::to_string).collect();
-            }
-            assert!(start.elapsed() < Duration::from_secs(20), "no model");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+            let names = parts
+                .iter()
+                .filter_map(|part| app.world().get::<Name>(*part));
+            (!parts.is_empty()).then(|| names.map(Name::to_string).collect())
+        })
     }
 
     #[test]

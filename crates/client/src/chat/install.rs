@@ -46,9 +46,6 @@ const ARCHIVE: Option<(&str, u64, &str)> = if cfg!(all(
     None
 };
 
-/// How long the network may say nothing.
-const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
-
 /// What to download, and the folder to keep it in.
 #[derive(Clone)]
 pub struct Source {
@@ -57,6 +54,8 @@ pub struct Source {
     pub size: u64,
     pub sha256: String,
     pub folder: PathBuf,
+    /// How long the network may say nothing.
+    pub patience: Duration,
 }
 
 /// `None` if there's no release for this system.
@@ -68,6 +67,7 @@ pub fn source() -> Option<Source> {
         size,
         sha256: sha256.into(),
         folder: folder()?,
+        patience: Duration::from_secs(30),
     })
 }
 
@@ -162,9 +162,9 @@ fn fetch(source: &Source, progress: &Progress, partial: &Path) -> io::Result<()>
     fs::create_dir_all(partial)?;
     let archive = partial.join("archive");
     let config = ureq::Agent::config_builder()
-        .timeout_resolve(Some(PATIENCE))
-        .timeout_connect(Some(PATIENCE))
-        .timeout_per_read(Some(PATIENCE))
+        .timeout_resolve(Some(source.patience))
+        .timeout_connect(Some(source.patience))
+        .timeout_per_read(Some(source.patience))
         .build();
     let response = ureq::Agent::new_with_config(config).get(&source.url).call();
     let mut from = response
@@ -297,12 +297,17 @@ fn clean_in(folder: &Path) {
 pub mod tests {
     use std::net::TcpListener;
 
+    use std::sync::Mutex;
+
     use super::*;
+    use crate::waiting::wait_for;
 
     /// How the server answers.
-    #[derive(Clone, Copy, PartialEq)]
-    enum Answers {
+    #[derive(Clone, Copy)]
+    pub enum Answers {
         Whole,
+        /// Once nobody holds this.
+        After(&'static Mutex<()>),
         Damaged,
         Missing,
         /// It sends half, and then nothing.
@@ -310,11 +315,11 @@ pub mod tests {
     }
 
     /// An empty folder, and an archive with an adapter in it on a server on this computer.
-    pub fn source(name: &str) -> Source {
+    fn source(name: &str) -> Source {
         served(name, Answers::Whole)
     }
 
-    fn served(name: &str, answers: Answers) -> Source {
+    pub fn served(name: &str, answers: Answers) -> Source {
         let name = format!("placefinder-install-{name}-{}", std::process::id());
         let folder = std::env::temp_dir().join(name);
         _ = fs::remove_dir_all(&folder);
@@ -349,16 +354,24 @@ pub mod tests {
             size: bytes.len() as u64,
             sha256: sha256.iter().map(|b| format!("{b:02x}")).collect(),
             folder,
+            patience: Duration::from_secs(if matches!(answers, Answers::Stalls) {
+                1
+            } else {
+                120
+            }),
         };
         let server = TcpListener::bind("127.0.0.1:0").unwrap();
         let source = source(format!("http://{}/", server.local_addr().unwrap()));
-        if answers == Answers::Damaged {
+        if matches!(answers, Answers::Damaged) {
             bytes[0] ^= 1;
         }
         std::thread::spawn(move || {
             let mut open = Vec::new();
             for mut stream in server.incoming().flatten() {
                 _ = stream.read(&mut [0; 4096]);
+                if let Answers::After(held) = answers {
+                    drop(held.lock());
+                }
                 let status = match answers {
                     Answers::Missing => "404 Not Found",
                     _ => "200 OK",
@@ -380,14 +393,7 @@ pub mod tests {
     }
 
     fn wait(install: &mut Install) -> io::Result<()> {
-        let start = Instant::now();
-        loop {
-            if let Some(ended) = install.poll() {
-                return ended;
-            }
-            assert!(start.elapsed() < Duration::from_secs(10), "timed out");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        wait_for(|| install.poll())
     }
 
     fn files(folder: &Path) -> Vec<String> {

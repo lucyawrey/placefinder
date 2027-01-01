@@ -1203,7 +1203,6 @@ fn fail(
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
-    use std::time::Instant;
 
     use bevy::asset::AssetMetaCheck;
     use bevy::ecs::system::RunSystemOnce;
@@ -1220,6 +1219,7 @@ pub(crate) mod tests {
     use crate::loading::Loading;
     use crate::player::{Collision, Mode, Movement, Solids};
     use crate::ready::Ready;
+    use crate::waiting::until;
 
     /// The client's Place loading with no window or GPU.
     pub(crate) fn app() -> App {
@@ -1262,10 +1262,16 @@ pub(crate) mod tests {
         app
     }
 
+    /// One of the Places kept for tests, or else of the repo's own.
     pub(crate) fn example(name: &str) -> String {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../places");
-        let path = dir.join(name).display().to_string();
-        Address::parse(&path).unwrap().to_string()
+        let client = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut path = client.join("test-places").join(name);
+        if !path.exists() {
+            path = client.join("../../places").join(name);
+        }
+        Address::parse(&path.display().to_string())
+            .unwrap()
+            .to_string()
     }
 
     /// A Place folder in a temp dir holding the given files.
@@ -1282,23 +1288,18 @@ pub(crate) mod tests {
     }
 
     /// Travels to `target` and runs the app until the load finishes.
+    #[track_caller]
     pub(crate) fn travel(app: &mut App, target: &str) {
         app.world_mut().write_message(Travel::to(target));
-        run_until_loaded(app, target);
+        run_until_loaded(app);
     }
 
-    pub(crate) fn run_until_loaded(app: &mut App, target: &str) {
+    #[track_caller]
+    pub(crate) fn run_until_loaded(app: &mut App) {
         app.update();
-        let start = Instant::now();
-        while app.world().resource::<Status>().loading.is_some() {
-            assert!(
-                start.elapsed() < Duration::from_secs(20),
-                "{target} didn't load: {:?}",
-                app.world().resource::<Status>().error
-            );
-            std::thread::sleep(Duration::from_millis(5));
-            app.update();
-        }
+        until(app, |app| {
+            app.world().resource::<Status>().loading.is_none()
+        });
     }
 
     pub(crate) fn current(app: &App) -> String {
@@ -1314,6 +1315,27 @@ pub(crate) mod tests {
             assert_eq!(app.world().resource::<Status>().error, None);
             assert_eq!(current(&app), example(name));
         }
+    }
+
+    #[test]
+    fn every_place_in_the_repo_loads() {
+        let mut app = app();
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../places")];
+        let mut places = 0;
+        while let Some(folder) = folders.pop() {
+            let files = std::fs::read_dir(&folder).unwrap().map(|f| f.unwrap());
+            folders.extend(files.map(|f| f.path()).filter(|path| path.is_dir()));
+            if ["place.con", "place.json"]
+                .iter()
+                .any(|file| folder.join(file).exists())
+            {
+                travel(&mut app, folder.to_str().unwrap());
+                let error = &app.world().resource::<Status>().error;
+                assert_eq!(*error, None, "{}", folder.display());
+                places += 1;
+            }
+        }
+        assert!(places > 1);
     }
 
     pub(crate) fn count<C: Component>(app: &mut App) -> usize {
@@ -1368,15 +1390,9 @@ pub(crate) mod tests {
             target: "../meadow".into(),
         });
         app.update();
-        let start = Instant::now();
-        while current(&app) != example("meadow") {
-            assert!(
-                start.elapsed() < Duration::from_secs(20),
-                "the link didn't travel"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-            app.update();
-        }
+        let here = Address::parse(&example("ui-test")).unwrap();
+        let there = here.resolve("../meadow").unwrap().to_string();
+        until(&mut app, |app| current(app) == there);
     }
 
     #[test]
@@ -1514,14 +1530,15 @@ pub(crate) mod tests {
     }
 
     /// Runs the app until `done`, standing the player at `feet` each frame.
+    #[track_caller]
     pub(crate) fn run_until(app: &mut App, feet: Vec3, mut done: impl FnMut(&mut App) -> bool) {
-        let start = Instant::now();
-        while !done(app) {
-            assert!(start.elapsed() < Duration::from_secs(20), "timed out");
-            stand(app, feet);
-            std::thread::sleep(Duration::from_millis(5));
-            app.update();
-        }
+        until(app, |app| {
+            let done = done(app);
+            if !done {
+                stand(app, feet);
+            }
+            done
+        });
     }
 
     /// Sets how near a Portal without its own distance loads.
@@ -1546,6 +1563,7 @@ pub(crate) mod tests {
     #[test]
     fn walking_toward_a_portal_loads_its_destination_and_walking_away_drops_it() {
         let mut app = walking_app();
+        load_within(&mut app, 10.0);
         travel(&mut app, &example(""));
         for _ in 0..10 {
             app.update();
@@ -1595,16 +1613,7 @@ pub(crate) mod tests {
         });
     }
 
-    fn until(app: &mut App, mut done: impl FnMut(&mut App) -> bool) {
-        let start = Instant::now();
-        while !done(app) {
-            assert!(start.elapsed() < Duration::from_secs(20), "timed out");
-            std::thread::sleep(Duration::from_millis(5));
-            app.update();
-        }
-    }
-
-    type Block = [[f32; 3]; 2];
+    pub(crate) type Block = [[f32; 3]; 2];
     const FLOOR: Block = [[-20.0, -1.0, -20.0], [20.0, 0.0, 20.0]];
 
     /// A scene of solid blocks, each between two corners.
@@ -1654,7 +1663,7 @@ pub(crate) mod tests {
     }
 
     /// A Place of blocks on a floor.
-    fn place_of(name: &str, more: &str, others: &[Block]) -> String {
+    pub(crate) fn place_of(name: &str, more: &str, others: &[Block]) -> String {
         let scene = blocks(&[&[FLOOR], others].concat());
         temp_place(name, &[("place.con", &manifest(more)), ("s.gltf", &scene)])
     }
@@ -2026,7 +2035,7 @@ pub(crate) mod tests {
             portal(&missing, 3.0)
         );
         let from = temp_place("look-from", &[("place.con", &from)]);
-        let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../places/meadow/scene.glb");
+        let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-places/meadow/scene.glb");
         std::fs::copy(scene, Path::new(&from).join("scene.glb")).unwrap();
 
         /// The UI-only Place's Portal, then the missing one's.
@@ -2065,16 +2074,14 @@ pub(crate) mod tests {
         let mut app = walking_app();
         travel(&mut app, &example(""));
         let home = loaded(&mut app, "");
-        // Home's Portal to Clearcoat faces +X, more than the unload distance from Clearcoat's own.
-        let [before, past] = [-7.9, -8.1].map(|x| Vec3::new(x, 0.0, -1.0));
-        run_until(&mut app, before, |app| {
-            loaded(app, "materials/clearcoat").is_some()
-        });
+        // Home's Portal to Far is at 8, more than the unload distance from Far's own.
+        let [before, past] = [7.9, 8.1].map(|x| Vec3::new(x, 0.0, 8.0));
+        run_until(&mut app, before, |app| loaded(app, "far").is_some());
         for feet in [before, past] {
             stand(&mut app, feet);
             app.update();
         }
-        assert!(current(&app).ends_with("clearcoat#home"));
+        assert!(current(&app).ends_with("far#home"));
         app.update();
         assert_eq!(loaded(&mut app, ""), home);
     }
@@ -2083,26 +2090,20 @@ pub(crate) mod tests {
     fn the_slightest_step_back_through_a_portal_crosses_again() {
         let mut app = walking_app();
         travel(&mut app, &example(""));
-        // Home's Portal to Clearcoat is at -8 and faces +X.
-        let [before, at] = [-7.9, -8.0].map(|x| Vec3::new(x, 0.0, -1.0));
-        run_until(&mut app, before, |app| {
-            loaded(app, "materials/clearcoat").is_some()
-        });
+        // Home's Portal to Far is at 8 and faces -X.
+        let [before, at] = [7.9, 8.0].map(|x| Vec3::new(x, 0.0, 8.0));
+        run_until(&mut app, before, |app| loaded(app, "far").is_some());
         for feet in [before, at] {
             stand(&mut app, feet);
             app.update();
         }
-        assert!(current(&app).ends_with("clearcoat#home"));
-        // Clearcoat's own is at 19.78 and faces -Z.
+        assert!(current(&app).ends_with("far#home"));
+        // Far's own is at 19.78 and faces -Z.
         let arrived = player(&mut app).1;
         assert!(arrived.z < 19.78, "{arrived}");
         stand(&mut app, arrived.with_z(19.781));
         app.update();
-        assert!(
-            !current(&app).contains("clearcoat#home"),
-            "{}",
-            current(&app)
-        );
+        assert!(!current(&app).contains("far#home"), "{}", current(&app));
     }
 
     #[test]
@@ -2111,17 +2112,15 @@ pub(crate) mod tests {
         travel(&mut app, &example(""));
         let mut eyes =
             (app.world_mut()).query_filtered::<&mut Transform, With<crate::player::Eye>>();
-        // Home's Portal to Clearcoat is at -8 and faces +X.
-        eyes.single_mut(app.world_mut()).unwrap().translation.x = -0.2;
-        let [before, past] = [-7.7, -7.9].map(|x| Vec3::new(x, 0.0, -1.0));
-        run_until(&mut app, before, |app| {
-            loaded(app, "materials/clearcoat").is_some()
-        });
+        // Home's Portal to Far is at 8 and faces -X.
+        eyes.single_mut(app.world_mut()).unwrap().translation.x = 0.2;
+        let [before, past] = [7.7, 7.9].map(|x| Vec3::new(x, 0.0, 8.0));
+        run_until(&mut app, before, |app| loaded(app, "far").is_some());
         for feet in [before, past] {
             stand(&mut app, feet);
             app.update();
         }
-        assert!(current(&app).ends_with("clearcoat#home"));
+        assert!(current(&app).ends_with("far#home"));
         let place = app
             .world()
             .resource::<Status>()
@@ -2182,7 +2181,7 @@ pub(crate) mod tests {
             "version = \"0.6.0\"\nname = \"A\"\nscene = \"scene.glb\"\n{place}\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [(target = {meadow:?}, center = (0.0, 1.0, -3.0), size = (1.5, 2.0){portal})]"
         );
         let folder = temp_place(name, &[("place.con", &manifest)]);
-        let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../places/meadow/scene.glb");
+        let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-places/meadow/scene.glb");
         std::fs::copy(scene, Path::new(&folder).join("scene.glb")).unwrap();
         folder
     }
@@ -2227,13 +2226,11 @@ pub(crate) mod tests {
     }
 
     /// Runs the app until the current Place's collision world is built.
+    #[track_caller]
     pub(crate) fn run_until_solid(app: &mut App) {
-        let start = Instant::now();
-        while !matches!(app.world().resource::<Collision>(), Collision::Built(_)) {
-            assert!(start.elapsed() < Duration::from_secs(20), "timed out");
-            std::thread::sleep(Duration::from_millis(5));
-            app.update();
-        }
+        until(app, |app| {
+            matches!(app.world().resource::<Collision>(), Collision::Built(_))
+        });
     }
 
     /// Runs `ticks` ticks of the player's movement, one a frame, once there's ground to walk on.
@@ -2429,7 +2426,7 @@ pub(crate) mod tests {
                 agent: false,
             });
             app.update();
-            run_until_loaded(&mut app, &there);
+            run_until_loaded(&mut app);
             let (mode, _) = player(&mut app);
             (mode, ticks(&mut app, 1)[0].y)
         };
@@ -2546,7 +2543,7 @@ pub(crate) mod tests {
             entry: None,
             agent: false,
         });
-        run_until_loaded(&mut app, &museum);
+        run_until_loaded(&mut app);
         let feet = ticks(&mut app, 30);
         assert!(feet.iter().all(|f| f.y <= 1.0), "{feet:?}");
         assert!(feet[29].y < 0.1, "{feet:?}");
@@ -2793,7 +2790,13 @@ pub(crate) mod tests {
         let mut app = walking_app();
         load_within(&mut app, 10.0);
         travel(&mut app, &example(""));
-        run_until(&mut app, FAR_AWAY, |app| loaded(app, "meadow").is_none());
+        let loading = |app: &mut App| {
+            let mut fetching = app.world_mut().query::<&Fetching>();
+            fetching.iter(app.world()).count()
+        };
+        run_until(&mut app, FAR_AWAY, |app| {
+            loading(app) == 0 && loaded(app, "meadow").is_none() && loaded(app, "far").is_none()
+        });
         let root = app
             .world()
             .resource::<Status>()
@@ -2803,19 +2806,15 @@ pub(crate) mod tests {
             .root;
         let mut portals = app.world_mut().query::<(&mut Portal, &ChildOf)>();
         for (mut portal, parent) in portals.iter_mut(app.world_mut()) {
-            if parent.parent() == root && portal.target.contains("volume") {
+            if parent.parent() == root && portal.target.contains("far") {
                 portal.load_distance = Some(f32::INFINITY);
             }
         }
-        let loading = |app: &mut App| {
-            let mut fetching = app.world_mut().query::<&Fetching>();
-            fetching.iter(app.world()).count()
-        };
         // A load that never ends.
-        let volume = Address::parse(&example("materials/volume")).unwrap();
+        let far = Address::parse(&example("far")).unwrap();
         app.world_mut().spawn(Fetching {
             task: AsyncComputeTaskPool::get().spawn(std::future::pending()),
-            address: volume,
+            address: far,
             purpose: Purpose::Prefetch,
         });
         stand(&mut app, FAR_AWAY);
@@ -2861,11 +2860,9 @@ pub(crate) mod tests {
         assert!(!up(&app));
         app.world_mut()
             .write_message(Travel::to(temp_place("loading-missing", &[])));
-        let start = Instant::now();
-        while app.world().resource::<Status>().error.is_none() {
-            assert!(start.elapsed() < Duration::from_secs(20), "timed out");
-            app.update();
-        }
+        until(&mut app, |app| {
+            app.world().resource::<Status>().error.is_some()
+        });
         app.update();
         assert!(!up(&app));
     }

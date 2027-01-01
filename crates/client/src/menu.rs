@@ -384,7 +384,7 @@ pub(crate) mod tests {
         assert_eq!(state(&mut app), (false, true, false));
         let there = example("meadow");
         app.world_mut().write_message(Travel::to(there.clone()));
-        run_until_loaded(&mut app, &there);
+        run_until_loaded(&mut app);
         (0..3).for_each(|_| app.update());
         assert_eq!(state(&mut app), (true, false, false));
     }

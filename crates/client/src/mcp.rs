@@ -46,7 +46,7 @@ use screenshot::View;
 
 pub const PORT: u16 = 7414;
 const KEPT_LINES: usize = 1000;
-const TIMEOUT: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 120 } else { 30 });
 
 /// Serves the developer MCP on `127.0.0.1` while `Server` is on.
 pub struct McpPlugin {
@@ -760,7 +760,6 @@ pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::net::TcpStream;
     use std::sync::OnceLock;
-    use std::time::Instant;
 
     use bevy::log::tracing_subscriber::Registry;
     use bevy::log::tracing_subscriber::filter::Targets;
@@ -777,6 +776,7 @@ pub(crate) mod tests {
         NoneReady, add_walking, app_with, current, example, load_within, run_until_loaded,
     };
     use crate::top_bar::TopBarPlugin;
+    use crate::waiting::until;
 
     /// The test app with the MCP on a free port, keeping logs in the one global subscriber a
     /// test binary can have.
@@ -841,13 +841,13 @@ pub(crate) mod tests {
         response: JoinHandle<String>,
         mut each_frame: impl FnMut(&mut App),
     ) -> String {
-        let start = Instant::now();
-        while !response.is_finished() {
-            assert!(start.elapsed() < Duration::from_secs(40), "no response");
-            each_frame(app);
-            app.update();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until(app, |app| {
+            let done = response.is_finished();
+            if !done {
+                each_frame(app);
+            }
+            done
+        });
         response.join().unwrap()
     }
 
@@ -883,7 +883,7 @@ pub(crate) mod tests {
 
     /// Goes there once nothing else is loading.
     pub(crate) fn load(app: &mut App, port: u16, name: &str) {
-        run_until_loaded(app, name);
+        run_until_loaded(app);
         let loaded = call(app, port, "load_place", json!({ "address": example(name) }));
         assert_eq!(loaded["isError"], false, "{loaded}");
     }
