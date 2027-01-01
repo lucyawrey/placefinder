@@ -396,6 +396,7 @@ pub fn press(
     time: Res<Time<Real>>,
     mut focus: ResMut<InputFocus>,
     mut send: MessageWriter<KeyboardInput>,
+    mut commands: Commands,
 ) {
     let (root, mut keyboard, drawn) = keyboard.into_inner();
     let now = time.elapsed();
@@ -427,7 +428,15 @@ pub fn press(
                 };
                 keyboard.set_shift(to, *window, &mut send);
             }
-            '⇄' => keyboard.symbols = !keyboard.symbols,
+            '⇄' => {
+                keyboard.symbols = !keyboard.symbols;
+                // The page that hides never sees its keys let go, and a pressed one ignores its
+                // next press.
+                let keys = keyboard.keys.iter().filter_map(|(id, _)| drawn.entity(*id));
+                for key in keys {
+                    commands.entity(key).remove::<Pressed>();
+                }
+            }
             '⌄' => focus.clear(),
             _ => {
                 if key == '⎘' {
@@ -691,6 +700,22 @@ mod tests {
         let left = typed(&app);
         assert!(left.len() < 5, "{left}");
         std::thread::sleep(REPEATS_EVERY);
+        (0..2).for_each(|_| app.update());
+        assert_eq!(typed(&app), left);
+    }
+
+    #[test]
+    fn turning_to_the_symbols_leaves_no_key_pressed() {
+        let mut app = at_address();
+        tap(&mut app, "⇄#⇄ab⇄!⇄cdef");
+        assert_eq!(typed(&app), "#ab!cdef");
+        let back = key(&mut app, '⌫');
+        hold(&mut app, LEFT, (back, true, false));
+        let turn = key(&mut app, '⇄');
+        pull(&mut app, RIGHT, turn);
+        hold(&mut app, LEFT, (back, false, false));
+        let left = typed(&app);
+        std::thread::sleep(REPEATS_AFTER);
         (0..2).for_each(|_| app.update());
         assert_eq!(typed(&app), left);
     }
