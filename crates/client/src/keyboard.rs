@@ -302,7 +302,7 @@ pub fn show(
             }
         }
         if !typing {
-            panel.let_go(&mut pointer);
+            panel.let_go_keys(&mut pointer);
             keyboard.set_shift(Shift::Off, *window, &mut send);
             keyboard.input = None;
             keyboard.symbols = false;
@@ -718,6 +718,17 @@ mod tests {
         std::thread::sleep(REPEATS_AFTER);
         (0..2).for_each(|_| app.update());
         assert_eq!(typed(&app), left);
+    }
+
+    #[test]
+    fn a_press_beside_it_closes_it_and_still_acts_on_letting_go() {
+        let mut app = at_address();
+        let settings = element::<PanelMenu>(&mut app, "settings");
+        for (held, sheet) in [(true, false), (false, true)] {
+            hold(&mut app, RIGHT, (settings, held, false));
+            assert!(!typing(&app));
+            assert_eq!(app.world().resource::<Panel>().sheet, sheet);
+        }
     }
 
     #[derive(Resource, Default)]

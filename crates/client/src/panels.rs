@@ -309,6 +309,16 @@ impl Panel {
         }
     }
 
+    /// Does the same for hands on the keyboard, as it closes.
+    pub fn let_go_keys(&mut self, pointer: &mut MessageWriter<PointerInput>) {
+        for hand in 0..2 {
+            if matches!(self.lasers[hand].at, Some((Target::Keyboard, _))) {
+                self.release(hand, pointer);
+                self.point(hand, None, pointer);
+            }
+        }
+    }
+
     /// Scrolls at a hand's laser, if it's on the panel, by a stick's push, from -1 to 1, over
     /// `seconds`.
     pub fn scroll(
