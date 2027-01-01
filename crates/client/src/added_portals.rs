@@ -445,7 +445,11 @@ mod tests {
 
     /// A floor at 0, 10 m to each side, and walls as tall as a room from one corner to another.
     fn walled(walls: &[[Vec2; 2]]) -> World {
-        let quad = |[a, b, c, d]: [Vec3; 4]| (vec![a, b, c, d], vec![[0, 1, 2], [0, 2, 3]]);
+        let quad = |corners: [Vec3; 4]| motor::Solid {
+            points: corners.to_vec(),
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            exact: false,
+        };
         let floor = [(-10.0, -10.0), (-10.0, 10.0), (10.0, 10.0), (10.0, -10.0)];
         let walls = walls.iter().map(|[a, b]| {
             let corner = |at: &Vec2, y| Vec3::new(at.x, y, at.y);

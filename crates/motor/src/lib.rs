@@ -55,6 +55,14 @@ impl Settings {
     }
 }
 
+/// One mesh to collide with, in world space.
+pub struct Solid {
+    pub points: Vec<Vec3>,
+    pub triangles: Vec<[u32; 3]>,
+    /// Keeps the triangles even of a small, dense mesh.
+    pub exact: bool,
+}
+
 /// What the player collides with, in world space: triangles, and convex hulls standing in for
 /// small, dense meshes.
 pub struct World {
@@ -63,18 +71,18 @@ pub struct World {
 }
 
 impl World {
-    /// Takes each mesh's points and triangles.
-    pub fn new(meshes: impl IntoIterator<Item = (Vec<Vec3>, Vec<[u32; 3]>)>) -> World {
+    pub fn new(solids: impl IntoIterator<Item = Solid>) -> World {
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
         let mut hulls = Vec::new();
-        for (points, mesh) in meshes {
-            match hull(&points, mesh.len()) {
+        for solid in solids {
+            let simple = (!solid.exact).then(|| hull(&solid.points, solid.triangles.len()));
+            match simple.flatten() {
                 Some(hull) => hulls.push((Pose::IDENTITY, hull)),
                 None => {
                     let first = vertices.len() as u32;
-                    vertices.extend(points);
-                    triangles.extend(mesh.into_iter().map(|t| t.map(|i| first + i)));
+                    vertices.extend(solid.points);
+                    triangles.extend(solid.triangles.into_iter().map(|t| t.map(|i| first + i)));
                 }
             }
         }

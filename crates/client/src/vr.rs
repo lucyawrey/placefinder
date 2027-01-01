@@ -696,7 +696,11 @@ fn room_world() -> motor::World {
     let corners = [(-1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (1.0, -1.0)];
     let points = corners.map(|(x, z)| Vec3::new(x, 0.0, z) * ROOM).to_vec();
     // Counter-clockwise from above, so the floor faces up.
-    motor::World::new([(points, vec![[0, 1, 2], [0, 2, 3]])])
+    motor::World::new([motor::Solid {
+        points,
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+        exact: false,
+    }])
 }
 
 fn recenter(

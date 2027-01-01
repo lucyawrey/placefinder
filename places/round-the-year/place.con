@@ -1,6 +1,15 @@
-version = "0.5.0"
+version = "0.6.0"
 name = "Round the Year"
 scene = "scene.glb"
+parts = [
+    (name = "leaves*", solid = None)
+    (name = "branches*", solid = None)
+    (name = "grass*", solid = None)
+    (name = "bits*", solid = None)
+    (name = "far*", solid = None)
+    (name = "sky*", solid = None)
+    (name = "edge*", visible = false)
+]
 sky = Sky.None
 capture_mouse = true
 spawn = (portal = "home")
