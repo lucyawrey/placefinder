@@ -60,6 +60,10 @@ use tools::Act;
 
 pub struct ChatPlugin;
 
+/// The agent's name for the saved chat to open once the app has started.
+#[derive(Resource, Default)]
+pub struct Reopen(pub Option<String>);
+
 impl Plugin for ChatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Agent>()
@@ -68,11 +72,13 @@ impl Plugin for ChatPlugin {
             .init_resource::<Saving>()
             .init_resource::<ChatOn>()
             .init_resource::<Chats>()
+            .init_resource::<Reopen>()
             .add_systems(Startup, (spawn, spawn_box, give_tools, install::clean))
             .add_systems(
                 Update,
                 (
                     act,
+                    reopen,
                     turn_off,
                     take_over,
                     listen,
@@ -2190,6 +2196,31 @@ fn act(
 }
 
 /// Turning the chat off in settings ends its conversations.
+/// Waits for the first Place, since the agent is told its folder as it starts.
+fn reopen(
+    mut asked: ResMut<Reopen>,
+    status: Res<Status>,
+    (agent, chats, on): (Res<Agent>, Res<Chats>, Res<ChatOn>),
+    immersive: IsImmersive,
+    panel: Single<(&mut UiRoot, &mut Panel)>,
+    mut sheet: ResMut<OpenSheet>,
+) {
+    if asked.0.is_none() || status.current.is_none() {
+        return;
+    }
+    let Some(chat) = asked.0.take().and_then(|id| chats.get(&id)) else {
+        return;
+    };
+    if on.0 {
+        let (mut ui, mut panel) = panel.into_inner();
+        panel.open(&mut ui.tree, &agent, chat);
+        // The headset's panel opens where the person asks for it.
+        if !immersive.in_headset() {
+            sheet.0 = Some(Sheet::Chat);
+        }
+    }
+}
+
 fn turn_off(
     on: Res<ChatOn>,
     panel: Single<(&mut UiRoot, &mut Panel)>,
@@ -3695,6 +3726,24 @@ mod tests {
         say(&mut app, "hello");
         run_until(&mut app, |panel| !panel.working);
         assert_eq!(said(&mut app), ["asked", "said", "hello", "hello"]);
+    }
+
+    #[test]
+    fn the_chat_named_at_the_start_opens_with_what_was_said() {
+        let mut app = chatting(false);
+        tap(&mut app, KeyCode::Escape);
+        assert!(!app.world().resource::<OpenSheet>().any());
+        app.world_mut().resource_mut::<Chats>().put(Saved {
+            id: "before".into(),
+            folder: std::env::temp_dir(),
+            title: "Before".into(),
+            archived: false,
+        });
+        app.insert_resource(Reopen(Some("before".into())));
+        app.update();
+        assert!(app.world().resource::<OpenSheet>().is(Sheet::Chat));
+        run_until(&mut app, |panel| !panel.loading);
+        assert_eq!(said(&mut app), ["asked", "said"]);
     }
 
     #[test]

@@ -903,6 +903,7 @@ mod tests {
                     address: Some(example("meadow")),
                     mcp_port: Some(7500),
                     vr: headset != Some(XrState::Running),
+                    chat: None,
                 })
             );
         }
@@ -938,6 +939,7 @@ mod tests {
                         address: Some(example("meadow")),
                         mcp_port,
                         vr,
+                        chat: None,
                     })
                 );
             }
