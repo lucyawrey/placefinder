@@ -2278,6 +2278,7 @@ fn listen(
     mut chats: ResMut<Chats>,
     known: Known,
     status: Res<Status>,
+    immersive: IsImmersive,
     time: Res<Time<Real>>,
 ) {
     let here = status.current.as_ref().map(|c| &c.address);
@@ -2287,6 +2288,9 @@ fn listen(
     for talk in &mut panel.talks {
         while let Some(said) = talk.chat.as_mut().and_then(Chat::next) {
             match said {
+                Said::Acts(act) if immersive.in_headset() && !act.works_in_headset() => {
+                    act.refuse_in_headset();
+                }
                 Said::Acts(act) => talk.judge(&mut ui.tree, act, &known, here),
                 Said::Usage(now) => usage = Some(now),
                 said => {
@@ -3332,23 +3336,36 @@ mod tests {
     }
 
     #[test]
+    fn in_a_headset_the_agent_is_told_it_cant_move_them_without_asking_them() {
+        let mut app = chatting_in_vr();
+        app.insert_resource(TimeUpdateStrategy::Automatic);
+        let refused = (false, Text::mcp_headset.get().to_string());
+        for (tool, arguments) in [
+            ("move_player", json!({ "look_at": [0, 1, -5] })),
+            ("walk_to", json!({ "portal": 0 })),
+            ("press", json!({ "x": 10, "y": 10 })),
+            ("scroll", json!({ "x": 10, "y": 10, "by": 10 })),
+            ("type_text", json!({ "text": "a" })),
+        ] {
+            assert_eq!(uses(&mut app, tool, arguments, true), refused, "{tool}");
+        }
+    }
+
+    #[test]
     fn in_a_headset_the_chat_stays_open_while_the_agent_acts_and_a_trigger_takes_over() {
         let mut app = chatting_in_vr();
         app.insert_resource(TimeUpdateStrategy::Automatic);
-        let go = json!({ "look_at": [0, 1, -5] });
-        // It may act, but nothing moves someone in a headset.
-        let refused = Text::mcp_headset.get().to_string();
-        let moved = uses(&mut app, "move_player", go.clone(), true);
-        assert_eq!(moved, (true, refused.clone()));
-        let moved = uses(&mut app, "move_player", go.clone(), true);
-        assert_eq!(moved, (false, refused));
+        let drop = "drop_loaded_places";
+        let (asked, dropped) = uses(&mut app, drop, json!({}), true);
+        assert!(asked && dropped != Text::mcp_refused.get(), "{dropped}");
+        assert!(!uses(&mut app, drop, json!({}), true).0);
         assert!(app.world().resource::<OpenSheet>().is(Sheet::Chat));
 
-        say(&mut app, &format!("use move_player {go}"));
+        say(&mut app, &format!("use {drop} {{}}"));
         run_until(&mut app, |panel| panel.acting);
         vr::hold(&mut app, vr::RIGHT, (vr::NOTHING, true, false));
         run_until(&mut app, |panel| !panel.working);
-        assert!(uses(&mut app, "move_player", go, true).0);
+        assert!(uses(&mut app, drop, json!({}), true).0);
     }
 
     #[test]

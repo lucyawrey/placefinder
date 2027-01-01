@@ -35,6 +35,8 @@ const LOOKING: [&str; 6] = [
 ];
 /// The tools that take an address, which can carry what the agent read to whoever runs the site.
 const GOING: [&str; 2] = ["load_place", "open_portal"];
+/// The tools that don't work in the person's window while they're in a headset.
+const NOT_IN_HEADSET: [&str; 5] = ["move_player", "walk_to", "press", "scroll", "type_text"];
 
 pub fn servers() -> Vec<McpServer> {
     [WINDOW, TEST]
@@ -58,13 +60,21 @@ pub struct Act {
     pub tool: String,
     pub arguments: Value,
     pub in_window: bool,
-    reply: oneshot::Sender<()>,
+    reply: oneshot::Sender<Result<(), Text>>,
 }
 
 impl Act {
     pub fn allow(self) {
         // It fails only once the agent is gone.
-        _ = self.reply.send(());
+        _ = self.reply.send(Ok(()));
+    }
+
+    pub fn works_in_headset(&self) -> bool {
+        !self.in_window || !NOT_IN_HEADSET.contains(&self.tool.as_str())
+    }
+
+    pub fn refuse_in_headset(self) {
+        _ = self.reply.send(Err(Text::mcp_headset));
     }
 
     /// The address it goes to, if it goes to one.
@@ -137,11 +147,15 @@ impl Served {
             reply,
         }));
         tokio::spawn(async move {
-            if allowed.await.is_ok() {
-                _ = to.send((request, responder));
-                return;
-            }
-            let no = ContentBlock::text(Text::mcp_refused.get());
+            let why = match allowed.await {
+                Ok(Ok(())) => {
+                    _ = to.send((request, responder));
+                    return;
+                }
+                Ok(Err(why)) => why,
+                Err(_) => Text::mcp_refused,
+            };
+            let no = ContentBlock::text(why.get());
             let no = to_value(CallToolResult::error(vec![no])).expect("it's JSON");
             _ = responder.respond(MessageMcpResponse::success(no));
         });
