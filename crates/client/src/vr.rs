@@ -257,7 +257,7 @@ const LASER_WIDTH: f32 = 0.003;
 const DOT: f32 = 0.005;
 const LASER_COLOR: Color = Color::srgb(0.5, 0.7, 1.0);
 /// How strongly a key buzzes, from 0 to 1. A placeholder.
-const BUZZ: f32 = 0.4;
+const BUZZ: f32 = 0.15;
 const FLOOR_COLOR: Color = Color::srgb(0.35, 0.35, 0.38);
 /// Half the width of the room for UI-only Places, in meters. A placeholder.
 const ROOM: f32 = 10.0;
