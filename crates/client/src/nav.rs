@@ -635,7 +635,7 @@ fn move_line(
     status: Res<Status>,
     mut transforms: Query<&mut UiTransform>,
 ) {
-    if status.loading.is_none() {
+    if !loads(&status) {
         return;
     }
     for (ui, drawn) in &navs {

@@ -46,14 +46,14 @@ impl Plugin for PlacesPlugin {
                 Update,
                 (
                     follow_links,
+                    // Before anything arrives this frame, which is in the version then current.
+                    swap,
                     drop_places,
                     start_travel,
                     stop,
-                    give_up_reload,
                     watch,
                     fetch_manifest,
                     finish_travel,
-                    swap,
                 )
                     .chain()
                     .in_set(Traveling),
@@ -63,7 +63,9 @@ impl Plugin for PlacesPlugin {
             .add_systems(
                 Update,
                 prefetch.in_set(Prefetching).after(Traveling).after(Showing),
-            );
+            )
+            // A way back copies the Portal the player came through.
+            .add_systems(Update, give_up_reload.after(Prefetching));
     }
 }
 
@@ -272,6 +274,13 @@ impl Held {
         (self.0.as_ref().zip(site(address))).is_some_and(|(known, site)| !known.contains(&site))
     }
 
+    /// Lets its site load: someone asked for it.
+    pub fn allow(&mut self, address: &Address) {
+        if let Some(known) = &mut self.0 {
+            known.extend(site(address));
+        }
+    }
+
     fn hold(&mut self, places: &Query<(Entity, &Place)>, portals: &Query<(&Portal, &ChildOf)>) {
         self.0.get_or_insert_with(|| {
             let led_to = portals.iter().filter_map(|(portal, parent)| {
@@ -402,13 +411,18 @@ fn start_travel(
             return;
         }
     };
-    status.clear_problems();
     let key = address.without_fragment();
     let reload = request.reloads(&status);
-    if *agent && reload {
-        held.hold(&places, &portals);
-    } else if !agent && (reload || !status.is_at(&key)) {
-        held.0 = None;
+    if *agent && reload && status.loading.is_some() {
+        // The player is going somewhere.
+        return;
+    }
+    status.clear_problems();
+    match (*agent, reload) {
+        (true, true) => held.hold(&places, &portals),
+        (true, false) => held.allow(&address),
+        (false, _) if reload || !status.is_at(&key) => held.0 = None,
+        _ => {}
     }
     let purpose = match reload {
         true => Purpose::Reload(if *agent { By::Agent } else { By::Player }),
@@ -542,7 +556,13 @@ fn stop(
     if stops.read().count() == 0 {
         return;
     }
-    status.reloading = None;
+    // So that what's changed by now doesn't start it again.
+    if status.reloading.take().is_some()
+        && let Some(current) = &status.current
+        && let Some(files) = bases.changed().remove(&current.number)
+    {
+        bases.update(current.number, files);
+    }
     for (root, place) in &waiting {
         commands.entity(root).despawn();
         bases.remove(place.number);
@@ -840,6 +860,10 @@ fn finish_travel(
 ) {
     let mut layers: Vec<usize> = places.iter().map(|p| p.layer).collect();
     for (entity, Pending { visit, gltf }) in &pending {
+        let reloads = matches!(visit.purpose, Purpose::Reload(_));
+        if reloads && !status.is_at(&visit.address.without_fragment()) {
+            continue;
+        }
         let error = match (
             assets.load_state(gltf),
             assets.recursive_dependency_load_state(gltf),
@@ -940,7 +964,7 @@ fn swap(
         .insert(Ready);
     for (entity, parent) in &stays {
         if parent.parent() == old {
-            commands.entity(entity).insert(ChildOf(root));
+            commands.entity(entity).try_insert(ChildOf(root));
         }
     }
     if staying.stay(old, root, &current.manifest, &place.manifest) {
@@ -1665,6 +1689,9 @@ pub(crate) mod tests {
         let place = place_of("reload-stays", "", &[]);
         let mut app = standing_in(&place);
         put(&mut app, Vec3::new(1.0, 2.0, -3.0), Mode::Flying);
+        let mut players = app.world_mut().query::<(&mut Transform, &mut Player)>();
+        let (mut transform, mut player_now) = players.single_mut(app.world_mut()).unwrap();
+        player_now.face(&mut transform, 1.0);
         let old = root(&app);
         app.insert_resource(NoneReady);
         app.world_mut().write_message(Travel::to(place.clone()));
@@ -1676,8 +1703,10 @@ pub(crate) mod tests {
         }
         assert_eq!(count::<Waiting>(&mut app), 1);
         app.world_mut().remove_resource::<NoneReady>();
-        until_reloaded(&mut app);
-        assert_ne!(root(&app), old);
+        until(&mut app, |app| {
+            assert!(!app.world().resource::<Loading>().0);
+            root(app) != old
+        });
         assert_eq!(
             (count::<Place>(&mut app), count::<Waiting>(&mut app)),
             (1, 0)
@@ -1686,6 +1715,8 @@ pub(crate) mod tests {
         assert!(!app.world().resource::<Loading>().0);
         let stays = (Mode::Flying, Vec3::new(1.0, 2.0, -3.0));
         assert_eq!(player(&mut app), stays);
+        let (_, player) = players.single(app.world()).unwrap();
+        assert_eq!(player.yaw(), 1.0);
     }
 
     #[test]
@@ -1815,6 +1846,45 @@ pub(crate) mod tests {
         save(&place, "place.con", &manifest(""));
         until(&mut app, |app| root(app) != old);
         assert_eq!(app.world().resource::<Status>().error, None);
+    }
+
+    #[test]
+    fn a_stopped_reload_doesnt_start_again_until_the_next_change() {
+        let place = place_of("watch-stopped", "", &[]);
+        let mut app = standing_in(&place);
+        let old = root(&app);
+        for asked in [false, true] {
+            save(&place, "place.con", &manifest(&format!("# {asked}\n")));
+            if asked {
+                app.world_mut().write_message(Travel::to(place.clone()));
+            }
+            until(&mut app, |app| {
+                app.world().resource::<Status>().reloading.is_some()
+            });
+            app.world_mut().write_message(Stop);
+            app.update();
+            for _ in 0..200 {
+                std::thread::sleep(Duration::from_millis(5));
+                app.update();
+                assert_eq!(app.world().resource::<Status>().reloading, None);
+            }
+        }
+        assert_eq!(root(&app), old);
+    }
+
+    #[test]
+    fn an_agents_reload_leaves_the_player_going_elsewhere_alone() {
+        let place = place_of("reload-by-agent", "", &[]);
+        let mut app = standing_in(&place);
+        app.world_mut().write_message(Travel::to(example("meadow")));
+        app.update();
+        app.world_mut().write_message(Travel {
+            agent: true,
+            ..Travel::to(place)
+        });
+        app.update();
+        run_until_loaded(&mut app, "meadow");
+        assert_eq!(current(&app), example("meadow"));
     }
 
     #[test]

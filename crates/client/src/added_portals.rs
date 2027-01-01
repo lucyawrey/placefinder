@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use motor::{Settings, World};
 use place::{Address, Back, LoadDistance, Sides, manifest};
 
-use crate::places::{Arrived, Failed, Place, Prefetching, Status, Stays, Traveling};
+use crate::places::{Arrived, Failed, Held, Place, Prefetching, Status, Stays, Traveling};
 use crate::player::{Collision, Eye, Mode, Movement, Player, Showing};
 use crate::portals::{Builder, Portal, at_spawn, turned};
 use crate::settings::PortalDistances;
@@ -119,7 +119,7 @@ fn open(
     mut arrived: MessageReader<Arrived>,
     mut waiting: Local<Option<String>>,
     mut status: ResMut<Status>,
-    mut failed: ResMut<Failed>,
+    (mut failed, mut held): (ResMut<Failed>, ResMut<Held>),
     player: Single<(&Transform, &Player)>,
     eye: Single<&GlobalTransform, With<Eye>>,
     collision: Res<Collision>,
@@ -172,6 +172,7 @@ fn open(
     };
     status.clear_problems();
     failed.clear(&address.without_fragment());
+    held.allow(&address);
     for (old, .., parent, opened) in &portals {
         if opened && parent.parent() == root {
             builder.commands.entity(old).despawn();
@@ -256,11 +257,11 @@ mod tests {
     use bevy::ecs::system::SystemState;
 
     use super::*;
-    use crate::places::{Travel, Unseen};
     use crate::places::tests::{
-        add_walking, app_with, current, example, loaded, run_until, run_until_loaded, stand,
-        to_the_meadow, travel,
+        NoneReady, add_walking, app_with, current, example, loaded, run_until, run_until_loaded,
+        stand, to_the_meadow, travel,
     };
+    use crate::places::{Travel, Unseen};
     use crate::portals::{Gate, Gates};
 
     fn app() -> App {
@@ -377,6 +378,35 @@ mod tests {
         wait(&mut app, Vec3::Z * -3.5);
         assert!(added::<WayBack>(&mut app).is_empty());
         assert!(added::<Opened>(&mut app).is_empty());
+    }
+
+    #[test]
+    fn walking_out_while_the_place_loads_again_still_leaves_a_way_back() {
+        let mut app = app();
+        travel(&mut app, &example(""));
+        let spot = Vec3::new(0.5, 0.0, 3.0);
+        let there = to_the_meadow("way-back-reload", "", "");
+        open(&mut app, &there);
+        run_until(&mut app, spot, |app| {
+            let mut places = app.world_mut().query::<&Place>();
+            let mut places = places.iter(app.world());
+            places.any(|p| p.address.to_string() == there)
+        });
+        let entrance = spot + Vec3::Z * -PortalDistances::default().opened;
+        stand(&mut app, entrance + Vec3::Z * 0.1);
+        app.update();
+        app.insert_resource(NoneReady);
+        app.world_mut().write_message(Travel::to(example("")));
+        app.update();
+        stand(&mut app, entrance + Vec3::Z * -0.1);
+        app.update();
+        assert_eq!(current(&app), there);
+        app.update();
+        let [(_, target, _)] = &added::<WayBack>(&mut app)[..] else {
+            panic!("there's a way back");
+        };
+        assert_eq!(*target, example(""));
+        assert_eq!(app.world().resource::<Status>().reloading, None);
     }
 
     #[test]

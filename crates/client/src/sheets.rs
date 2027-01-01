@@ -8,7 +8,7 @@ use crate::bookmarks_screen::BookmarksScreenPlugin;
 use crate::labels::WorldText;
 use crate::menu::MenuOpen;
 use crate::nav::{self, Nav, change, find};
-use crate::places::{Status, Travel};
+use crate::places::{Status, Travel, Traveling};
 use crate::portals::Portal;
 use crate::settings::ChatExpanded;
 use crate::settings_screen::SettingsScreenPlugin;
@@ -25,7 +25,12 @@ impl Plugin for SheetsPlugin {
             .init_resource::<MenuOpen>()
             .init_resource::<ChatExpanded>()
             .add_plugins((SettingsScreenPlugin, BookmarksScreenPlugin))
-            .add_systems(Update, (close, show, hide_labels).chain().before(nav::act));
+            .add_systems(
+                Update,
+                (close.after(Traveling), show, hide_labels)
+                    .chain()
+                    .before(nav::act),
+            );
     }
 }
 
@@ -127,7 +132,8 @@ pub fn close(
         e.kind == EventKind::Activate
             && (sheets.get(e.root)).is_ok_and(|ui| ui.tree.element(e.element).id == "done")
     });
-    let went = travels.read().filter(|t| !t.reloads(&status)).count() + opened.read().count() > 0;
+    let reloads = |to: &Travel| status.reloading.is_some() && to.reloads(&status);
+    let went = travels.read().filter(|to| !reloads(to)).count() + opened.read().count() > 0;
     if !open.any() {
         return;
     }
