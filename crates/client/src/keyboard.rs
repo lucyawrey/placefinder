@@ -23,7 +23,7 @@ use crate::top_bar::Pieces;
 // Where the keyboard opens and how large, for Lucy to tune by hand. Lengths are in meters and
 // angles in degrees.
 const WIDTH: f32 = 0.9;
-/// From the eyes to its middle.
+/// From the eyes to its middle, unless the panel is nearer.
 const DISTANCE: f32 = 1.0;
 /// Between the panel's bottom edge and its top edge, as seen from the eyes.
 const BELOW_PANEL: f32 = 1.0;
@@ -468,7 +468,7 @@ pub fn place<H: Component>(
     if panel.typing && !*placed {
         let quads = [panel.surface.quad, panel.keyboard.quad];
         if let (Ok(above), Ok(mut quad)) = (places.get(quads[0]), transforms.get_mut(quads[1])) {
-            *quad = below(above, head.translation()).with_scale(quad.scale);
+            *quad = below(above, head.translation());
         }
     }
     *placed = panel.typing;
@@ -482,7 +482,11 @@ fn below(panel: &GlobalTransform, eyes: Vec3) -> Transform {
         (-edge.y).atan2(level.length()) + BELOW_PANEL.to_radians() + (height / 2.0).atan2(DISTANCE);
     let (sin, cos) = middle.min(LOWEST.to_radians()).sin_cos();
     let toward = level.normalize_or(panel.back().as_vec3()) * cos - Vec3::Y * sin;
-    let mut place = Transform::from_translation(eyes + toward * DISTANCE);
+    // As near as the panel, and as large as seen from the eyes, so the panel never covers it.
+    let distance = DISTANCE.min(level.length());
+    let size = Vec2::new(WIDTH, height) * distance / DISTANCE;
+    let mut place =
+        Transform::from_translation(eyes + toward * distance).with_scale(size.extend(1.0));
     // It faces +Z, so it faces the eyes when its -Z points away.
     place.look_to(toward, Vec3::Y);
     place.rotate_local_x(-TILT.to_radians());
@@ -728,6 +732,18 @@ mod tests {
             hold(&mut app, RIGHT, (settings, held, false));
             assert!(!typing(&app));
             assert_eq!(app.world().resource::<Panel>().sheet, sheet);
+        }
+    }
+
+    #[test]
+    fn it_is_never_behind_a_near_panel() {
+        for distance in [0.5, 1.0, 4.0] {
+            let at = EYES + Vec3::NEG_Z * distance;
+            let panel = Transform::from_translation(at).with_scale(Vec3::new(2.0, 1.25, 1.0));
+            let quad = below(&panel.into(), EYES);
+            for corner in [Vec3::ONE, Vec3::new(1.0, -1.0, 1.0)] {
+                assert!(quad.transform_point(corner / 2.0).z > -distance);
+            }
         }
     }
 
