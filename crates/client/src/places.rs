@@ -1691,13 +1691,14 @@ pub(crate) mod tests {
         let old = root(&app);
         app.insert_resource(NoneReady);
         app.world_mut().write_message(Travel::to(place.clone()));
-        for _ in 0..40 {
-            std::thread::sleep(Duration::from_millis(5));
-            app.update();
-            assert_eq!(root(&app), old);
+        until(&mut app, |app| {
+            assert_eq!(root(app), old);
             assert!(!app.world().resource::<Loading>().0);
-        }
-        assert_eq!(count::<Waiting>(&mut app), 1);
+            let mut newer = (app.world_mut()).query_filtered::<(), (With<Waiting>, With<Solids>)>();
+            newer.iter(app.world()).count() == 1
+        });
+        app.update();
+        assert_eq!(root(&app), old);
         app.world_mut().remove_resource::<NoneReady>();
         until(&mut app, |app| {
             assert!(!app.world().resource::<Loading>().0);
