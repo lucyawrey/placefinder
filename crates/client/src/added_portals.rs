@@ -1,31 +1,36 @@
 use bevy::prelude::*;
 use motor::{Settings, World};
-use place::{Address, Back, LoadDistance, Sides, manifest};
+use place::manifest::{self, Doorway};
+use place::{Address, Back, LoadDistance, Sides};
 
 use crate::frames::{Unframed, WIDTH};
 use crate::places::{Arrived, Failed, Held, Place, Prefetching, Status, Stays, Traveling};
 use crate::player::{Collision, Eye, Mode, Movement, Player, Showing};
-use crate::portals::{Builder, Portal, at_spawn, turned};
-use crate::settings::{PortalDistances, PortalFrame};
+use crate::portals::{ABOVE, Builder, Portal, at_spawn, standing, turned};
+use crate::settings::{PortalDistances, PortalDoorways, PortalFrame};
+use crate::toasts::Toast;
+use crate::views::Viewer;
 
-/// Portals that no manifest has: the one the player opens in front of them, and the way back that
+/// Portals that no manifest has: the one the player opens near them, and the way back that
 /// stands for a moment at the spawn of a Place they walked into.
 pub struct AddedPortalsPlugin;
 
 impl Plugin for AddedPortalsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<OpenPortal>().add_systems(
-            Update,
-            (add_way_back, remove, open)
-                .chain()
-                .after(Traveling)
-                .after(Showing)
-                .before(Prefetching),
-        );
+        app.add_message::<OpenPortal>()
+            .add_message::<Toast>()
+            .add_systems(
+                Update,
+                (add_way_back, remove, open)
+                    .chain()
+                    .after(Traveling)
+                    .after(Showing)
+                    .before(Prefetching),
+            );
     }
 }
 
-/// A request to open a Portal to a typed address in front of the player.
+/// A request to open a Portal to a typed address, in a Doorway near the player or in front of them.
 #[derive(Message)]
 pub struct OpenPortal(pub String);
 
@@ -47,6 +52,8 @@ const SIZE: Vec2 = Vec2::new(1.5, 2.0);
 const NEARER: [f32; 3] = [1.0, 0.8, 0.6];
 /// The nearest one opens to the player, in metres.
 const NEAREST: f32 = 1.5;
+/// The farthest a Doorway can be from the player's eyes for a Portal to open in it, in metres.
+const REACH: f32 = 10.0;
 /// How far it turns away from the front each time there's no room, in degrees.
 const TURN: f32 = 30.0;
 
@@ -87,7 +94,14 @@ fn add_way_back(
         ..to(&left.address, portal.half_size * 2.0, &stands)
     };
     let here = current.address.without_fragment();
-    let entity = builder.add(arrived.root, &here, &way_back, false, Some(turned(*at)));
+    let entity = builder.add(
+        arrived.root,
+        &here,
+        &way_back,
+        false,
+        Some(turned(*at)),
+        ABOVE,
+    );
     builder.commands.entity(entity).insert(WayBack(entered));
 }
 
@@ -127,7 +141,9 @@ fn open(
     (collision, unframed): (Res<Collision>, Query<&Unframed>),
     movement: Res<Movement>,
     portals: Query<(Entity, &Portal, &Transform, &ChildOf, Has<Opened>)>,
-    (distances, frame): (Res<PortalDistances>, Res<PortalFrame>),
+    (distances, frame, doorways): (Res<PortalDistances>, Res<PortalFrame>, Res<PortalDoorways>),
+    viewers: Query<(&Camera, &GlobalTransform), With<Viewer>>,
+    mut toasts: MessageWriter<Toast>,
     mut builder: Builder,
 ) {
     if arrived.read().count() > 0 {
@@ -154,6 +170,9 @@ fn open(
     let (root, here) = (current.root, current.address.without_fragment());
     // The frame of the one this replaces isn't in the way, and `others` keeps it off the rest.
     let world = unframed.get(root).map_or(world, |u| &u.world);
+    let doorway = (doorways.0)
+        .then(|| doorway(world, &current.manifest.doorways, eye.translation()))
+        .flatten();
     let (transform, player) = *player;
     let others: Vec<(&Portal, &Transform)> = (portals.iter())
         .filter(|(.., parent, opened)| parent.parent() == root && !opened)
@@ -161,19 +180,36 @@ fn open(
         .collect();
     let (yaw, ..) = eye.rotation().to_euler(EulerRot::YXZ);
     let flying = player.mode() != Mode::Walking;
-    let Some(at) = spot(
-        world,
-        &movement.0,
-        transform.translation,
-        yaw,
-        flying,
-        distances.opened,
-        &others,
-    ) else {
+    let in_front = || {
+        let feet = transform.translation;
+        let at = spot(
+            world,
+            &movement.0,
+            feet,
+            yaw,
+            flying,
+            distances.opened,
+            &others,
+        )?;
+        let portal = manifest::Portal {
+            frame: frame.0,
+            ..to(&address, SIZE, &at)
+        };
+        Some((portal, ABOVE))
+    };
+    let Some((portal, label)) = (doorway.map(|d| filling(d, &address))).or_else(in_front) else {
         status.clear_problems();
         status.no_room = Some(target);
         return;
     };
+    let sees = |(camera, eye): (&Camera, &GlobalTransform)| {
+        let middle = Vec3::from_array(portal.center.map(|v| v as f32));
+        let on_screen = (camera.is_active).then(|| camera.world_to_ndc(eye, middle));
+        (on_screen.flatten()).is_some_and(|at| at.z > 0.0 && at.xy().abs().max_element() < 1.0)
+    };
+    if doorway.is_some() && !viewers.iter().any(sees) {
+        toasts.write(Toast::InDoorway);
+    }
     status.clear_problems();
     failed.clear(&address.without_fragment());
     held.allow(&address);
@@ -182,11 +218,7 @@ fn open(
             builder.commands.entity(old).despawn();
         }
     }
-    let portal = manifest::Portal {
-        frame: frame.0,
-        ..to(&address, SIZE, &at)
-    };
-    let entity = builder.add(root, &here, &portal, false, None);
+    let entity = builder.add(root, &here, &portal, false, None, label);
     builder.commands.entity(entity).insert(Opened);
     builder.fetch_names(root, &here, &[portal]);
 }
@@ -200,7 +232,6 @@ fn to(address: &Address, size: Vec2, at: &Transform) -> manifest::Portal {
         size: size.to_array().map(f64::from),
         name: None,
         yaw: yaw.to_degrees().into(),
-        label: None,
         show_label: Sides::Both,
         seamless: true,
         cross_early: None,
@@ -208,6 +239,26 @@ fn to(address: &Address, size: Vec2, at: &Transform) -> manifest::Portal {
         load_distance: Some(LoadDistance::Unlimited),
         frame: false,
     }
+}
+
+/// The nearest Doorway in reach of `eye` with nothing solid in between.
+fn doorway<'a>(world: &World, doorways: &'a [Doorway], eye: Vec3) -> Option<&'a Doorway> {
+    let middle = |doorway: &Doorway| Vec3::from_array(doorway.center.map(|v| v as f32));
+    (doorways.iter())
+        .map(|doorway| (doorway, middle(doorway).distance(eye)))
+        .filter(|(doorway, away)| *away <= REACH && world.blocked(eye, middle(doorway)) == 0.0)
+        .min_by(|(_, a), (_, b)| a.total_cmp(b))
+        .map(|(doorway, _)| doorway)
+}
+
+/// A Portal to `address` in a Doorway, and where its label goes.
+fn filling(doorway: &Doorway, address: &Address) -> (manifest::Portal, Vec2) {
+    let size = Vec2::from_array(doorway.size.map(|v| v as f32));
+    let portal = manifest::Portal {
+        show_label: Sides::Front,
+        ..to(address, size, &standing(doorway.center, doorway.yaw))
+    };
+    (portal, Vec2::from_array(doorway.label.map(|v| v as f32)))
 }
 
 /// Where a Portal has room near a player standing at `feet` and facing `yaw`, in radians: in front
@@ -369,6 +420,32 @@ mod tests {
             let walks = |x| motor::path(world, &Settings::default(), spot + Vec3::X * x, across);
             assert!(walks(0.0).is_some());
             assert_eq!(walks(post).is_none(), framed);
+        }
+    }
+
+    #[test]
+    fn a_portal_opens_in_a_doorway_nearby_without_a_frame_unless_doorways_are_off() {
+        let mut app = app();
+        let doorways = "doorways = [(center = (4.0, 1.25, 1.0), yaw = 90.0, size = (1.0, 2.5))]";
+        travel(&mut app, &to_the_meadow("doorway", doorways, ""));
+        let spot = Vec3::new(0.0, 0.0, 3.0);
+        let mut opened = app
+            .world_mut()
+            .query_filtered::<(&Portal, &Transform), With<Opened>>();
+        for (on, feet) in [(true, spot), (false, spot), (true, spot + Vec3::X * -REACH)] {
+            app.world_mut().resource_mut::<PortalDoorways>().0 = on;
+            wait(&mut app, feet);
+            open(&mut app, &example("meadow"));
+            wait(&mut app, feet);
+            let (portal, at) = opened.single(app.world()).unwrap();
+            let in_doorway = on && feet == spot;
+            assert_eq!(portal.framed, !in_doorway);
+            let middle = Vec3::new(4.0, 1.25, 1.0);
+            assert_eq!(at.translation == middle, in_doorway, "{at:?}");
+            if in_doorway {
+                assert_eq!(portal.half_size, Vec2::new(0.5, 1.25));
+                assert!((at.rotation * Vec3::Z).distance(Vec3::X) < 1e-5);
+            }
         }
     }
 
@@ -570,6 +647,29 @@ mod tests {
             ])
         });
         World::new(walls.chain([quad(floor.map(|(x, z)| Vec3::new(x, 0.0, z)))]))
+    }
+
+    #[test]
+    fn the_nearest_doorway_that_no_wall_hides_is_used() {
+        let doorways = [-3.0, -6.0, -9.0, -12.0].map(|z| Doorway {
+            center: [0.0, 1.0, z],
+            size: [1.5, 2.0],
+            yaw: 0.0,
+            label: [0.0; 2],
+        });
+        let eye = Vec3::Y * 1.6;
+        let found = |walls: &[[Vec2; 2]], doorways: &[Doorway]| {
+            doorway(&walled(walls), doorways, eye).map(|d| d.center[2])
+        };
+        assert_eq!(found(&[], &doorways), Some(-3.0));
+        assert_eq!(found(&[], &doorways[3..]), None);
+        // A wall from the left hides the nearest, and stops short of the line to the others.
+        let wall = [Vec2::new(-10.0, -2.0), Vec2::new(10.0, -2.0)];
+        assert_eq!(found(&[wall], &doorways[..1]), None);
+        let mut aside = doorways[1].clone();
+        aside.center[0] = 5.0;
+        let short = [Vec2::new(-10.0, -2.0), Vec2::new(1.0, -2.0)];
+        assert_eq!(found(&[short], &[doorways[0].clone(), aside]), Some(-6.0));
     }
 
     #[test]

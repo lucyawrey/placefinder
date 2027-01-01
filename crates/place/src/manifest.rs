@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::Text;
 
 /// The manifest version this client reads: manifests with the same `x.y` and any `z`.
-pub const VERSION: &str = "0.6.0";
+pub const VERSION: &str = "0.7.0";
 
 const CLASS: &str = include_str!("place.check");
 
@@ -33,6 +33,7 @@ pub struct Manifest {
     /// A `.cml` path relative to the Place, which the Place shows instead of a scene.
     pub ui: Option<String>,
     pub portals: Vec<Portal>,
+    pub doorways: Vec<Doorway>,
     pub labels: Vec<Label>,
     /// Whether clicking the scene captures the mouse, for looking around and walking.
     pub capture_mouse: bool,
@@ -190,8 +191,6 @@ pub struct Portal {
     /// Degrees about the vertical axis, counter-clockwise from above; at 0 the front faces +Z.
     /// Walking into a Portal's front comes out of the front of the one it links to.
     pub yaw: f64,
-    /// Replaces the target Place's name on the Portal's sign.
-    pub label: Option<String>,
     pub show_label: Sides,
     /// Whether the destination loads ahead and shows through the Portal, if it allows seamless
     /// visits.
@@ -203,6 +202,19 @@ pub struct Portal {
     pub load_distance: Option<LoadDistance>,
     /// Whether a solid frame stands around it.
     pub frame: bool,
+}
+
+/// Where the Portals people open nearby go, instead of in front of them.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Doorway {
+    pub center: Point,
+    /// Width and height, in metres.
+    pub size: [f64; 2],
+    /// As a Portal's.
+    pub yaw: f64,
+    /// Where the Portal's label stands: how far up and out from the middle of the opening's top
+    /// edge, in metres.
+    pub label: [f64; 2],
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -342,7 +354,8 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
     {
         return Err(ManifestError::PartName(bad.clone()));
     }
-    let mut sizes = manifest.portals.iter().map(|p| p.size);
+    let portals = manifest.portals.iter().map(|p| p.size);
+    let mut sizes = portals.chain(manifest.doorways.iter().map(|d| d.size));
     if let Some(bad) = sizes.find(|size| size.iter().any(|v| *v <= 0.0)) {
         return Err(ManifestError::PortalSize(bad));
     }
@@ -379,6 +392,7 @@ pub fn read(path: &str, text: &str) -> Result<(Manifest, bool), ManifestError> {
                 ("parts", !manifest.parts.is_empty()),
                 ("spawn", manifest.spawn.is_some()),
                 ("portals", !manifest.portals.is_empty()),
+                ("doorways", !manifest.doorways.is_empty()),
                 ("labels", !manifest.labels.is_empty()),
                 ("movement", manifest.movement != Movement::default()),
             ];

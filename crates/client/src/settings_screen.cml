@@ -257,6 +257,8 @@
               <Toggle id="portal_frame" text="[name of the setting for the frame on opened Portals]" justify=Between height=Px(56.0)/>
               <Text color=Muted font_size=S>[says the frame is solid, so turning it off also removes what you can bump into]</Text>
               <Box height=Px(12.0)/>
+              <Box height=Px(1.0) background=Line/>
+              <Toggle id="portal_doorways" text="[name of the setting for opening Portals in a Place's Doorways]" justify=Between height=Px(56.0)/>
               </Box><Box width=Px(16.0)/></Box>
               <Box id="drop_places" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="drop_places_text"/></Box>
               <Box id="reset_general" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="reset_general_text"/></Box>

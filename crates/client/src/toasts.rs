@@ -43,6 +43,8 @@ pub enum Toast {
     AgentAsks,
     TeleportingLocked,
     ReloadFailed,
+    /// A Portal the player can't see opened in a Doorway.
+    InDoorway,
 }
 
 impl Toast {
@@ -54,6 +56,7 @@ impl Toast {
             Toast::AgentAsks => Text::agent_asks,
             Toast::TeleportingLocked => Text::teleporting_locked,
             Toast::ReloadFailed => Text::reload_failed,
+            Toast::InDoorway => Text::opened_in_doorway,
         }
     }
 
@@ -65,6 +68,7 @@ impl Toast {
             Toast::MovementLocked
             | Toast::TeleportingLocked
             | Toast::ReloadFailed
+            | Toast::InDoorway
             | Toast::AgentDone
             | Toast::AgentAsks => None,
         }
@@ -165,7 +169,10 @@ pub fn show(
             Toast::OpenPanel(_) => {
                 !immersive.in_headset() || panel.is_some_and(|panel| panel.shows_menu())
             }
-            Toast::MovementLocked | Toast::TeleportingLocked | Toast::ReloadFailed => false,
+            Toast::MovementLocked
+            | Toast::TeleportingLocked
+            | Toast::ReloadFailed
+            | Toast::InDoorway => false,
             Toast::AgentDone | Toast::AgentAsks => sheet.is(Sheet::Chat),
         };
         if done || *left <= 0.0 {

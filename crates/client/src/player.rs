@@ -901,7 +901,7 @@ mod tests {
         let mut app = app_with(|app| _ = app.add_plugins(PlayerPlugin));
         for (i, (parts, solid, hidden)) in cases.into_iter().enumerate() {
             let manifest = format!(
-                "version = \"0.6.0\"\nname = \"A\"\nscene = \"s.gltf\"\nparts = [{parts}]\n\
+                "version = \"0.7.0\"\nname = \"A\"\nscene = \"s.gltf\"\nparts = [{parts}]\n\
                  spawn = (center = (0.0, 0.0, 0.0))"
             );
             let files = [("place.con", manifest.as_str()), ("s.gltf", scene.as_str())];

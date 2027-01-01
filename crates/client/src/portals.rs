@@ -163,8 +163,13 @@ pub fn through(from: &Transform, to: &Transform) -> Affine3A {
 
 /// A Portal's centre and turn, in which its front faces +Z.
 fn frame(portal: &manifest::Portal) -> Transform {
-    Transform::from_translation(Vec3::from_array(portal.center.map(|v| v as f32)))
-        .with_rotation(Quat::from_rotation_y((portal.yaw as f32).to_radians()))
+    standing(portal.center, portal.yaw)
+}
+
+/// At `center`, turned `yaw` degrees.
+pub fn standing(center: manifest::Point, yaw: f64) -> Transform {
+    Transform::from_translation(Vec3::from_array(center.map(|v| v as f32)))
+        .with_rotation(Quat::from_rotation_y((yaw as f32).to_radians()))
 }
 
 /// The frame a crossing comes out in, turned half way round so walking into a front comes out of
@@ -385,31 +390,19 @@ struct NameFetch {
     task: Option<Task<Option<Manifest>>>,
 }
 
-/// Between a Portal's opening and its label, in metres.
-const LABEL_GAP: f32 = 0.06;
+/// How far up and out from the middle of a Portal's top edge its label stands, in metres.
+pub const ABOVE: Vec2 = Vec2::new(0.06, 0.0);
 /// How near the player is to the nearest Portal for its label to show its address, in metres.
 const CLOSE: f32 = 4.0;
 /// How many characters of an address fit on a label.
 const LONGEST_ADDRESS: usize = 40;
 const MAX_NAME_FETCHES: usize = 4;
 
-/// What a Portal's sign shows, and whether it shows the target Place's name in its place.
-fn first_label(portal: &manifest::Portal) -> Option<(&str, bool)> {
-    if portal.show_label == Sides::None {
-        return None;
-    }
-    Some(match &portal.label {
-        Some(label) => (label, false),
-        None => (&portal.target, true),
-    })
-}
-
-/// The address a sign takes its name from, if it takes one and its target resolves.
+/// The address a Portal's sign takes its name from, if it has one and its target resolves.
 fn name_source(portal: &manifest::Portal, here: &Address) -> Option<Address> {
-    let (_, takes_name) = first_label(portal)?;
-    takes_name
-        .then(|| here.resolve(&portal.target).ok())?
-        .map(|address| address.without_fragment())
+    let has_sign = portal.show_label != Sides::None;
+    let address = has_sign.then(|| here.resolve(&portal.target).ok())?;
+    address.map(|address| address.without_fragment())
 }
 
 /// Each address other than `here` whose name a sign needs, once.
@@ -527,7 +520,8 @@ pub struct Builder<'w, 's> {
 }
 
 impl Builder<'_, '_> {
-    /// Stands the Portal in the Place at `root`, whose address is `here`.
+    /// Stands the Portal in the Place at `root`, whose address is `here`. Its label is `label` up
+    /// and out from the middle of its top edge.
     pub fn add(
         &mut self,
         root: Entity,
@@ -535,6 +529,7 @@ impl Builder<'_, '_> {
         portal: &manifest::Portal,
         cross_early: bool,
         out: Option<Transform>,
+        label: Vec2,
     ) -> Entity {
         let size = Vec2::from_array(portal.size.map(|v| v as f32));
         // The panels' materials draw only the front of a face.
@@ -586,10 +581,10 @@ impl Builder<'_, '_> {
                 ));
             }
         }
-        let Some((text, _)) = first_label(portal) else {
+        if portal.show_label == Sides::None {
             return entity;
-        };
-        let at = Transform::from_xyz(0.0, size.y / 2.0 + LABEL_GAP, 0.0);
+        }
+        let at = Transform::from_xyz(0.0, size.y / 2.0 + label.x, label.y);
         let mut sign = self.commands.spawn((at, ChildOf(entity)));
         match name_source(portal, here) {
             Some(address) => {
@@ -598,12 +593,12 @@ impl Builder<'_, '_> {
                 }
                 sign.insert(TakesName {
                     address,
-                    fallback: last_part(text).into(),
+                    fallback: last_part(&portal.target).into(),
                     sides: portal.show_label,
                 });
             }
             None => {
-                sign.insert(portal_sign(text, portal.show_label));
+                sign.insert(portal_sign(&portal.target, portal.show_label));
             }
         }
         entity
@@ -631,7 +626,7 @@ fn spawn_portals(mut spawned: MessageReader<Spawned>, mut builder: Builder) {
         let names = &mut builder.names;
         names.insert(address.clone(), manifest.name.clone());
         for portal in &manifest.portals {
-            builder.add(*root, address, portal, manifest.cross_early, None);
+            builder.add(*root, address, portal, manifest.cross_early, None, ABOVE);
         }
         builder.fetch_names(*root, address, &manifest.portals);
     }
@@ -910,14 +905,13 @@ mod tests {
     use crate::places::tests::{app_with, example, travel};
     use crate::waiting::{until, wait_for};
 
-    fn portal(target: &str, label: Option<&str>, show_label: Sides) -> manifest::Portal {
+    fn portal(target: &str, show_label: Sides) -> manifest::Portal {
         manifest::Portal {
             target: target.into(),
             center: [0.0; 3],
             size: [1.0; 2],
             name: None,
             yaw: 0.0,
-            label: label.map(Into::into),
             show_label,
             seamless: true,
             cross_early: None,
@@ -928,28 +922,14 @@ mod tests {
     }
 
     #[test]
-    fn a_sign_shows_its_label_else_the_target_or_its_name() {
-        assert_eq!(
-            first_label(&portal("a", Some("To A"), Sides::Both)),
-            Some(("To A", false))
-        );
-        assert_eq!(
-            first_label(&portal("a", None, Sides::Both)),
-            Some(("a", true))
-        );
-        assert_eq!(first_label(&portal("a", Some("To A"), Sides::None)), None);
-    }
-
-    #[test]
     fn fetches_each_needed_name_once() {
         let here = Address::folder("/places/home");
         let portals = [
-            portal("a", None, Sides::Both),
-            portal("./a", None, Sides::Both),
-            portal("b", Some("To B"), Sides::Both),
-            portal("c", None, Sides::None),
-            portal("d", None, Sides::Both),
-            portal("#e", None, Sides::Both),
+            portal("a", Sides::Both),
+            portal("./a", Sides::Both),
+            portal("c", Sides::None),
+            portal("d", Sides::Both),
+            portal("#e", Sides::Both),
         ];
         let expected = ["a", "d"].map(|t| here.resolve(t).unwrap());
         assert_eq!(names_to_fetch(&portals, &here), expected);
@@ -957,7 +937,7 @@ mod tests {
 
     /// A manifest with one Portal named `gate` at `center`, turned `yaw` degrees.
     fn linked(center: [f64; 3], yaw: f64) -> Manifest {
-        let mut gate = portal("x", None, Sides::Both);
+        let mut gate = portal("x", Sides::Both);
         gate.name = Some("gate".into());
         gate.center = center;
         gate.size = [1.5, 2.0];
@@ -974,6 +954,7 @@ mod tests {
             }),
             ui: None,
             portals: vec![gate],
+            doorways: vec![],
             labels: vec![],
             capture_mouse: false,
             cross_early: false,

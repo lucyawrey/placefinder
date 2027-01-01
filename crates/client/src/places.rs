@@ -15,7 +15,7 @@ use ui::{FollowLink, ReadError, Tree, UiRoot};
 use crate::player::{Player, Showing, Solids, Staying};
 use crate::portals::{Crossing, Portal};
 use crate::ready::{Drawable, Ready};
-use crate::settings::{PortalDistances, PortalFrame};
+use crate::settings::{PortalDistances, PortalDoorways, PortalFrame};
 use crate::source::{Bases, Files, SOURCE};
 
 /// Loads Places and moves between them. Travel only swaps Places once the new one has fully
@@ -34,6 +34,7 @@ impl Plugin for PlacesPlugin {
             .init_resource::<Status>()
             .init_resource::<PortalDistances>()
             .init_resource::<PortalFrame>()
+            .init_resource::<PortalDoorways>()
             .init_resource::<Failed>()
             .init_resource::<Unseen>()
             .init_resource::<Held>()
@@ -1400,7 +1401,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_missing_or_invalid_ui_fails_like_a_missing_scene() {
-        let manifest = "version = \"0.6.0\"\nname = \"A\"\nui = \"page.cml\"";
+        let manifest = "version = \"0.7.0\"\nname = \"A\"\nui = \"page.cml\"";
         let failing = [
             temp_place("missing-ui", &[("place.con", manifest)]),
             temp_place(
@@ -1426,7 +1427,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_page_uses_the_components_in_its_folder() {
-        let manifest = "version = \"0.6.0\"\nname = \"A\"\nui = \"ui/page.cml\"";
+        let manifest = "version = \"0.7.0\"\nname = \"A\"\nui = \"ui/page.cml\"";
         let card = "<Script>class Card: Element { let title: String }</Script>\n\
                     <Box><Title text={title}/></Box>";
         let title =
@@ -1454,7 +1455,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_failed_load_keeps_the_current_place() {
-        let manifest = "version = \"0.6.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))";
+        let manifest = "version = \"0.7.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))";
         let failing = [
             temp_place("missing-scene", &[("place.con", manifest)]),
             temp_place("invalid", &[("place.con", "name = 3")]),
@@ -1660,7 +1661,7 @@ pub(crate) mod tests {
     /// The manifest of a Place of blocks, with `more` in it. Its spawn is at (0, 0, 5).
     fn manifest(more: &str) -> String {
         format!(
-            "version = \"0.6.0\"\nname = \"A\"\nscene = \"s.gltf\"\n\
+            "version = \"0.7.0\"\nname = \"A\"\nscene = \"s.gltf\"\n\
              spawn = (center = (0.0, 0.0, 5.0))\n{more}"
         )
     }
@@ -1890,7 +1891,7 @@ pub(crate) mod tests {
             &[
                 (
                     "place.con",
-                    "version = \"0.6.0\"\nname = \"A\"\nui = \"page.cml\"",
+                    "version = \"0.7.0\"\nname = \"A\"\nui = \"page.cml\"",
                 ),
                 ("page.cml", "<Box><Card/></Box>"),
                 (
@@ -2035,7 +2036,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_closed_portal_shows_whether_its_destination_is_loading_failed_or_ui_only() {
-        let ui = "version = \"0.6.0\"\nname = \"A\"\nui = \"page.cml\"";
+        let ui = "version = \"0.7.0\"\nname = \"A\"\nui = \"page.cml\"";
         let ui = temp_place(
             "look-ui",
             &[("place.con", ui), ("page.cml", "<Text>A</Text>")],
@@ -2045,7 +2046,7 @@ pub(crate) mod tests {
             format!("(target = {target:?}, center = (0.0, 1.0, {z:?}), size = (1.0, 2.0))")
         };
         let from = format!(
-            "version = \"0.6.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{}, {}]",
+            "version = \"0.7.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{}, {}]",
             portal(&ui, -3.0),
             portal(&missing, 3.0)
         );
@@ -2074,7 +2075,7 @@ pub(crate) mod tests {
             "(target = {missing:?}, center = (0.0, 1.0, -3.0), size = (1.0, 2.0), seamless = false)"
         );
         let from = format!(
-            "version = \"0.6.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{portal}]"
+            "version = \"0.7.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{portal}]"
         );
         let from = temp_place("look-not-seamless", &[("place.con", &from)]);
         let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-places/meadow/scene.glb");
@@ -2200,7 +2201,7 @@ pub(crate) mod tests {
     pub(crate) fn to_the_meadow(name: &str, place: &str, portal: &str) -> String {
         let meadow = example("meadow");
         let manifest = format!(
-            "version = \"0.6.0\"\nname = \"A\"\nscene = \"scene.glb\"\n{place}\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [(target = {meadow:?}, center = (0.0, 1.0, -3.0), size = (1.5, 2.0){portal})]"
+            "version = \"0.7.0\"\nname = \"A\"\nscene = \"scene.glb\"\n{place}\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [(target = {meadow:?}, center = (0.0, 1.0, -3.0), size = (1.5, 2.0){portal})]"
         );
         let folder = temp_place(name, &[("place.con", &manifest)]);
         let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-places/meadow/scene.glb");

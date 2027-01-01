@@ -28,6 +28,7 @@ struct File {
     portal_load_distance: Option<f32>,
     opened_portal_distance: Option<f32>,
     portal_frame: bool,
+    portal_doorways: bool,
     menu_panel_width: Option<f32>,
     menu_panel_distance: Option<f32>,
     ui_place_panel_width: Option<f32>,
@@ -237,6 +238,16 @@ impl Default for PortalFrame {
     }
 }
 
+/// Whether the Portals people open go in a Place's Doorways.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct PortalDoorways(pub bool);
+
+impl Default for PortalDoorways {
+    fn default() -> Self {
+        PortalDoorways(true)
+    }
+}
+
 pub struct Settings {
     pub home: String,
     pub start_at_last_place: bool,
@@ -250,6 +261,7 @@ pub struct Settings {
     pub seated: Seated,
     pub portals: PortalDistances,
     pub portal_frame: PortalFrame,
+    pub portal_doorways: PortalDoorways,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
     pub look_speed: LookSpeed,
@@ -537,6 +549,7 @@ fn from_file(file: File, path: &Path) -> Settings {
         smooth_turning: SmoothTurning(file.smooth_turning),
         seated: Seated(file.seated),
         portal_frame: PortalFrame(file.portal_frame),
+        portal_doorways: PortalDoorways(file.portal_doorways),
         saving: Saving::default(),
         look_speed: LookSpeed(length("look_speed", file.look_speed, 1.0)),
         keybinds: keybinds(

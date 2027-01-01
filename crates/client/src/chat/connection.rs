@@ -400,7 +400,8 @@ they can take over at any time. While they're in a VR headset you can't move the
 scroll or type there: open a Portal for them to walk through instead. Don't use it to test.
 
 When you've made a Place and it works, open a Portal to it in the person's window with \
-`open_portal`, without asking. If they're already in the Place you changed, load it again there \
+`open_portal`, without asking. It opens in a Doorway of the Place they're in if one is near, and \
+in front of them otherwise. If they're already in the Place you changed, load it again there \
 instead. A new Place has no address on the web: it's opened by its folder's path.";
 
 async fn converse(
