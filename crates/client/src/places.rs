@@ -1849,8 +1849,8 @@ pub(crate) mod tests {
         let place = place_of("watch-stopped", "", &[]);
         let mut app = standing_in(&place);
         let old = root(&app);
-        for asked in [false, true] {
-            save(&place, "place.con", &manifest(&format!("# {asked}\n")));
+        for (more, asked) in [("sky = None", false), ("cross_early = true", true)] {
+            save(&place, "place.con", &manifest(more));
             if asked {
                 app.world_mut().write_message(Travel::to(place.clone()));
             }
@@ -1862,7 +1862,8 @@ pub(crate) mod tests {
             for _ in 0..200 {
                 std::thread::sleep(Duration::from_millis(5));
                 app.update();
-                assert_eq!(app.world().resource::<Status>().reloading, None);
+                let status = app.world().resource::<Status>();
+                assert_eq!((&status.reloading, &status.error), (&None, &None));
             }
         }
         assert_eq!(root(&app), old);
