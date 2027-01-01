@@ -9,11 +9,11 @@ use place::{Address, Back, LoadDistance, Manifest, Sides, manifest};
 
 use crate::faces::{Face, FaceMaterial};
 use crate::frames::{self, FrameMesh};
-use crate::labels::{WorldText, sign_height};
+use crate::labels::PortalLabel;
 use crate::loading::Loading;
 use crate::places::{
-    Arrived, Failed, Held, Place, Prefetching, Sites, Spawned, Status, Stays, Travel, Traveling,
-    Unseen,
+    Arrived, Current, Failed, Held, Place, Prefetching, Sites, Spawned, Status, Stays, Travel,
+    Traveling, Unseen,
 };
 use crate::player::{Collision, Eye, Movement, Placing, Player, Showing, Walking};
 use crate::ready::Ready;
@@ -311,7 +311,7 @@ pub fn arrival(
     }
 }
 
-/// A sign that shows the target Place's name. Until a name is known it has no `WorldText`, so
+/// A sign that shows the target Place's name. Until a name is known it has no `PortalLabel`, so
 /// it draws nothing rather than the target, which the name would replace moments later.
 #[derive(Component)]
 #[require(Transform, Visibility)]
@@ -322,11 +322,38 @@ struct TakesName {
     sides: Sides,
 }
 
-fn portal_sign(text: &str, sides: Sides) -> WorldText {
-    WorldText {
+/// `look` sets what depends on how the Portal stands.
+fn portal_sign(text: &str, sides: Sides) -> PortalLabel {
+    PortalLabel {
+        name: text.into(),
+        address: None,
+        state: Face::Far,
         two_sided: sides == Sides::Both,
-        ..WorldText::sign(text, LABEL_HEIGHT)
     }
+}
+
+/// Stands in for the name of a Place that has none yet.
+fn last_part(target: &str) -> &str {
+    let mut parts = target.split(['/', '\\']).rev();
+    parts.find(|part| !part.is_empty()).unwrap_or(target)
+}
+
+/// An address as a label shows it. A long one loses its middle, never the site's name or the last
+/// part.
+fn shorten(address: &str) -> String {
+    let address = address.strip_prefix("place://").unwrap_or(address);
+    let slash = |c| c == '/' || c == '\\';
+    let (Some(first), Some(last)) = (address.find(slash), address.rfind(slash)) else {
+        return address.into();
+    };
+    let middle = &address[first..last];
+    let over = address.chars().count().saturating_sub(LONGEST_ADDRESS);
+    if over == 0 || middle.is_empty() {
+        return address.into();
+    }
+    let kept = middle.chars().count().saturating_sub(over + 1);
+    let kept: String = middle.chars().take(kept).collect();
+    format!("{}{kept}…{}", &address[..first], &address[last..])
 }
 
 /// The names of Places seen this session, so signs show them as soon as they spawn.
@@ -358,8 +385,12 @@ struct NameFetch {
     task: Option<Task<Option<Manifest>>>,
 }
 
-const LABEL_HEIGHT: f32 = 0.25;
-const LABEL_GAP: f32 = 0.1;
+/// Between a Portal's opening and its label, in metres.
+const LABEL_GAP: f32 = 0.15;
+/// How near the player is to a Portal whose label shows its address, in metres.
+const CLOSE: f32 = 3.0;
+/// How many characters of an address fit on a label.
+const LONGEST_ADDRESS: usize = 40;
 const MAX_NAME_FETCHES: usize = 4;
 
 /// What a Portal's sign shows, and whether it shows the target Place's name in its place.
@@ -416,7 +447,7 @@ fn note_dead_ends(
     }
 }
 
-/// Shows on each Portal without a view how it stands.
+/// Shows how each Portal stands on its label, and on its face if it has no view.
 fn look(
     status: Res<Status>,
     gates: Gates,
@@ -424,25 +455,51 @@ fn look(
     player: Single<&Transform, With<Player>>,
     portals: Query<(&Portal, &Transform, &ChildOf)>,
     panels: Query<(&ChildOf, &MeshMaterial3d<FaceMaterial>), With<PortalPanel>>,
+    mut labels: Query<(&ChildOf, &mut PortalLabel)>,
     mut materials: ResMut<Assets<FaceMaterial>>,
 ) {
+    let gate = |portal: &Portal, at: &Transform, place: &ChildOf| {
+        let current = (status.current.as_ref()).filter(|c| c.root == place.parent())?;
+        let gate = gates.gate(portal, at, player.translation, &current.address);
+        Some((gate, current))
+    };
+    let stands = |portal: &Portal, gate: Option<(Gate, &Current)>| match gate {
+        Some((Gate::NeverOpens, current)) => match current.address.resolve(&portal.target) {
+            Ok(address) if !dead_ends.0.contains(&address.without_fragment()) => Face::Open,
+            _ => Face::Failed,
+        },
+        Some((Gate::Failed | Gate::BadTarget, _)) => Face::Failed,
+        Some((Gate::Open, _)) => Face::Open,
+        Some((Gate::Loading, _)) => Face::Loading,
+        None if !portal.seamless => Face::Open,
+        Some((Gate::TooFar, _)) | None => Face::Far,
+    };
+    for (label_of, mut label) in &mut labels {
+        let Ok((portal, at, place)) = portals.get(label_of.parent()) else {
+            continue;
+        };
+        let here = (status.current.as_ref()).filter(|c| c.root == place.parent());
+        let address = here
+            .filter(|_| portal.distance(at, player.translation) < CLOSE)
+            .map(|c| match c.address.resolve(&portal.target) {
+                Ok(address) => shorten(&address.to_string()),
+                Err(_) => shorten(&portal.target),
+            });
+        let now = PortalLabel {
+            address,
+            state: stands(portal, gate(portal, at, place)),
+            ..label.clone()
+        };
+        label.set_if_neq(now);
+    }
     for (panel, material) in &panels {
         let Ok((portal, at, place)) = portals.get(panel.parent()) else {
             continue;
         };
-        let current = (status.current.as_ref()).filter(|c| c.root == place.parent());
-        let face = match current
-            .map(|c| (gates.gate(portal, at, player.translation, &c.address), c))
-        {
-            Some((Gate::NeverOpens, current)) => match current.address.resolve(&portal.target) {
-                Ok(address) if !dead_ends.0.contains(&address.without_fragment()) => Face::Open,
-                _ => Face::Failed,
-            },
-            Some((Gate::Failed | Gate::BadTarget, _)) => Face::Failed,
-            // An open one's panel is hidden.
-            Some((Gate::Open | Gate::Loading, _)) => Face::Loading,
-            None if !portal.seamless => Face::Open,
-            Some((Gate::TooFar, _)) | None => Face::Far,
+        let face = match gate(portal, at, place) {
+            // Its panel is hidden once the view shows.
+            Some((Gate::Open, _)) => Face::Loading,
+            gate => stands(portal, gate),
         };
         if materials.get(&material.0).is_some_and(|m| m.face != face) {
             materials.get_mut(&material.0).unwrap().face = face;
@@ -523,8 +580,7 @@ impl Builder<'_, '_> {
         let Some((text, _)) = first_label(portal) else {
             return entity;
         };
-        let y = size.y / 2.0 + LABEL_GAP + sign_height(LABEL_HEIGHT) / 2.0;
-        let at = Transform::from_xyz(0.0, y, 0.0);
+        let at = Transform::from_xyz(0.0, size.y / 2.0 + LABEL_GAP, 0.0);
         let mut sign = self.commands.spawn((at, ChildOf(entity)));
         match name_source(portal, here) {
             Some(address) => {
@@ -533,7 +589,7 @@ impl Builder<'_, '_> {
                 }
                 sign.insert(TakesName {
                     address,
-                    fallback: text.into(),
+                    fallback: last_part(text).into(),
                     sides: portal.show_label,
                 });
             }
@@ -589,7 +645,7 @@ fn arrive_eye(
 fn fetch_names(
     mut commands: Commands,
     mut fetches: Query<(Entity, &mut NameFetch, &ChildOf)>,
-    mut signs: Query<(Entity, &TakesName, Option<&mut WorldText>)>,
+    mut signs: Query<(Entity, &TakesName, Option<&mut PortalLabel>)>,
     mut names: ResMut<PlaceNames>,
     mut unseen: ResMut<Unseen>,
     (held, sites): (Res<Held>, Option<Res<Sites>>),
@@ -643,7 +699,7 @@ fn fetch_names(
             }
             match (text, &name) {
                 // Only a real change touches the text, since any write redraws and resizes the sign.
-                (Some(mut text), Some(name)) if text.text != *name => text.text = name.clone(),
+                (Some(mut text), Some(name)) if text.name != *name => text.name = name.clone(),
                 (Some(_), _) => {}
                 // A failed fetch keeps a known name, and otherwise shows the target.
                 (None, name) => {
@@ -1121,6 +1177,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_long_address_keeps_its_site_and_its_last_part() {
+        for (address, shown) in [
+            ("place://example.com/meadow", "example.com/meadow"),
+            ("place://localhost:8080", "localhost:8080"),
+            (
+                "place://example.com/a/long/way/down/to/the/far/meadow#pond",
+                "example.com/a/long/way/down…/meadow#pond",
+            ),
+            (
+                "place://a-site-with-a-very-long-name.example.com/x/meadow",
+                "a-site-with-a-very-long-name.example.com…/meadow",
+            ),
+        ] {
+            assert_eq!(shorten(address), shown);
+        }
+    }
+
+    #[test]
+    fn a_label_shows_how_its_portal_stands_and_close_to_it_the_address() {
+        let mut app = app_with(crate::places::tests::add_walking);
+        travel(&mut app, &example(""));
+        let mut labels = app.world_mut().query::<(&PortalLabel, &ChildOf)>();
+        let mut portals = app.world_mut().query::<(&Portal, &Transform)>();
+        until(&mut app, |app| {
+            (labels.iter(app.world())).any(|(label, _)| label.name == "Meadow")
+        });
+        let mut label_from = |app: &mut App, metres: f32| {
+            let (_, entity) = (labels.iter(app.world()))
+                .find(|(label, _)| label.name == "Meadow")
+                .unwrap();
+            let (_, at) = portals.get(app.world(), entity.parent()).unwrap();
+            let feet = at.transform_point(Vec3::new(0.0, -1.0, metres));
+            crate::places::tests::stand(app, feet);
+            app.update();
+            let (label, _) = (labels.iter(app.world()))
+                .find(|(label, _)| label.name == "Meadow")
+                .unwrap();
+            label.clone()
+        };
+        assert_eq!(label_from(&mut app, CLOSE + 0.5).address, None);
+        let close = label_from(&mut app, CLOSE - 0.5).address.unwrap();
+        assert!(close.ends_with("/meadow#home"), "{close}");
+        assert_eq!(label_from(&mut app, 500.0).state, Face::Far);
+    }
+
     /// Each sign in the arrival that takes a name, and the text it draws, once they exist.
     fn signs_on_arrival(app: &mut App, target: &str) -> Vec<(String, Option<String>)> {
         travel(app, target);
@@ -1133,14 +1235,14 @@ mod tests {
             .root;
         let mut query = app
             .world_mut()
-            .query::<(Entity, &TakesName, Option<&WorldText>)>();
+            .query::<(Entity, &TakesName, Option<&PortalLabel>)>();
         let mut parents = app.world_mut().query::<&ChildOf>();
         wait_for(|| {
             let parents = parents.query(app.world());
             let signs: Vec<_> = query
                 .iter(app.world())
                 .filter(|(sign, ..)| parents.root_ancestor(*sign) == root)
-                .map(|(_, t, text)| (t.fallback.clone(), text.map(|t| t.text.clone())))
+                .map(|(_, t, text)| (t.fallback.clone(), text.map(|t| t.name.clone())))
                 .collect();
             if signs.is_empty() {
                 app.update();
@@ -1158,9 +1260,9 @@ mod tests {
             signs_on_arrival(&mut app, &example("meadow")),
             back_home(None)
         );
-        let mut texts = app.world_mut().query::<&WorldText>();
+        let mut texts = app.world_mut().query::<&PortalLabel>();
         until(&mut app, |app| texts.iter(app.world()).next().is_some());
-        assert_eq!(texts.iter(app.world()).next().unwrap().text, "Home");
+        assert_eq!(texts.iter(app.world()).next().unwrap().name, "Home");
         // Home's sign to the Meadow knows its name from the visit just made.
         let home = signs_on_arrival(&mut app, &example(""));
         let to_meadow = home.iter().find(|(target, _)| target == "meadow#home");

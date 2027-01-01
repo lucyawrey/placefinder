@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use serde::Deserialize;
 
-/// The icons in `fonts/Icons.ttf`: Lucide's, by Lucide's names, and the browser's own Portal and filled bookmark.
+/// The icons in `fonts/Icons.ttf`: Lucide's, by Lucide's names, and the browser's own Portals and filled bookmark.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum IconName {
     ArrowBigUp,
@@ -34,6 +34,7 @@ pub enum IconName {
     Navigation,
     Plus,
     Portal,
+    PortalFar,
     Power,
     RectangleGoggles,
     RotateCw,
@@ -47,7 +48,7 @@ pub enum IconName {
 }
 
 impl IconName {
-    pub(crate) fn glyph(self) -> char {
+    pub fn glyph(self) -> char {
         match self {
             IconName::ArrowBigUp => '\u{e1e4}',
             IconName::ArrowRight => '\u{e049}',
@@ -79,6 +80,7 @@ impl IconName {
             IconName::Navigation => '\u{e123}',
             IconName::Plus => '\u{e13d}',
             IconName::Portal => '\u{f0001}',
+            IconName::PortalFar => '\u{f0003}',
             IconName::Power => '\u{e140}',
             IconName::RectangleGoggles => '\u{e656}',
             IconName::RotateCw => '\u{e149}',
@@ -94,7 +96,7 @@ impl IconName {
 }
 
 /// The family name inside `Icons.ttf`.
-pub(crate) const FAMILY: &str = "PlacefinderIcons";
+pub const FAMILY: &str = "PlacefinderIcons";
 
 /// Keeps the icon font loaded.
 #[derive(Resource)]
