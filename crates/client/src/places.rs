@@ -1216,6 +1216,7 @@ pub(crate) mod tests {
     use bevy_mod_xr::session::XrState;
 
     use super::*;
+    use crate::faces::{Face, FaceMaterial};
     use crate::loading::Loading;
     use crate::player::{Collision, Mode, Movement, Solids};
     use crate::ready::Ready;
@@ -1252,6 +1253,7 @@ pub(crate) mod tests {
         )
         .add_plugins((
             PlacesPlugin,
+            crate::faces::FacesPlugin,
             crate::loading::LoadingPlugin,
             crate::sky::SkyPlugin,
             ui::UiPlugin,
@@ -2018,6 +2020,18 @@ pub(crate) mod tests {
         );
     }
 
+    /// What each Portal shows, in order along z.
+    fn shown(app: &mut App) -> Vec<Face> {
+        let mut query = app
+            .world_mut()
+            .query::<(&MeshMaterial3d<FaceMaterial>, &GlobalTransform)>();
+        let mut panels: Vec<_> = query.iter(app.world()).collect();
+        panels.sort_by(|a, b| a.1.translation().z.total_cmp(&b.1.translation().z));
+        let faces = app.world().resource::<Assets<FaceMaterial>>();
+        let face = |m: &MeshMaterial3d<FaceMaterial>| faces.get(&m.0).unwrap().face;
+        panels.iter().map(|(m, _)| face(m)).collect()
+    }
+
     #[test]
     fn a_closed_portal_shows_whether_its_destination_is_loading_failed_or_ui_only() {
         let ui = "version = \"0.6.0\"\nname = \"A\"\nui = \"page.cml\"";
@@ -2038,35 +2052,42 @@ pub(crate) mod tests {
         let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-places/meadow/scene.glb");
         std::fs::copy(scene, Path::new(&from).join("scene.glb")).unwrap();
 
-        /// The UI-only Place's Portal, then the missing one's.
-        fn looks(app: &mut App) -> Vec<Handle<StandardMaterial>> {
-            let mut query = app.world_mut().query_filtered::<
-                (&MeshMaterial3d<StandardMaterial>, &GlobalTransform),
-                With<crate::portals::PortalPanel>,
-            >();
-            let mut panels: Vec<_> = query.iter(app.world()).collect();
-            panels.sort_by(|a, b| a.1.translation().z.total_cmp(&b.1.translation().z));
-            panels.iter().map(|(m, _)| m.0.clone()).collect()
-        }
         let mut app = walking_app();
         travel(&mut app, &from);
-        let of = app.world().resource::<crate::portals::Looks>();
-        let (closed, loading, failed, solid) = (
-            of.closed.clone(),
-            of.loading.clone(),
-            of.failed.clone(),
-            of.solid.clone(),
-        );
         run_until(&mut app, Vec3::ZERO, |app| {
-            looks(app) == [solid.clone(), failed.clone()]
+            shown(app) == [Face::Open, Face::Failed]
         });
         // A failed one gets another chance once the player has been away.
         run_until(&mut app, FAR_AWAY, |app| {
-            looks(app) == [solid.clone(), closed.clone()]
+            shown(app) == [Face::Open, Face::Far]
         });
         stand(&mut app, Vec3::ZERO);
         app.update();
-        assert_eq!(looks(&mut app), [solid, loading]);
+        assert_eq!(shown(&mut app), [Face::Open, Face::Loading]);
+    }
+
+    #[test]
+    fn a_portal_that_isnt_seamless_shows_an_error_once_walking_in_fails() {
+        let missing = temp_place("look-dead-end", &[]);
+        let portal = format!(
+            "(target = {missing:?}, center = (0.0, 1.0, -3.0), size = (1.0, 2.0), seamless = false)"
+        );
+        let from = format!(
+            "version = \"0.6.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{portal}]"
+        );
+        let from = temp_place("look-not-seamless", &[("place.con", &from)]);
+        let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-places/meadow/scene.glb");
+        std::fs::copy(scene, Path::new(&from).join("scene.glb")).unwrap();
+        let mut app = walking_app();
+        travel(&mut app, &from);
+        until(&mut app, |app| shown(app) == [Face::Open]);
+        app.world_mut().write_message(Travel {
+            from_portal: true,
+            ..Travel::to(missing)
+        });
+        until(&mut app, |app| shown(app) == [Face::Failed]);
+        reload_here(&mut app);
+        until(&mut app, |app| shown(app) == [Face::Open]);
     }
 
     #[test]

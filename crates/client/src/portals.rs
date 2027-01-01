@@ -1,4 +1,4 @@
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 
 use bevy::ecs::system::SystemParam;
 use bevy::math::Affine3A;
@@ -7,6 +7,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use motor::Settings;
 use place::{Address, Back, LoadDistance, Manifest, Sides, manifest};
 
+use crate::faces::{Face, FaceMaterial};
 use crate::labels::{WorldText, sign_height};
 use crate::loading::Loading;
 use crate::places::{
@@ -27,15 +28,15 @@ impl Plugin for PortalsPlugin {
         // arrives the same frame.
         app.init_resource::<PlaceNames>()
             .init_resource::<LastEye>()
-            .add_systems(Startup, make_looks)
+            .init_resource::<DeadEnds>()
             .add_systems(FixedUpdate, hold_off.after(Walking))
             .add_systems(
                 Update,
                 (
                     enter.after(Placing).before(spawn_portals).before(Traveling),
-                    (spawn_portals, glow).after(Traveling).before(Prefetching),
+                    spawn_portals.after(Traveling).before(Prefetching),
                     arrive_eye.after(Showing),
-                    look.after(Prefetching),
+                    (note_dead_ends, look).chain().after(Prefetching),
                     fetch_names.before(Prefetching),
                 ),
             );
@@ -85,30 +86,12 @@ impl Portal {
     }
 }
 
-/// A Portal's glowing panel, which walking collision skips.
+/// A Portal's face, which walking collision skips.
 #[derive(Component)]
 pub struct PortalPanel;
 
 #[derive(Component)]
 pub struct PortalBack;
-
-/// What a closed Portal's panel is made of.
-#[derive(Resource)]
-pub struct Looks {
-    /// Too far away to load.
-    pub closed: Handle<StandardMaterial>,
-    /// Its destination is loading, or next to.
-    pub loading: Handle<StandardMaterial>,
-    pub failed: Handle<StandardMaterial>,
-    /// Never opens into a view.
-    pub solid: Handle<StandardMaterial>,
-    /// A solid back.
-    back: Handle<StandardMaterial>,
-}
-
-const GLOW: LinearRgba = LinearRgba::rgb(0.5, 1.2, 2.5);
-/// Seconds a loading Portal takes to brighten and dim again.
-const PULSE: f32 = 2.0;
 
 /// Where the player's eye was drawn last frame, `None` when it can't be compared with this one.
 #[derive(Resource, Default)]
@@ -407,74 +390,61 @@ fn names_to_fetch(portals: &[manifest::Portal], here: &Address) -> Vec<Address> 
     addresses
 }
 
-fn make_looks(mut materials: ResMut<Assets<StandardMaterial>>, mut commands: Commands) {
-    let glowing = StandardMaterial {
-        base_color: Color::srgba(0.4, 0.7, 1.0, 0.5),
-        emissive: GLOW,
-        alpha_mode: AlphaMode::Blend,
-        ..default()
-    };
-    let failed = StandardMaterial {
-        base_color: Color::srgba(0.3, 0.3, 0.3, 0.7),
-        emissive: LinearRgba::BLACK,
-        ..glowing.clone()
-    };
-    let solid = StandardMaterial {
-        alpha_mode: AlphaMode::Opaque,
-        ..glowing.clone()
-    };
-    let back = StandardMaterial {
-        base_color: Color::srgb(0.12, 0.14, 0.18),
-        ..default()
-    };
-    commands.insert_resource(Looks {
-        closed: materials.add(glowing.clone()),
-        loading: materials.add(glowing),
-        failed: materials.add(failed),
-        solid: materials.add(solid),
-        back: materials.add(back),
-    });
-}
+/// The addresses that failed to load since the player last arrived somewhere, for the Portals that
+/// only load their destination once walked into.
+#[derive(Resource, Default)]
+struct DeadEnds(Vec<Address>);
 
-/// Shows on each closed Portal whether its destination is loading, and whether it ever opens.
-fn look(
+fn note_dead_ends(
     status: Res<Status>,
-    gates: Gates,
-    looks: Res<Looks>,
-    player: Single<&Transform, With<Player>>,
-    portals: Query<(&Portal, &Transform, &ChildOf)>,
-    mut panels: Query<(&ChildOf, &mut MeshMaterial3d<StandardMaterial>), With<PortalPanel>>,
+    mut dead_ends: ResMut<DeadEnds>,
+    mut place: Local<Option<Entity>>,
 ) {
-    for (panel, mut material) in &mut panels {
-        let Ok((portal, at, place)) = portals.get(panel.parent()) else {
-            continue;
-        };
-        let current = status.current.as_ref();
-        let gate = current
-            .filter(|c| c.root == place.parent())
-            .map(|c| gates.gate(portal, at, player.translation, &c.address));
-        let look = match gate {
-            _ if !portal.seamless => &looks.solid,
-            Some(Gate::NeverOpens) => &looks.solid,
-            Some(Gate::Failed) => &looks.failed,
-            // An open one's panel is hidden.
-            Some(Gate::Open | Gate::Loading) => &looks.loading,
-            Some(Gate::TooFar | Gate::BadTarget) | None => &looks.closed,
-        };
-        if material.0 != *look {
-            material.0 = look.clone();
+    let now = status.current.as_ref().map(|c| c.root);
+    if *place != now {
+        *place = now;
+        dead_ends.0.clear();
+    }
+    let failed = status.failed.as_ref();
+    if let Some(Ok(address)) = failed.map(|a| Address::parse(a)) {
+        let address = address.without_fragment();
+        if !dead_ends.0.contains(&address) {
+            dead_ends.0.push(address);
         }
     }
 }
 
-/// From 0 to 1, how bright something loading is at `seconds`.
-pub fn pulse(seconds: f32) -> f32 {
-    0.5 + 0.5 * (seconds * TAU / PULSE).sin()
-}
-
-fn glow(time: Res<Time>, looks: Res<Looks>, mut materials: ResMut<Assets<StandardMaterial>>) {
-    if let Some(mut loading) = materials.get_mut(&looks.loading) {
-        loading.emissive = GLOW * (0.2 + 1.2 * pulse(time.elapsed_secs()));
+/// Shows on each Portal without a view how it stands.
+fn look(
+    status: Res<Status>,
+    gates: Gates,
+    dead_ends: Res<DeadEnds>,
+    player: Single<&Transform, With<Player>>,
+    portals: Query<(&Portal, &Transform, &ChildOf)>,
+    panels: Query<(&ChildOf, &MeshMaterial3d<FaceMaterial>), With<PortalPanel>>,
+    mut materials: ResMut<Assets<FaceMaterial>>,
+) {
+    for (panel, material) in &panels {
+        let Ok((portal, at, place)) = portals.get(panel.parent()) else {
+            continue;
+        };
+        let current = (status.current.as_ref()).filter(|c| c.root == place.parent());
+        let face = match current
+            .map(|c| (gates.gate(portal, at, player.translation, &c.address), c))
+        {
+            Some((Gate::NeverOpens, current)) => match current.address.resolve(&portal.target) {
+                Ok(address) if !dead_ends.0.contains(&address.without_fragment()) => Face::Open,
+                _ => Face::Failed,
+            },
+            Some((Gate::Failed | Gate::BadTarget, _)) => Face::Failed,
+            // An open one's panel is hidden.
+            Some((Gate::Open | Gate::Loading, _)) => Face::Loading,
+            None if !portal.seamless => Face::Open,
+            Some((Gate::TooFar, _)) | None => Face::Far,
+        };
+        if materials.get(&material.0).is_some_and(|m| m.face != face) {
+            materials.get_mut(&material.0).unwrap().face = face;
+        }
     }
 }
 
@@ -484,7 +454,8 @@ pub struct Builder<'w, 's> {
     pub commands: Commands<'w, 's>,
     names: ResMut<'w, PlaceNames>,
     meshes: ResMut<'w, Assets<Mesh>>,
-    looks: Res<'w, Looks>,
+    faces: ResMut<'w, Assets<FaceMaterial>>,
+    materials: ResMut<'w, Assets<StandardMaterial>>,
 }
 
 impl Builder<'_, '_> {
@@ -524,14 +495,17 @@ impl Builder<'_, '_> {
             .with_child((
                 PortalPanel,
                 Mesh3d(self.meshes.add(panel)),
-                MeshMaterial3d(self.looks.closed.clone()),
+                MeshMaterial3d(self.faces.add(FaceMaterial {
+                    face: Face::Far,
+                    size,
+                })),
             ))
             .id();
         if portal.back == Back::Solid {
             self.commands.entity(entity).with_child((
                 PortalBack,
                 Mesh3d(self.meshes.add(back)),
-                MeshMaterial3d(self.looks.back.clone()),
+                MeshMaterial3d(self.materials.add(Color::srgb(0.12, 0.14, 0.18))),
             ));
         }
         let Some((text, _)) = first_label(portal) else {

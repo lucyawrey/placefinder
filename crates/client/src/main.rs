@@ -11,6 +11,7 @@ mod chat;
 mod choices;
 mod controllers;
 mod cuts;
+mod faces;
 mod folders;
 mod frame;
 mod headset;
@@ -146,7 +147,11 @@ fn main() {
         player::PlayerPlugin,
         history::HistoryPlugin,
         last_place::LastPlacePlugin,
-        (portals::PortalsPlugin, added_portals::AddedPortalsPlugin),
+        (
+            faces::FacesPlugin,
+            portals::PortalsPlugin,
+            added_portals::AddedPortalsPlugin,
+        ),
         ready::ReadyPlugin,
         loading::LoadingPlugin,
         (views::ViewsPlugin, reach::ReachPlugin),
