@@ -258,8 +258,8 @@ mod tests {
 
     use super::*;
     use crate::places::tests::{
-        NoneReady, add_walking, app_with, current, example, loaded, run_until, run_until_loaded,
-        stand, to_the_meadow, travel,
+        NoneReady, add_walking, app_with, current, example, load_within, loaded, run_until,
+        run_until_loaded, stand, to_the_meadow, travel,
     };
     use crate::places::{Travel, Unseen};
     use crate::portals::{Gate, Gates};
@@ -268,6 +268,8 @@ mod tests {
         app_with(|app| {
             add_walking(app);
             app.add_plugins(AddedPortalsPlugin);
+            // Home's own Portals lead to big Places, which take a slow computer many seconds.
+            load_within(app, 0.0);
         })
     }
 
