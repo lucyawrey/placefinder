@@ -201,6 +201,8 @@ pub struct Portal {
     pub back: Back,
     /// `None` leaves it to the player's setting.
     pub load_distance: Option<LoadDistance>,
+    /// Whether a solid frame stands around it.
+    pub frame: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]

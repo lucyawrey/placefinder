@@ -519,6 +519,27 @@ mod tests {
     }
 
     #[test]
+    fn a_places_own_frame_stops_a_teleport_that_its_opening_lets_through() {
+        let mut app = at_a_portal("teleport-frame", "", ", frame = true");
+        ticks(&mut app, 2);
+        let goes_through = |app: &mut App, x| {
+            let (goal, ..) = throw(app, Vec3::new(x, 0.0, 0.0), 0.0);
+            matches!(goal, Some(Goal::Through(..)))
+        };
+        assert!(goes_through(&mut app, 0.0));
+        let mut portals = app.world_mut().query::<(&Portal, &ChildOf)>();
+        let half = portals.iter(app.world()).next().unwrap().0.half_size.x;
+        // The hand is 0.2 m to the right.
+        let post = half + crate::frames::WIDTH / 2.0;
+        assert!(!goes_through(&mut app, post - 0.2));
+        let Collision::Built(world) = app.world().resource::<Collision>() else {
+            panic!("no collision world");
+        };
+        let from = Vec3::new(post, 1.0, 0.0);
+        assert!(world.blocked(from, from + Vec3::Z * -4.0) > 0.0);
+    }
+
+    #[test]
     fn an_arc_from_a_hand_through_a_portal_starts_at_the_hand() {
         let mut app = at_a_portal("teleport-hand-through", "", "");
         ticks(&mut app, 1);

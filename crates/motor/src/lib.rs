@@ -1,4 +1,6 @@
-use parry3d::math::{Pose, Vector};
+use std::sync::Arc;
+
+use parry3d::math::{Pose, Rotation, Vector};
 use parry3d::query::{self, PointQuery, Ray, RayCast, ShapeCastOptions};
 use parry3d::shape::{
     Capsule, Compound, ConvexPolyhedron, Shape, SharedShape, TriMesh, TriMeshFlags,
@@ -66,7 +68,7 @@ pub struct Solid {
 /// What the player collides with, in world space: triangles, and convex hulls standing in for
 /// small, dense meshes.
 pub struct World {
-    mesh: Option<TriMesh>,
+    mesh: Option<Arc<TriMesh>>,
     hulls: Option<Compound>,
 }
 
@@ -90,7 +92,23 @@ impl World {
         World {
             mesh: (!triangles.is_empty())
                 .then(|| TriMesh::with_flags(vertices, triangles, flags).ok())
-                .flatten(),
+                .flatten()
+                .map(Arc::new),
+            hulls: (!hulls.is_empty()).then(|| Compound::new(hulls)),
+        }
+    }
+
+    /// A copy with more boxes, each given by its middle, its rotation and half its size.
+    pub fn with_boxes(&self, boxes: impl IntoIterator<Item = (Vec3, Rotation, Vec3)>) -> World {
+        let mut hulls: Vec<_> = (self.hulls.iter())
+            .flat_map(|hulls| hulls.shapes().iter().cloned())
+            .collect();
+        hulls.extend(boxes.into_iter().map(|(middle, rotation, half)| {
+            let shape = SharedShape::cuboid(half.x, half.y, half.z);
+            (Pose::from_parts(middle, rotation), shape)
+        }));
+        World {
+            mesh: self.mesh.clone(),
             hulls: (!hulls.is_empty()).then(|| Compound::new(hulls)),
         }
     }
@@ -130,7 +148,7 @@ impl World {
     }
 
     fn solids(&self) -> impl Iterator<Item = &dyn Shape> {
-        let mesh = self.mesh.iter().map(|m| m as &dyn Shape);
+        let mesh = self.mesh.iter().map(|m| &**m as &dyn Shape);
         mesh.chain(self.hulls.iter().map(|h| h as &dyn Shape))
     }
 }

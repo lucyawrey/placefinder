@@ -17,8 +17,8 @@ use crate::player::{Mode, Player};
 use crate::restart::{Restart, in_vr};
 use crate::settings::{
     ChatFolder, ChatMode, ChatOn, EnterOpens, Home, Immersive, LookSpeed, PanelSizes,
-    PortalDistances, Saving, Seated, SmoothTurning, VrMovement, VrPreview, shown_folder,
-    typed_folder,
+    PortalDistances, PortalFrame, Saving, Seated, SmoothTurning, VrMovement, VrPreview,
+    shown_folder, typed_folder,
 };
 use crate::sheets::{self, OpenSheet, Sheet};
 use crate::suggestions::{Suggestion, Suggestions, pick};
@@ -35,6 +35,7 @@ impl Plugin for SettingsScreenPlugin {
             .init_resource::<Immersive>()
             .init_resource::<PanelSizes>()
             .init_resource::<PortalDistances>()
+            .init_resource::<PortalFrame>()
             .init_resource::<Keybinds>()
             .init_resource::<VrPreview>()
             .init_resource::<VrMovement>()
@@ -321,7 +322,7 @@ fn act(
         ResMut<LookSpeed>,
         ResMut<Keybinds>,
     ),
-    mut distances: ResMut<PortalDistances>,
+    (mut distances, mut frame): (ResMut<PortalDistances>, ResMut<PortalFrame>),
     mut panels: ResMut<PanelSizes>,
     mut saving: ResMut<Saving>,
     mut drop_places: MessageWriter<DropPlaces>,
@@ -355,6 +356,10 @@ fn act(
             }
             EventKind::Change(Value::Bool(on)) if id == "seated" => {
                 seated.0 = *on;
+                saving.flag(id, *on);
+            }
+            EventKind::Change(Value::Bool(on)) if id == "portal_frame" => {
+                frame.0 = *on;
                 saving.flag(id, *on);
             }
             EventKind::Change(value) if id == "immersive" => {
@@ -454,6 +459,7 @@ fn act(
                 enter.0 = false;
                 *home = Home::default();
                 *distances = PortalDistances::default();
+                *frame = PortalFrame::default();
                 screen.bad_home = None;
                 fields.extend([
                     "immersive",
@@ -462,6 +468,7 @@ fn act(
                     "home",
                     "portal_load_distance",
                     "opened_portal_distance",
+                    "portal_frame",
                 ]);
             }
             "ai" => {
@@ -564,7 +571,7 @@ fn show(
         Res<Seated>,
         Res<LookSpeed>,
     ),
-    distances: Res<PortalDistances>,
+    (distances, frame): (Res<PortalDistances>, Res<PortalFrame>),
     panels: Res<PanelSizes>,
     saving: Res<Saving>,
     (headset, controllers): (Option<Res<XrState>>, Query<&Controller>),
@@ -685,6 +692,7 @@ fn show(
     set("start_at_last_place", &|e| e.checked = last.on);
     set("vr_preview", &|e| e.checked = preview.0);
     set("seated", &|e| e.checked = seated.0);
+    set("portal_frame", &|e| e.checked = frame.0);
     set("moving", &|e| {
         let name = (VrMovement::ALL.iter()).find(|(_, m)| m == &*moving);
         e.value = Value::Text(name.unwrap().0.into());
@@ -955,6 +963,24 @@ mod tests {
         assert!(!app.world().resource::<LastPlace>().on);
         reset_vr(&mut app);
         assert!(!seated(&app));
+    }
+
+    #[test]
+    fn the_frame_on_opened_portals_is_on_until_turned_off() {
+        let mut app = opened("");
+        let framed = |app: &App| app.world().resource::<PortalFrame>().0;
+        assert!(framed(&app));
+        send(
+            &mut app,
+            "portal_frame",
+            EventKind::Change(Value::Bool(false)),
+        );
+        assert!(!framed(&app));
+        for _ in 0..2 {
+            focus(&mut app, "reset_general");
+            send(&mut app, "reset_general", EventKind::Activate);
+        }
+        assert!(framed(&app));
     }
 
     fn reset_vr(app: &mut App) {

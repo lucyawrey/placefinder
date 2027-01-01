@@ -14,6 +14,7 @@ mod cuts;
 mod faces;
 mod folders;
 mod frame;
+mod frames;
 mod headset;
 mod history;
 mod keybinds;
@@ -210,6 +211,7 @@ fn main() {
     app.insert_resource(settings.vr_movement);
     app.insert_resource(settings.smooth_turning);
     app.insert_resource(settings.seated);
+    app.insert_resource(settings.portal_frame);
     let mut last = last_place::LastPlace::read(settings.start_at_last_place);
     let target = match address {
         Some(address) => {

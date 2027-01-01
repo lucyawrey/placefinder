@@ -253,6 +253,10 @@
                 <Text>Portal Spawn Distance</Text>
                 <Box direction=Horizontal align=Center><Slider id="opened_portal_distance" width=Px(280.0) min=1.5 max=5.0 step=0.5/><Box width=Px(56.0) align=End><Text id="opened_portal_distance_shown" color=Muted font=Mono font_size=S/></Box></Box>
               </Box>
+              <Box height=Px(1.0) background=Line/>
+              <Toggle id="portal_frame" text="[name of the setting for the frame on opened Portals]" justify=Between height=Px(56.0)/>
+              <Text color=Muted font_size=S>[says the frame is solid, so turning it off also removes what you can bump into]</Text>
+              <Box height=Px(12.0)/>
               </Box><Box width=Px(16.0)/></Box>
               <Box id="drop_places" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="drop_places_text"/></Box>
               <Box id="reset_general" pressable=true focusable=true direction=Horizontal align=Center justify=Center height=Px(44.0) background=Raised border=Px(1.0) border_color=Line radius=Px(22.0)><Text id="reset_general_text"/></Box>

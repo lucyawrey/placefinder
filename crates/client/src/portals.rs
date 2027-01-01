@@ -8,6 +8,7 @@ use motor::Settings;
 use place::{Address, Back, LoadDistance, Manifest, Sides, manifest};
 
 use crate::faces::{Face, FaceMaterial};
+use crate::frames::{self, FrameMesh};
 use crate::labels::{WorldText, sign_height};
 use crate::loading::Loading;
 use crate::places::{
@@ -56,6 +57,7 @@ pub struct Portal {
     pub load_distance: Option<f32>,
     /// Where it leads out of, in place of what `exit` gives.
     pub out: Option<Transform>,
+    pub framed: bool,
 }
 
 impl Portal {
@@ -487,6 +489,7 @@ impl Builder<'_, '_> {
                     back: portal.back,
                     load_distance: portal.load_distance.map(LoadDistance::metres),
                     out,
+                    framed: portal.frame,
                 },
                 frame(portal),
                 Visibility::default(),
@@ -507,6 +510,15 @@ impl Builder<'_, '_> {
                 Mesh3d(self.meshes.add(back)),
                 MeshMaterial3d(self.materials.add(Color::srgb(0.12, 0.14, 0.18))),
             ));
+        }
+        if portal.frame {
+            for (mesh, material) in frames::meshes(size / 2.0) {
+                self.commands.entity(entity).with_child((
+                    FrameMesh,
+                    Mesh3d(self.meshes.add(mesh)),
+                    MeshMaterial3d(self.materials.add(material)),
+                ));
+            }
         }
         let Some((text, _)) = first_label(portal) else {
             return entity;
@@ -846,6 +858,7 @@ mod tests {
             cross_early: None,
             back: Back::Portal,
             load_distance: Some(LoadDistance::Unlimited),
+            frame: false,
         }
     }
 

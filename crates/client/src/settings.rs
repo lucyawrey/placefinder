@@ -27,6 +27,7 @@ struct File {
     seated: bool,
     portal_load_distance: Option<f32>,
     opened_portal_distance: Option<f32>,
+    portal_frame: bool,
     menu_panel_width: Option<f32>,
     menu_panel_distance: Option<f32>,
     ui_place_panel_width: Option<f32>,
@@ -226,6 +227,16 @@ impl Default for PortalDistances {
     }
 }
 
+/// Whether the Portals people open have a frame.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct PortalFrame(pub bool);
+
+impl Default for PortalFrame {
+    fn default() -> Self {
+        PortalFrame(true)
+    }
+}
+
 pub struct Settings {
     pub home: String,
     pub start_at_last_place: bool,
@@ -238,6 +249,7 @@ pub struct Settings {
     pub smooth_turning: SmoothTurning,
     pub seated: Seated,
     pub portals: PortalDistances,
+    pub portal_frame: PortalFrame,
     pub panels: PanelSizes,
     pub keybinds: Keybinds,
     pub look_speed: LookSpeed,
@@ -524,6 +536,7 @@ fn from_file(file: File, path: &Path) -> Settings {
         vr_movement: file.vr_movement,
         smooth_turning: SmoothTurning(file.smooth_turning),
         seated: Seated(file.seated),
+        portal_frame: PortalFrame(file.portal_frame),
         saving: Saving::default(),
         look_speed: LookSpeed(length("look_speed", file.look_speed, 1.0)),
         keybinds: keybinds(

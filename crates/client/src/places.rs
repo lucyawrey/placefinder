@@ -15,7 +15,7 @@ use ui::{FollowLink, ReadError, Tree, UiRoot};
 use crate::player::{Player, Showing, Solids, Staying};
 use crate::portals::{Crossing, Portal};
 use crate::ready::{Drawable, Ready};
-use crate::settings::PortalDistances;
+use crate::settings::{PortalDistances, PortalFrame};
 use crate::source::{Bases, Files, SOURCE};
 
 /// Loads Places and moves between them. Travel only swaps Places once the new one has fully
@@ -33,6 +33,7 @@ impl Plugin for PlacesPlugin {
             .add_message::<Spawned>()
             .init_resource::<Status>()
             .init_resource::<PortalDistances>()
+            .init_resource::<PortalFrame>()
             .init_resource::<Failed>()
             .init_resource::<Unseen>()
             .init_resource::<Held>()

@@ -25,6 +25,7 @@ class Settings(
   seated: Bool = false
   portal_load_distance: Float? = None
   opened_portal_distance: Float? = None
+  portal_frame: Bool = true
   menu_panel_width: Float? = None
   menu_panel_distance: Float? = None
   ui_place_panel_width: Float? = None

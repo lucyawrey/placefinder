@@ -47,6 +47,8 @@ class Portal(
   cross_early: Bool? = None
   back: Back = Back.Portal
   load_distance: LoadDistance? = None
+  // Puts a frame around it. The frame is solid, so people bump into it.
+  frame: Bool = false
 )
 
 class Spawn(center: (Float, Float, Float)? = None, yaw: Float = 0.0, portal: String? = None)
