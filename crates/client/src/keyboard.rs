@@ -502,6 +502,7 @@ fn below(panel: &GlobalTransform, eyes: Vec3) -> Transform {
 #[cfg(test)]
 mod tests {
     use bevy::ecs::system::RunSystemOnce;
+    use bevy::time::TimeUpdateStrategy;
     use bevy::ui::UiGlobalTransform;
 
     use super::*;
@@ -532,6 +533,8 @@ mod tests {
     fn at(place: &str) -> App {
         let mut app = in_headset(place);
         app.insert_resource(Holding([REST; 2]))
+            // However slow the computer, no key is held for long unless a test passes time.
+            .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO))
             .add_systems(Update, super::place::<Head>.after(show));
         app.world_mut()
             .spawn((Head, Transform::from_translation(EYES)));
@@ -567,6 +570,13 @@ mod tests {
         let lands = app.world_mut().run_system_once(act).unwrap();
         (0..4).for_each(|_| app.update());
         lands.map(|lands| lands.is_some())
+    }
+
+    fn pass(app: &mut App, time: Duration) {
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(time));
+        app.update();
+        app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::ZERO));
+        (0..2).for_each(|_| app.update());
     }
 
     fn pull(app: &mut App, hand: usize, at: Vec3) {
@@ -704,14 +714,12 @@ mod tests {
         let back = key(&mut app, '⌫');
         hold(&mut app, LEFT, (back, true, false));
         assert_eq!(typed(&app), "abcde");
-        std::thread::sleep(REPEATS_AFTER);
-        (0..2).for_each(|_| app.update());
+        pass(&mut app, REPEATS_AFTER);
+        pass(&mut app, REPEATS_EVERY);
+        assert_eq!(typed(&app), "abc");
         hold(&mut app, LEFT, (back, false, false));
-        let left = typed(&app);
-        assert!(left.len() < 5, "{left}");
-        std::thread::sleep(REPEATS_EVERY);
-        (0..2).for_each(|_| app.update());
-        assert_eq!(typed(&app), left);
+        pass(&mut app, REPEATS_AFTER);
+        assert_eq!(typed(&app), "abc");
     }
 
     #[test]
@@ -724,10 +732,8 @@ mod tests {
         let turn = key(&mut app, '⇄');
         pull(&mut app, RIGHT, turn);
         hold(&mut app, LEFT, (back, false, false));
-        let left = typed(&app);
-        std::thread::sleep(REPEATS_AFTER);
-        (0..2).for_each(|_| app.update());
-        assert_eq!(typed(&app), left);
+        pass(&mut app, REPEATS_AFTER);
+        assert_eq!(typed(&app), "#ab!cde");
     }
 
     #[test]
