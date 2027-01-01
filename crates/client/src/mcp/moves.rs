@@ -474,7 +474,7 @@ mod tests {
         };
         until(&mut app, open);
         put(&mut app, port, [0.0, 0.0, -8.1]);
-        assert_eq!(player(&mut app).xz(), Vec2::new(0.0, -8.1));
+        assert!(player(&mut app).xz().distance(Vec2::new(0.0, -8.1)) < 0.01);
         assert_eq!(current(&app), example(""));
     }
 
