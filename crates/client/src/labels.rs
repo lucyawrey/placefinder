@@ -103,7 +103,7 @@ const BRIGHTNESS: f32 = 3.0;
 const MAX_TEXTURE_SIDE: f32 = 4096.0;
 
 /// The height of the line with a Portal's name, in metres.
-const NAME_HEIGHT: f32 = 0.25;
+const NAME_HEIGHT: f32 = 0.19;
 /// The parts of a Portal's label, as multiples of its font size.
 const LABEL: f32 = 2.0;
 const LABEL_WITH_ADDRESS: f32 = 2.84;

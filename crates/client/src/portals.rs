@@ -386,9 +386,9 @@ struct NameFetch {
 }
 
 /// Between a Portal's opening and its label, in metres.
-const LABEL_GAP: f32 = 0.15;
+const LABEL_GAP: f32 = 0.06;
 /// How near the player is to a Portal whose label shows its address, in metres.
-const CLOSE: f32 = 3.0;
+const CLOSE: f32 = 4.0;
 /// How many characters of an address fit on a label.
 const LONGEST_ADDRESS: usize = 40;
 const MAX_NAME_FETCHES: usize = 4;
