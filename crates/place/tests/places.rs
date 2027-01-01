@@ -101,14 +101,14 @@ fn refuses_other_manifest_versions_but_reads_any_patch() {
             "{version}"
         );
     }
-    let address = temp_place("patch", &[("place.con", &versioned("\"0.5.7\""))]);
+    let address = temp_place("patch", &[("place.con", &versioned("\"0.6.7\""))]);
     assert!(load(&address).is_ok());
 }
 
 #[test]
 fn refuses_two_portals_with_one_name() {
     let portal = "(target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0), name = \"gate\")";
-    let manifest = format!("{}\nportals = [{portal}, {portal}]", versioned("\"0.5.0\""));
+    let manifest = format!("{}\nportals = [{portal}, {portal}]", versioned("\"0.6.0\""));
     let address = temp_place("duplicate", &[("place.con", &manifest)]);
     assert!(matches!(
         load(&address),
@@ -118,7 +118,7 @@ fn refuses_two_portals_with_one_name() {
 
 #[test]
 fn a_ui_only_place_loads_and_ignores_capture_mouse() {
-    let manifest = "version = \"0.5.0\"\nname = \"A\"\nui = \"page.cml\"\ncapture_mouse = true";
+    let manifest = "version = \"0.6.0\"\nname = \"A\"\nui = \"page.cml\"\ncapture_mouse = true";
     let (_, manifest) = load(&temp_place("ui", &[("place.con", manifest)])).unwrap();
     assert_eq!(manifest.ui.as_deref(), Some("page.cml"));
     assert!(!manifest.capture_mouse);
@@ -126,19 +126,20 @@ fn a_ui_only_place_loads_and_ignores_capture_mouse() {
 
 #[test]
 fn refuses_both_or_neither_of_scene_and_ui_and_scene_fields_with_ui() {
-    let ui = "version = \"0.5.0\"\nname = \"A\"\nui = \"page.cml\"";
+    let ui = "version = \"0.6.0\"\nname = \"A\"\nui = \"page.cml\"";
     let portal = "(target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0))";
     let cases = [
         (
-            format!("{}\nui = \"page.cml\"", versioned("\"0.5.0\"")),
+            format!("{}\nui = \"page.cml\"", versioned("\"0.6.0\"")),
             "both",
         ),
-        ("version = \"0.5.0\"\nname = \"A\"".into(), "neither"),
+        ("version = \"0.6.0\"\nname = \"A\"".into(), "neither"),
         (
-            "version = \"0.5.0\"\nname = \"A\"\nscene = \"s.gltf\"".into(),
+            "version = \"0.6.0\"\nname = \"A\"\nscene = \"s.gltf\"".into(),
             "no spawn",
         ),
         (format!("{ui}\nspawn = (center = (0.0, 0.0, 0.0))"), "spawn"),
+        (format!("{ui}\nparts = [(name = \"leaves\")]"), "parts"),
         (format!("{ui}\nportals = [{portal}]"), "portals"),
         (
             format!("{ui}\nlabels = [(text = \"Hi\", center = (0.0, 0.0, 0.0))]"),
@@ -162,6 +163,27 @@ fn refuses_both_or_neither_of_scene_and_ui_and_scene_fields_with_ui() {
 }
 
 #[test]
+fn a_parts_name_can_only_end_with_a_star() {
+    let read = |name: &str| {
+        let manifest = format!("{}\nparts = [(name = {name:?})]", versioned("\"0.6.0\""));
+        load(&temp_place("parts", &[("place.con", &manifest)]))
+    };
+    let part = |name: &str| read(name).unwrap().1.parts[0].clone();
+    assert!(part("leaves*").names("leaves_2") && !part("leaves*").names("fallen_leaves"));
+    assert!(part("wall").names("wall") && !part("wall").names("wall_2"));
+    assert!(part("*").names("anything") && part("café").names("café"));
+    for name in ["", "*_leaves", "old*wall", "**"] {
+        assert!(
+            matches!(
+                read(name),
+                Err(LoadError::Manifest(ManifestError::PartName(_)))
+            ),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
 fn refuses_files_outside_the_place_on_every_platform() {
     let base = example("").base();
     for path in ["../../x.gltf", "..\\..\\x.gltf", "C:/x.gltf", "a/C:x.gltf"] {
@@ -173,7 +195,7 @@ fn refuses_files_outside_the_place_on_every_platform() {
 }
 
 const JSON: &str =
-    r#"{"version": "0.5.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 1, 0]}}"#;
+    r#"{"version": "0.6.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 1, 0]}}"#;
 
 #[test]
 fn a_folder_without_place_con_loads_place_json_with_defaults() {
@@ -189,14 +211,14 @@ fn a_folder_without_place_con_loads_place_json_with_defaults() {
 fn place_con_wins_over_place_json() {
     let address = temp_place(
         "both",
-        &[("place.con", &versioned("\"0.5.0\"")), ("place.json", JSON)],
+        &[("place.con", &versioned("\"0.6.0\"")), ("place.json", JSON)],
     );
     assert_eq!(load(&address).unwrap().1.name, "A");
 }
 
 #[test]
 fn reads_json_as_exporters_write_it_and_refuses_it_like_con() {
-    let portal = r#"{"version": "0.5.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
+    let portal = r#"{"version": "0.6.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
         "portals": [{"target": "../b", "center": [1, 2, 3], "size": [1, 2]}]}"#;
     let folder = temp_place(
         "json-named",
@@ -204,7 +226,7 @@ fn reads_json_as_exporters_write_it_and_refuses_it_like_con() {
             ("lobby.place.json", portal),
             ("plain.json", JSON),
             ("wrong.place.json", &JSON.replace("[0, 1, 0]", "\"up\"")),
-            ("newer.place.json", &JSON.replace("0.5.0", "0.6.0")),
+            ("newer.place.json", &JSON.replace("0.6.0", "0.7.0")),
         ],
     );
     let named = |file: &str| load(&folder.resolve(file).unwrap());
@@ -226,7 +248,7 @@ fn reads_json_as_exporters_write_it_and_refuses_it_like_con() {
 #[test]
 fn loads_a_named_manifest_only_if_marked_as_a_place() {
     let fields =
-        "version = \"0.5.0\", name = \"A\", scene = \"s.gltf\", spawn = (center = (0.0, 0.0, 0.0))";
+        "version = \"0.6.0\", name = \"A\", scene = \"s.gltf\", spawn = (center = (0.0, 0.0, 0.0))";
     let (written, plain) = (format!("Place({fields})"), format!("({fields})"));
     let folder = temp_place(
         "named",
@@ -248,7 +270,7 @@ fn loads_a_named_manifest_only_if_marked_as_a_place() {
 
 #[test]
 fn reads_labels_and_portal_signs() {
-    let manifest = r#"version = "0.5.0"
+    let manifest = r#"version = "0.6.0"
 name = "A"
 scene = "s.gltf"
 spawn = (center = (0.0, 0.0, 0.0))
@@ -273,7 +295,7 @@ fn a_portal_can_have_its_own_load_distance_or_no_limit_but_not_zero() {
     let con = |distance: &str| {
         let portal =
             format!("(target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0){distance})");
-        let manifest = format!("{}\nportals = [{portal}]", versioned("\"0.5.0\""));
+        let manifest = format!("{}\nportals = [{portal}]", versioned("\"0.6.0\""));
         load(&temp_place("load-distance", &[("place.con", &manifest)]))
             .map(|(_, manifest)| manifest.portals[0].load_distance)
     };
@@ -290,7 +312,7 @@ fn a_portal_can_have_its_own_load_distance_or_no_limit_but_not_zero() {
         con(", load_distance = Within(0.0)"),
         Err(LoadError::Manifest(ManifestError::LoadDistance(_)))
     ));
-    let json = r#"{"version": "0.5.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
+    let json = r#"{"version": "0.6.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
         "portals": [{"target": "../b", "center": [1, 2, 3], "size": [1, 2], "load_distance": "Unlimited"},
             {"target": "../c", "center": [1, 2, 3], "size": [1, 2], "load_distance": {"type": "Within", "metres": 20}}]}"#;
     let (_, manifest) = load(&temp_place("load-distance-json", &[("place.json", json)])).unwrap();
@@ -308,7 +330,7 @@ fn a_portal_can_have_its_own_load_distance_or_no_limit_but_not_zero() {
 fn a_portal_needs_a_size_above_zero() {
     for size in ["-1.5, 2.0", "1.5, 0.0"] {
         let portal = format!("(target = \"b\", center = (0.0, 1.0, 0.0), size = ({size}))");
-        let manifest = format!("{}\nportals = [{portal}]", versioned("\"0.5.0\""));
+        let manifest = format!("{}\nportals = [{portal}]", versioned("\"0.6.0\""));
         assert!(matches!(
             load(&temp_place("portal-size", &[("place.con", &manifest)])),
             Err(LoadError::Manifest(ManifestError::PortalSize(_)))
@@ -319,7 +341,7 @@ fn a_portal_needs_a_size_above_zero() {
 #[test]
 fn a_place_can_set_and_lock_how_players_move() {
     let con = |rest: &str| {
-        let manifest = format!("{}\n{rest}", versioned("\"0.5.0\""));
+        let manifest = format!("{}\n{rest}", versioned("\"0.6.0\""));
         load(&temp_place("movement", &[("place.con", &manifest)])).map(|(_, m)| m.movement)
     };
     let museum = Movement {
@@ -333,7 +355,7 @@ fn a_place_can_set_and_lock_how_players_move() {
         con("movement = (speed = 1.5, jump_height = 0.0, lock = Locked)").unwrap(),
         museum
     );
-    let json = r#"{"version": "0.5.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
+    let json = r#"{"version": "0.6.0", "name": "J", "scene": "s.gltf", "spawn": {"center": [0, 0, 0]},
         "movement": {"speed": 1.5, "jump_height": 0, "lock": "Locked"}}"#;
     let (_, manifest) = load(&temp_place("movement-json", &[("place.json", json)])).unwrap();
     assert_eq!(manifest.movement, museum);
@@ -357,7 +379,7 @@ fn a_place_can_set_and_lock_how_players_move() {
 fn a_spawn_is_a_position_or_a_portal_of_the_place() {
     let con = |spawn: &str| {
         let manifest = format!(
-            r#"version = "0.5.0"
+            r#"version = "0.6.0"
 name = "A"
 scene = "s.gltf"
 spawn = ({spawn})
@@ -367,7 +389,7 @@ portals = [(target = "b", name = "gate", center = (0.0, 1.0, 0.0), size = (1.0, 
     };
     let gate = con(r#"portal = "gate""#).unwrap();
     assert_eq!((gate.center, gate.portal.as_deref()), (None, Some("gate")));
-    let json = r#"{"version": "0.5.0", "name": "J", "scene": "s.gltf", "spawn": {"portal": "gate"},
+    let json = r#"{"version": "0.6.0", "name": "J", "scene": "s.gltf", "spawn": {"portal": "gate"},
         "portals": [{"target": "b", "name": "gate", "center": [0, 1, 0], "size": [1, 2]}]}"#;
     let (_, manifest) = load(&temp_place("spawn-json", &[("place.json", json)])).unwrap();
     assert_eq!(manifest.spawn, Some(gate));

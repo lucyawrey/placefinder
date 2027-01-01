@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use motor::{Settings, World};
 use place::{Address, Back, LoadDistance, Sides, manifest};
 
-use crate::places::{Arrived, Failed, Place, Prefetching, Status, Traveling};
+use crate::places::{Arrived, Failed, Held, Place, Prefetching, Status, Stays, Traveling};
 use crate::player::{Collision, Eye, Mode, Movement, Player, Showing};
 use crate::portals::{Builder, Portal, at_spawn, turned};
 use crate::settings::PortalDistances;
@@ -30,10 +30,12 @@ pub struct OpenPortal(pub String);
 
 /// The Portal the player opened. Another one replaces it.
 #[derive(Component)]
+#[require(Stays)]
 pub struct Opened;
 
 /// Leads back to the Portal the player came through.
 #[derive(Component)]
+#[require(Stays)]
 struct WayBack(Entity);
 
 /// How far from it the player is when a way back goes, in metres.
@@ -117,7 +119,7 @@ fn open(
     mut arrived: MessageReader<Arrived>,
     mut waiting: Local<Option<String>>,
     mut status: ResMut<Status>,
-    mut failed: ResMut<Failed>,
+    (mut failed, mut held): (ResMut<Failed>, ResMut<Held>),
     player: Single<(&Transform, &Player)>,
     eye: Single<&GlobalTransform, With<Eye>>,
     collision: Res<Collision>,
@@ -170,6 +172,7 @@ fn open(
     };
     status.clear_problems();
     failed.clear(&address.without_fragment());
+    held.allow(&address);
     for (old, .., parent, opened) in &portals {
         if opened && parent.parent() == root {
             builder.commands.entity(old).despawn();
@@ -254,11 +257,11 @@ mod tests {
     use bevy::ecs::system::SystemState;
 
     use super::*;
-    use crate::places::Unseen;
     use crate::places::tests::{
-        add_walking, app_with, current, example, loaded, run_until, run_until_loaded, stand,
-        to_the_meadow, travel,
+        NoneReady, add_walking, app_with, current, example, loaded, run_until, run_until_loaded,
+        stand, to_the_meadow, travel,
     };
+    use crate::places::{Travel, Unseen};
     use crate::portals::{Gate, Gates};
 
     fn app() -> App {
@@ -378,6 +381,54 @@ mod tests {
     }
 
     #[test]
+    fn walking_out_while_the_place_loads_again_still_leaves_a_way_back() {
+        let mut app = app();
+        travel(&mut app, &example(""));
+        let spot = Vec3::new(0.5, 0.0, 3.0);
+        let there = to_the_meadow("way-back-reload", "", "");
+        open(&mut app, &there);
+        run_until(&mut app, spot, |app| {
+            let mut places = app.world_mut().query::<&Place>();
+            let mut places = places.iter(app.world());
+            places.any(|p| p.address.to_string() == there)
+        });
+        let entrance = spot + Vec3::Z * -PortalDistances::default().opened;
+        stand(&mut app, entrance + Vec3::Z * 0.1);
+        app.update();
+        app.insert_resource(NoneReady);
+        app.world_mut().write_message(Travel::to(example("")));
+        app.update();
+        stand(&mut app, entrance + Vec3::Z * -0.1);
+        app.update();
+        assert_eq!(current(&app), there);
+        app.update();
+        let [(_, target, _)] = &added::<WayBack>(&mut app)[..] else {
+            panic!("there's a way back");
+        };
+        assert_eq!(*target, example(""));
+        assert_eq!(app.world().resource::<Status>().reloading, None);
+    }
+
+    #[test]
+    fn an_opened_portal_stays_when_the_place_is_loaded_again() {
+        let mut app = app();
+        travel(&mut app, &example(""));
+        open(&mut app, &example("meadow"));
+        wait(&mut app, Vec3::new(0.0, 0.0, 3.0));
+        let before = added::<Opened>(&mut app);
+        app.world_mut().write_message(Travel::to(example("")));
+        app.update();
+        run_until(&mut app, Vec3::new(0.0, 0.0, 3.0), |app| {
+            app.world().resource::<Status>().reloading.is_none()
+        });
+        app.update();
+        let after = added::<Opened>(&mut app);
+        assert_eq!(after.len(), 1);
+        assert_ne!(after[0].0, before[0].0, "it's in the new version");
+        assert_eq!(after[0].2, before[0].2);
+    }
+
+    #[test]
     fn a_portal_opened_to_the_same_place_leads_to_its_spawn() {
         let mut app = app();
         travel(&mut app, &example(""));
@@ -445,7 +496,11 @@ mod tests {
 
     /// A floor at 0, 10 m to each side, and walls as tall as a room from one corner to another.
     fn walled(walls: &[[Vec2; 2]]) -> World {
-        let quad = |[a, b, c, d]: [Vec3; 4]| (vec![a, b, c, d], vec![[0, 1, 2], [0, 2, 3]]);
+        let quad = |corners: [Vec3; 4]| motor::Solid {
+            points: corners.to_vec(),
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            exact: false,
+        };
         let floor = [(-10.0, -10.0), (-10.0, 10.0), (10.0, 10.0), (10.0, -10.0)];
         let walls = walls.iter().map(|[a, b]| {
             let corner = |at: &Vec2, y| Vec3::new(at.x, y, at.y);

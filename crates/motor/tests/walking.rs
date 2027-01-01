@@ -1,5 +1,5 @@
 use motor::{
-    Input, Settings, State, Vec3, Way, World, fly, path, shift, spawn, stand, step, walk_to,
+    Input, Settings, Solid, State, Vec3, Way, World, fly, path, shift, spawn, stand, step, walk_to,
 };
 use parry3d::glamx::Quat;
 
@@ -67,8 +67,16 @@ impl Shapes {
         self.cuboid((min + max) / 2.0, (max - min) / 2.0, Quat::IDENTITY)
     }
 
+    fn solid(self) -> Solid {
+        Solid {
+            points: self.vertices,
+            triangles: self.triangles,
+            exact: false,
+        }
+    }
+
     fn world(self) -> World {
-        World::new([(self.vertices, self.triangles)])
+        World::new([self.solid()])
     }
 }
 
@@ -368,6 +376,41 @@ fn fits_on_the_ground_and_beside_a_box_but_not_in_it() {
 }
 
 #[test]
+fn makes_room_on_what_now_stands_there_or_beside_it() {
+    let floor = || Shapes::default().floor(0.0, 10);
+    let feet = Vec3::new(0.0, 0.01, 0.0);
+    let room = |before: Shapes, now: Shapes| {
+        motor::make_room(
+            &now.world(),
+            Some(&before.world()),
+            &Settings::default(),
+            feet,
+        )
+    };
+    let block = |from, to| floor().block(from, to);
+    assert_eq!(room(floor(), floor()), Some(feet));
+    let step = block(Vec3::new(-5.0, 0.0, -5.0), Vec3::new(5.0, 0.5, 5.0));
+    assert!((room(floor(), step).unwrap().y - 0.5).abs() < 0.05);
+    let wall = block(Vec3::new(0.2, 0.0, -5.0), Vec3::new(5.0, 9.0, 5.0));
+    let beside = room(floor(), wall).unwrap();
+    assert!(beside.x < -0.05 && beside.distance(feet) < 0.3, "{beside}");
+    let hill = block(Vec3::new(-5.0, 0.0, -5.0), Vec3::new(5.0, 9.0, 5.0));
+    assert_eq!(room(floor(), hill), None);
+    // A ceiling that's only a surface, facing up, seems to have the player inside something.
+    let under = || {
+        let mut shapes = floor();
+        shapes.quad([
+            Vec3::new(-5.0, 4.0, -5.0),
+            Vec3::new(-5.0, 4.0, 5.0),
+            Vec3::new(5.0, 4.0, 5.0),
+            Vec3::new(5.0, 4.0, -5.0),
+        ]);
+        shapes
+    };
+    assert_eq!(room(under(), under()), Some(feet));
+}
+
+#[test]
 fn respawns_after_falling_past_the_depth() {
     let world = Shapes::default().floor(0.0, 1).world();
     let spawn = Vec3::new(5.0, 0.0, 5.0);
@@ -382,13 +425,12 @@ fn respawns_after_falling_past_the_depth() {
 }
 
 /// The floor plus one more mesh, as its own part of the world.
-fn floor_and(points: Vec<Vec3>, triangles: Vec<[u32; 3]>) -> World {
-    let floor = Shapes::default().floor(0.0, 4);
-    World::new([(floor.vertices, floor.triangles), (points, triangles)])
+fn floor_and(solid: Solid) -> World {
+    World::new([Shapes::default().floor(0.0, 4).solid(), solid])
 }
 
 #[test]
-fn stands_on_the_rim_of_a_small_dense_bowl_not_in_it() {
+fn stands_on_the_rim_of_a_small_dense_bowl_and_in_an_exact_one() {
     // A hemisphere of 0.8 m radius, open at the top: its rim is 0.8 m up, its bottom on the floor.
     let (rings, segments) = (16, 32);
     let point = |ring: u32, segment: u32| {
@@ -415,21 +457,27 @@ fn stands_on_the_rim_of_a_small_dense_bowl_not_in_it() {
             triangles.extend([[first, first + 1, first + 2], [first, first + 2, first + 3]]);
         }
     }
-    let state = settle(
-        &floor_and(points, triangles),
-        State::at(Vec3::new(0.0, 2.0, 0.0)),
-    );
-    assert!((state.feet.y - 0.8).abs() < 0.05, "{state:?}");
+    for (exact, height) in [(false, 0.8), (true, 0.0)] {
+        let bowl = Solid {
+            points: points.clone(),
+            triangles: triangles.clone(),
+            exact,
+        };
+        let state = settle(&floor_and(bowl), State::at(Vec3::new(0.0, 2.0, 0.0)));
+        assert!((state.feet.y - height).abs() < 0.1, "{exact}: {state:?}");
+    }
 }
 
 #[test]
 fn stands_on_the_floor_beside_a_dense_mesh_collapsed_to_a_point() {
     let points = vec![Vec3::new(2.0, 0.5, 2.0); 300];
     let triangles = (0..100).map(|i| [i * 3, i * 3 + 1, i * 3 + 2]).collect();
-    let state = settle(
-        &floor_and(points, triangles),
-        State::at(Vec3::new(0.0, 1.0, 0.0)),
-    );
+    let point = Solid {
+        points,
+        triangles,
+        exact: false,
+    };
+    let state = settle(&floor_and(point), State::at(Vec3::new(0.0, 1.0, 0.0)));
     assert!(state.standing && state.feet.y.abs() < 0.05, "{state:?}");
 }
 

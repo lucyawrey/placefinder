@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
+use std::time::SystemTime;
 
 use bevy::asset::AssetEventSystems;
 use bevy::asset::io::{
@@ -19,15 +20,67 @@ pub const SOURCE: &str = "placeload";
 /// Each visit to a Place gets a number, and its asset paths start with it:
 /// `placeload://3/scene.gltf` reads `scene.gltf` from Place 3's base.
 #[derive(Resource, Clone, Default)]
-pub struct Bases(Arc<RwLock<HashMap<u32, Base>>>);
+pub struct Bases(Arc<RwLock<HashMap<u32, (Base, Files)>>>);
 
 impl Bases {
-    pub fn insert(&self, number: u32, base: Base) {
-        self.0.write().unwrap().insert(number, base);
+    /// `files` are those read from it so far.
+    pub fn insert(&self, number: u32, base: Base, files: Files) {
+        self.0.write().unwrap().insert(number, (base, files));
     }
 
-    pub fn remove(&self, number: u32) {
-        self.0.write().unwrap().remove(&number);
+    /// Returns the files read from it.
+    pub fn remove(&self, number: u32) -> Files {
+        let removed = self.0.write().unwrap().remove(&number);
+        removed.map(|(_, files)| files).unwrap_or_default()
+    }
+
+    /// Takes these files as they are now for the ones a Place was read from.
+    pub fn update(&self, number: u32, files: Files) {
+        if let Some((_, known)) = self.0.write().unwrap().get_mut(&number) {
+            known.0.extend(files.0);
+        }
+    }
+
+    /// The files of each Place that have changed since they were read, as they are now.
+    pub fn changed(&self) -> HashMap<u32, Files> {
+        let read: Vec<(u32, Files)> = (self.0.read().unwrap().iter())
+            .map(|(&number, (_, files))| (number, files.clone()))
+            .collect();
+        let changed = read.into_iter().map(|(number, mut files)| {
+            files.0.retain(|path, was| {
+                let now = Saved::of(path);
+                std::mem::replace(was, now) != now
+            });
+            (number, files)
+        });
+        changed.filter(|(_, files)| !files.0.is_empty()).collect()
+    }
+}
+
+/// When a file was saved and its size. `None` if it isn't there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Saved(Option<(SystemTime, u64)>);
+
+impl Saved {
+    fn of(path: &Path) -> Self {
+        let file = std::fs::metadata(path).ok();
+        Saved(file.and_then(|file| Some((file.modified().ok()?, file.len()))))
+    }
+}
+
+/// Files of a Place in a folder, each as it was just before it was first read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Files(HashMap<PathBuf, Saved>);
+
+impl Files {
+    /// Called before the file at `path` in `base` is read.
+    pub fn note(&mut self, base: &Base, path: &str) {
+        if let Base::Folder(folder) = base {
+            let path = folder.join(path);
+            self.0
+                .entry(path)
+                .or_insert_with_key(|path| Saved::of(path));
+        }
     }
 }
 
@@ -83,16 +136,17 @@ impl PlaceReader {
             .collect::<Option<Vec<_>>>()
             .ok_or_else(not_found)?
             .join("/");
-        let base = self
-            .0
-            .0
-            .read()
-            .unwrap()
-            .get(&number)
-            .cloned()
+        let base = (self.0.0.read().unwrap().get(&number))
+            .map(|(base, _)| base.clone())
             .ok_or_else(not_found)?;
+        let fetch = |path: &str| {
+            if let Some((_, files)) = self.0.0.write().unwrap().get_mut(&number) {
+                files.note(&base, path);
+            }
+            base.fetch(path)
+        };
         // Blocks one of Bevy's I/O threads while it reads; fine for the prototype.
-        let file = base.fetch(&rest).map_err(|e| match e {
+        let file = fetch(&rest).map_err(|e| match e {
             FetchError::NotFound(_) | FetchError::OutsidePlace(_) => not_found(),
             FetchError::Failed(e) => failed(e),
         })?;
@@ -102,7 +156,7 @@ impl PlaceReader {
         }
         let folder = rest.rfind('/').map_or("", |slash| &rest[..=slash]);
         let beside = |name: &str| {
-            let file = base.fetch(&format!("{folder}{name}"));
+            let file = fetch(&format!("{folder}{name}"));
             file.map_err(|e| e.to_string().into())
         };
         // The glTF package panics on some damaged files. Bevy catches that in its loader, not here.
@@ -145,7 +199,7 @@ mod tests {
         std::fs::write(folder.join("models/a (mesh).bin"), b"some data...").unwrap();
         std::fs::write(folder.join("models/Scene.GLTF"), scene).unwrap();
         let bases = Bases::default();
-        bases.insert(3, Base::Folder(folder));
+        bases.insert(3, Base::Folder(folder), Files::default());
         PlaceReader(bases).fetch(Path::new("3/models/Scene.GLTF"))
     }
 

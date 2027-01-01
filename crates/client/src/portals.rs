@@ -10,7 +10,8 @@ use place::{Address, Back, LoadDistance, Manifest, Sides, manifest};
 use crate::labels::{WorldText, sign_height};
 use crate::loading::Loading;
 use crate::places::{
-    Arrived, Failed, Place, Prefetching, Spawned, Status, Travel, Traveling, Unseen,
+    Arrived, Failed, Held, Place, Prefetching, Sites, Spawned, Status, Stays, Travel, Traveling,
+    Unseen,
 };
 use crate::player::{Collision, Eye, Movement, Placing, Player, Showing, Walking};
 use crate::ready::Ready;
@@ -366,6 +367,7 @@ impl PlaceNames {
 
 /// Fetches a Portal target's manifest for its name.
 #[derive(Component)]
+#[require(Stays)]
 struct NameFetch {
     address: Address,
     task: Option<Task<Option<Manifest>>>,
@@ -600,14 +602,36 @@ fn arrive_eye(
 
 fn fetch_names(
     mut commands: Commands,
-    mut fetches: Query<(Entity, &mut NameFetch)>,
+    mut fetches: Query<(Entity, &mut NameFetch, &ChildOf)>,
     mut signs: Query<(Entity, &TakesName, Option<&mut WorldText>)>,
     mut names: ResMut<PlaceNames>,
     mut unseen: ResMut<Unseen>,
+    (held, sites): (Res<Held>, Option<Res<Sites>>),
 ) {
-    let mut running = fetches.iter().filter(|(_, f)| f.task.is_some()).count();
-    for (entity, mut fetch) in &mut fetches {
+    let mut running = fetches.iter().filter(|(_, f, _)| f.task.is_some()).count();
+    let mut asked = Vec::new();
+    for (entity, mut fetch, parent) in &mut fetches {
+        // The version of a Place before a reload may have left one too.
+        let asks = (parent.parent(), fetch.address.clone());
+        if asked.contains(&asks) {
+            running -= usize::from(fetch.task.is_some());
+            commands.entity(entity).despawn();
+            continue;
+        }
+        asked.push(asks);
         let Some(task) = &mut fetch.task else {
+            let refused = sites
+                .as_ref()
+                .is_some_and(|sites| !sites.has(&fetch.address));
+            if refused || held.holds(&fetch.address) {
+                for (sign, takes_name, text) in &signs {
+                    if takes_name.address == fetch.address && text.is_none() {
+                        (commands.entity(sign))
+                            .insert(portal_sign(&takes_name.fallback, takes_name.sides));
+                    }
+                }
+                continue;
+            }
             if running < MAX_NAME_FETCHES {
                 let address = fetch.address.clone();
                 fetch.task = Some(AsyncComputeTaskPool::get().spawn(async move {
@@ -656,7 +680,7 @@ pub enum Gate {
     Failed,
     /// Farther from the player than its load distance.
     TooFar,
-    /// It isn't seamless, or its destination refuses seamless visits.
+    /// It isn't seamless, or its destination refuses seamless visits or is `Held`.
     NeverOpens,
     /// Its target isn't an address.
     BadTarget,
@@ -668,6 +692,7 @@ pub struct Gates<'w, 's> {
     ready: Query<'w, 's, &'static Place, With<Ready>>,
     failed: Res<'w, Failed>,
     unseen: Res<'w, Unseen>,
+    held: Res<'w, Held>,
     distances: Res<'w, PortalDistances>,
 }
 
@@ -679,7 +704,8 @@ impl Gates<'_, '_> {
     /// Whether the Place at `address` never shows through Portals of `current`. It does through its
     /// own.
     fn refuses(&self, address: &Address, current: &Address) -> bool {
-        *address != current.without_fragment() && self.unseen.contains(address)
+        *address != current.without_fragment()
+            && (self.unseen.contains(address) || self.held.holds(address))
     }
 
     /// Whether walking into `portal` crosses: once its destination is ready, or if waiting
@@ -889,6 +915,7 @@ mod tests {
             version: manifest::VERSION.into(),
             name: "A".into(),
             scene: Some("s.gltf".into()),
+            parts: vec![],
             spawn: Some(manifest::Spawn {
                 center: Some([0.0; 3]),
                 yaw: 0.0,

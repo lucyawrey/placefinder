@@ -55,6 +55,14 @@ impl Settings {
     }
 }
 
+/// One mesh to collide with, in world space.
+pub struct Solid {
+    pub points: Vec<Vec3>,
+    pub triangles: Vec<[u32; 3]>,
+    /// Keeps the triangles even of a small, dense mesh.
+    pub exact: bool,
+}
+
 /// What the player collides with, in world space: triangles, and convex hulls standing in for
 /// small, dense meshes.
 pub struct World {
@@ -63,18 +71,18 @@ pub struct World {
 }
 
 impl World {
-    /// Takes each mesh's points and triangles.
-    pub fn new(meshes: impl IntoIterator<Item = (Vec<Vec3>, Vec<[u32; 3]>)>) -> World {
+    pub fn new(solids: impl IntoIterator<Item = Solid>) -> World {
         let mut vertices = Vec::new();
         let mut triangles = Vec::new();
         let mut hulls = Vec::new();
-        for (points, mesh) in meshes {
-            match hull(&points, mesh.len()) {
+        for solid in solids {
+            let simple = (!solid.exact).then(|| hull(&solid.points, solid.triangles.len()));
+            match simple.flatten() {
                 Some(hull) => hulls.push((Pose::IDENTITY, hull)),
                 None => {
                     let first = vertices.len() as u32;
-                    vertices.extend(points);
-                    triangles.extend(mesh.into_iter().map(|t| t.map(|i| first + i)));
+                    vertices.extend(solid.points);
+                    triangles.extend(solid.triangles.into_iter().map(|t| t.map(|i| first + i)));
                 }
             }
         }
@@ -215,15 +223,51 @@ pub fn lift(world: &World, at: Vec3) -> Vec3 {
 
 /// Whether a player's body has room with its feet here, neither touching nor inside anything.
 pub fn fits(world: &World, settings: &Settings, feet: Vec3) -> bool {
+    !touches(world, settings, feet) && !inside(world, settings, feet)
+}
+
+fn touches(world: &World, settings: &Settings, feet: Vec3) -> bool {
     let pose = Body { world, settings }.pose(feet);
     let body = Capsule::new_y(
         settings.height / 2.0 - settings.radius,
         settings.radius - SKIN,
     );
-    let touches = world.solids().any(|solid| {
+    world.solids().any(|solid| {
         query::distance(&pose, &body, &Pose::IDENTITY, solid).is_ok_and(|d| d.distance == 0.0)
+    })
+}
+
+/// Also true under a floor that's only a surface.
+fn inside(world: &World, settings: &Settings, feet: Vec3) -> bool {
+    let middle = feet + Vec3::Y * settings.height / 2.0;
+    lift(world, middle) != middle
+}
+
+/// How far to the sides `make_room` looks, in meters.
+const ASIDE: [f32; 6] = [0.1, 0.2, 0.35, 0.5, 0.75, 1.0];
+
+/// Where a player standing at `feet` in `before` stands once it has changed into `world`: the same
+/// spot, or the nearest one with room if the change left none there. `None` if there's none near.
+pub fn make_room(
+    world: &World,
+    before: Option<&World>,
+    settings: &Settings,
+    feet: Vec3,
+) -> Option<Vec3> {
+    let touched = before.is_some_and(|b| touches(b, settings, feet));
+    let covered = before.is_some_and(|b| inside(b, settings, feet));
+    let room = |at: Vec3| {
+        (touched || !touches(world, settings, at)) && (covered || !inside(world, settings, at))
+    };
+    let up = Some(lift(world, feet)).filter(|up| up.y - feet.y < settings.height);
+    let aside = ASIDE.iter().flat_map(|&far| {
+        (0..8).map(move |i| {
+            let (sin, cos) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            feet + Vec3::new(cos, 0.0, sin) * far
+        })
     });
-    !touches && lift(world, pose.translation) == pose.translation
+    let spots = [feet].into_iter().chain(up).chain(aside);
+    spots.into_iter().find(|&at| room(at))
 }
 
 /// Advances the player by `dt` seconds.

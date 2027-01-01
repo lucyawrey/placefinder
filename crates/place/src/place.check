@@ -23,6 +23,12 @@ enum LoadDistance {
   Unlimited
 }
 
+enum Collision {
+  Auto
+  Exact
+  None
+}
+
 enum Lock {
   Open
   Locked
@@ -47,6 +53,8 @@ class Spawn(center: (Float, Float, Float)? = None, yaw: Float = 0.0, portal: Str
 
 class Label(text: String, center: (Float, Float, Float), yaw: Float = 0.0, height: Float = 0.25)
 
+class Part(name: String, solid: Collision = Collision.Auto, visible: Bool = true)
+
 class Movement(
   speed: Float? = None
   gravity: Float? = None
@@ -58,6 +66,7 @@ class Place(
   version: String
   name: String
   scene: String? = None
+  parts: Part[] = []
   spawn: Spawn? = None
   ui: String? = None
   portals: Portal[] = []

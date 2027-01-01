@@ -312,7 +312,12 @@ impl Underway {
         if self.stage == Stage::Walk && !player.standing() {
             return None;
         }
-        let portal = self.portal.and_then(|p| portals.get(p));
+        let portal = self.portal.map(|p| portals.get(p));
+        if let Some(None) = portal {
+            // The Place was loaded again.
+            return Some("moved");
+        }
+        let portal = portal.flatten();
         let Some(((portal, at), current)) = portal.zip(status.current.as_ref()) else {
             return Some("arrived");
         };
