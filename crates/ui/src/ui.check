@@ -85,6 +85,7 @@ enum Font {
 }
 
 enum IconName {
+  ArrowBigUp
   ArrowRight
   ArrowUp
   Bookmark
@@ -93,8 +94,11 @@ enum IconName {
   ChevronDown
   ChevronLeft
   ChevronRight
+  Clipboard
   Clock
   Copy
+  CornerDownLeft
+  Delete
   Ghost
   House
   Keyboard

@@ -4,6 +4,7 @@ use serde::Deserialize;
 /// The icons in `fonts/Icons.ttf`: Lucide's, by Lucide's names, and the browser's own Portal and filled bookmark.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum IconName {
+    ArrowBigUp,
     ArrowRight,
     ArrowUp,
     Bookmark,
@@ -12,8 +13,11 @@ pub enum IconName {
     ChevronDown,
     ChevronLeft,
     ChevronRight,
+    Clipboard,
     Clock,
     Copy,
+    CornerDownLeft,
+    Delete,
     Ghost,
     House,
     Keyboard,
@@ -45,6 +49,7 @@ pub enum IconName {
 impl IconName {
     pub(crate) fn glyph(self) -> char {
         match self {
+            IconName::ArrowBigUp => '\u{e1e4}',
             IconName::ArrowRight => '\u{e049}',
             IconName::ArrowUp => '\u{e04a}',
             IconName::Bookmark => '\u{e060}',
@@ -53,8 +58,11 @@ impl IconName {
             IconName::ChevronDown => '\u{e06d}',
             IconName::ChevronLeft => '\u{e06e}',
             IconName::ChevronRight => '\u{e06f}',
+            IconName::Clipboard => '\u{e085}',
             IconName::Clock => '\u{e087}',
             IconName::Copy => '\u{e09e}',
+            IconName::CornerDownLeft => '\u{e0a1}',
+            IconName::Delete => '\u{e0ae}',
             IconName::Ghost => '\u{e20e}',
             IconName::House => '\u{e0f5}',
             IconName::Keyboard => '\u{e284}',

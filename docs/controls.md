@@ -53,7 +53,8 @@ These can't be changed:
 - Turning is in steps or smooth. On HTC Vive, smooth turning needs the trackpad pressed.
 - Back closes what's open first, and goes to the last Place when nothing is.
 - The menu's Flying button turns flying on and off. The left stick then flies where the right hand points. While flying, the menu has a Noclip button too.
-- The laser comes from the hand whose trigger was pulled last.
+- The laser comes from the hand whose trigger was pulled last. While typing, both hands have one.
+- Pressing a text input opens a keyboard below the panel. Each trigger types the key its laser is on. Enter, the key with the down arrow, Back, or pressing something else closes it.
 
 A Place can turn off flying and noclip, limit teleporting to where the player could walk or jump, or turn teleporting off too.
 

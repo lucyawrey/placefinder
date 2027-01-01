@@ -11,6 +11,7 @@ use ui::{Color as Token, Event, EventKind, Length, UiRoot};
 use crate::added_portals::Opened;
 use crate::choices::Choices;
 use crate::history::History;
+use crate::keyboard::{self, KeyboardPlugin};
 use crate::menu::{fill, lift};
 use crate::nav::{Nav, change, find, read};
 use crate::panels::{self, MENU_SCALE, Panel};
@@ -30,7 +31,7 @@ pub struct VrUiPlugin;
 
 impl Plugin for VrUiPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(VrToastsPlugin)
+        app.add_plugins((VrToastsPlugin, KeyboardPlugin))
             .add_message::<GoBack>()
             .add_systems(
                 Startup,
@@ -39,10 +40,10 @@ impl Plugin for VrUiPlugin {
             .add_systems(
                 PreUpdate,
                 (
-                    panels::trade_with_mouse
+                    panels::lend_mouse
                         .after(update_interactions)
                         .before(update_is_hovered),
-                    panels::trade_with_mouse
+                    panels::give_back_mouse
                         .after(update_is_hovered)
                         .before(pointer_events),
                 )
@@ -52,6 +53,8 @@ impl Plugin for VrUiPlugin {
                 Update,
                 (
                     go_back,
+                    keyboard::press,
+                    keyboard::show,
                     act,
                     show_menu,
                     show_pages,
@@ -115,7 +118,7 @@ fn spawn_menu(panel: Res<Panel>, mut commands: Commands) {
             tab_group: 0,
             see_through: true,
         },
-        UiTargetCamera(panel.camera),
+        UiTargetCamera(panel.surface.camera),
         PanelMenu,
         nav,
         Pieces(Vec::new()),
@@ -240,7 +243,9 @@ fn go_back(
     if asked.read().count() == 0 {
         return;
     }
-    if !panel.shows_menu() {
+    if panel.typing {
+        focus.clear();
+    } else if !panel.shows_menu() {
         let last = history.back().and_then(|at| Some((at, history.get(at)?)));
         travel.write_batch(last.map(|(at, entry)| Travel::step(&entry.address, at)));
     } else if choices.iter().any(|c| c.0.is_some()) {
@@ -326,7 +331,7 @@ fn set_display(node: &mut Mut<Node>, on: bool) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use bevy::ecs::system::RunSystemOnce;
     use bevy::input::keyboard::KeyCode;
     use bevy::picking::hover::Hovered;
@@ -344,6 +349,7 @@ mod tests {
     use crate::history::HistoryPlugin;
     use crate::mouse_capture::{Capture, MouseCapturePlugin};
     use crate::nav::To;
+    use crate::panels::Target;
     use crate::places::tests::{
         add_walking, app_with, current, example, run_until_loaded, tap, travel,
     };
@@ -354,7 +360,7 @@ mod tests {
     use crate::top_bar::{TopBar, TopBarPlugin};
 
     /// An app at the Place `name` with a headset in use, whose panel is open.
-    fn in_headset(name: &str) -> App {
+    pub(crate) fn in_headset(name: &str) -> App {
         let mut app = app_with(|app| {
             add_walking(app);
             app.insert_resource(XrState::Running)
@@ -380,7 +386,7 @@ mod tests {
         nodes.single(app.world()).unwrap().display != Display::None
     }
 
-    fn press<T: Component>(app: &mut App, id: &str) {
+    pub(crate) fn press<T: Component>(app: &mut App, id: &str) {
         let mut roots = app
             .world_mut()
             .query_filtered::<(Entity, &UiRoot), With<T>>();
@@ -457,10 +463,10 @@ mod tests {
         app.world_mut()
             .run_system_once(
                 move |mut panel: ResMut<Panel>, mut pointer: MessageWriter<PointerInput>| {
-                    panel.point(Some(at), &mut pointer);
+                    panel.point(1, Some((Target::Panel, at)), &mut pointer);
                     match press {
-                        true => panel.press(PointerButton::Primary, &mut pointer),
-                        false => panel.release(&mut pointer),
+                        true => panel.press(1, PointerButton::Primary, &mut pointer),
+                        false => panel.release(1, &mut pointer),
                     }
                 },
             )
@@ -604,7 +610,9 @@ mod tests {
         }
         (0..3).for_each(|_| app.update());
         let on = |app: &mut App, pixel: Vec2| {
-            let on = move |showing: panels::Showing, panel: Res<Panel>| showing.at(&panel, pixel);
+            let on = move |showing: panels::Showing, panel: Res<Panel>| {
+                showing.at(&panel.surface, pixel)
+            };
             app.world_mut().run_system_once(on).unwrap()
         };
         let middle = |app: &mut App, id: &str| {
@@ -661,7 +669,9 @@ mod tests {
         });
         let mut on = |y: f32| {
             let pixel = Vec2::new(pages.center().x, y);
-            let on = move |showing: panels::Showing, panel: Res<Panel>| showing.at(&panel, pixel);
+            let on = move |showing: panels::Showing, panel: Res<Panel>| {
+                showing.at(&panel.surface, pixel)
+            };
             app.world_mut().run_system_once(on).unwrap()
         };
         assert!(on(sheet.max.y - 5.0));
