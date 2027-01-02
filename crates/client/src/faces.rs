@@ -29,20 +29,20 @@ pub enum Face {
     Open,
 }
 
-fn shown(face: Face, size: Vec2) -> Vec2 {
-    Vec2::new(face as u32 as f32, size.x / size.y)
+fn shown(face: Face, size: Vec2) -> Vec3 {
+    Vec3::new(face as u32 as f32, size.x, size.y)
 }
 
 /// A face in the world.
 #[derive(Asset, AsBindGroup, TypePath, Clone)]
-#[uniform(0, Vec2)]
+#[uniform(0, Vec3)]
 pub struct FaceMaterial {
     pub face: Face,
     pub size: Vec2,
 }
 
-impl From<&FaceMaterial> for Vec2 {
-    fn from(material: &FaceMaterial) -> Vec2 {
+impl From<&FaceMaterial> for Vec3 {
+    fn from(material: &FaceMaterial) -> Vec3 {
         shown(material.face, material.size)
     }
 }
@@ -57,7 +57,7 @@ impl Material for FaceMaterial {
 #[derive(Asset, AsBindGroup, TypePath, Clone)]
 pub struct FaceNode {
     #[uniform(0)]
-    shown: Vec2,
+    shown: Vec3,
 }
 
 impl FaceNode {
