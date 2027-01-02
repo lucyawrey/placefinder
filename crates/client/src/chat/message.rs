@@ -295,7 +295,7 @@ mod tests {
         let place = format!("{}#home", folder.display());
         let linked = vec![(Style::Link(place.clone()), "x".to_string())];
         assert_eq!(link(&place), [Block::Paragraph(linked)]);
-        let other = std::env::temp_dir().display().to_string();
+        let other = folder.join("other").display().to_string();
         let text = plain(&format!("x ({other})"));
         assert_eq!(link(&other), [Block::Paragraph(text)]);
     }
