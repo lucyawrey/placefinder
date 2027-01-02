@@ -63,9 +63,7 @@ pub struct Portal {
 impl Portal {
     /// From `point` to the nearest point of the opening of this Portal, at `at`.
     pub fn distance(&self, at: &Transform, point: Vec3) -> f32 {
-        let point = at.compute_affine().inverse().transform_point3(point);
-        let half_size = self.half_size.extend(0.0);
-        point.distance(point.clamp(-half_size, half_size))
+        distance(self.half_size, at, point)
     }
 
     /// Whether `point` is within its load distance.
@@ -86,6 +84,13 @@ impl Portal {
         self.out
             .unwrap_or_else(|| exit(place, fragment, self.half_size))
     }
+}
+
+/// From `point` to the nearest point of an opening at `at`.
+pub fn distance(half_size: Vec2, at: &Transform, point: Vec3) -> f32 {
+    let point = at.compute_affine().inverse().transform_point3(point);
+    let half_size = half_size.extend(0.0);
+    point.distance(point.clamp(-half_size, half_size))
 }
 
 /// A Portal's face, which walking collision skips.

@@ -1,4 +1,4 @@
-use bevy::camera::primitives::Sphere;
+use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{
     Camera3dDepthLoadOp, CameraMainTextureUsages, CameraOutputMode, CameraProjection,
@@ -161,6 +161,21 @@ fn see_current_place(
 /// How near the head is to a Portal when an eye could be through it, in meters.
 const ASTRIDE: f32 = 0.1;
 
+/// How far outside an eye's view an opening still counts as in it, in metres for each metre away. A
+/// headset's eyes move once more before they draw.
+const EDGE: f32 = 0.06;
+
+/// Whether the eye at `eye` may see into the opening at `at`. An eye that could be through it sees
+/// the destination around it too.
+fn in_view(frustum: &Frustum, half_size: Vec2, at: &Transform, eye: Vec3) -> bool {
+    let away = portals::distance(half_size, at, eye);
+    let opening = Aabb {
+        center: Vec3A::ZERO,
+        half_extents: (half_size + away * EDGE).extend(0.0).into(),
+    };
+    away < ASTRIDE || frustum.intersects_obb(&opening, &at.compute_affine(), true, true)
+}
+
 /// What a view should show this frame.
 struct Wanted {
     portal: Entity,
@@ -267,11 +282,7 @@ pub(crate) fn update_views(
             // The camera's own is last frame's, from another Place if the player just arrived.
             let frustum = projection.compute_frustum(&eye);
             for (entity, portal, entrance, place, layer, exit) in &open {
-                let bounds = Sphere {
-                    center: entrance.translation.into(),
-                    radius: portal.half_size.length(),
-                };
-                if !frustum.intersects_sphere(&bounds, true) {
+                if !in_view(&frustum, portal.half_size, entrance, eye.translation()) {
                     continue;
                 }
                 // The destination's side of its Portal is the one away from the eye's side of
@@ -450,6 +461,25 @@ mod tests {
             clip_from_view * point.extend(1.0),
         );
         assert!((a.xy() / a.w - b.xy() / b.w).length() < 1e-5);
+    }
+
+    #[test]
+    fn a_large_portal_beside_or_behind_an_eye_is_out_of_view_until_the_eye_is_at_it() {
+        let camera = Projection::default();
+        let sees = |eye: Vec3, toward: Vec3| {
+            let eye = Transform::from_translation(eye).looking_to(toward, Vec3::Y);
+            let frustum = camera.compute_frustum(&eye.into());
+            in_view(
+                &frustum,
+                Vec2::splat(35.0),
+                &Transform::IDENTITY,
+                eye.translation,
+            )
+        };
+        assert!(sees(Vec3::Z * 30.0, Vec3::NEG_Z));
+        assert!(!sees(Vec3::Z * 30.0, Vec3::Z));
+        assert!(!sees(Vec3::new(36.0, 0.0, 5.0), Vec3::X));
+        assert!(sees(Vec3::NEG_Z * 0.03, Vec3::NEG_Z));
     }
 
     #[test]
