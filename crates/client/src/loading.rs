@@ -61,7 +61,7 @@ fn spawn(mut faces: ResMut<Assets<FaceNode>>, mut commands: Commands) {
                 height: px(SIZE.y),
                 ..default()
             },
-            MaterialNode(faces.add(FaceNode::new(Face::Loading, SIZE))),
+            MaterialNode(faces.add(FaceNode::new(Face::Loading, SIZE * 2.0 / SIZE.y))),
         ));
 }
 

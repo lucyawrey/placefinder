@@ -14,105 +14,93 @@ import bevy_pbr::render::{forward_io::VertexOutput, mesh_view_bindings::{globals
 
 const FAR = 0;
 const LOADING = 1;
+const FAILED = 2;
 const OPEN = 3;
 
-/// How long the passage of an open Portal is, and how far apart its rings are, in metres.
-const DEEP = 2.4;
+/// How far apart the rings are, in metres.
 const GAP = 0.6;
-/// About how wide a pixel is at a distance of 1.
-const PIXEL = 0.0012;
-
-/// Edges per unit of depth, where each is the one before it seen from as far again.
-const SPACING = 0.42;
 
 fn ramp(dark: vec3<f32>, middle: vec3<f32>, light: vec3<f32>, v: f32) -> vec3<f32> {
     let at = saturate(v) * 2.0;
     return mix(mix(dark, middle, min(at, 1.0)), light, max(at - 1.0, 0.0));
 }
 
-/// The glow of the edge nearest to depth `z`. Edges too small for the screen blur into one.
-fn edge(z: f32, d: f32, width: f32, blur: f32) -> f32 {
-    let across = abs(z - round(z)) * SPACING * d / (width * (d + 0.05));
-    return mix(exp(-across * across), 0.2, blur);
-}
-
-fn face(uv: vec2<f32>) -> vec3<f32> {
-    let p = (uv - 0.5) * 2.0;
-    // 1 at the Portal's edge, and 0 at the far end.
-    let d = max(max(abs(p.x), abs(p.y)), 0.015);
-    let z = -log(d) / SPACING;
-    let blur = smoothstep(0.3, 0.9, fwidth(z));
-    let time = globals.time;
+/// The void behind a Portal, with rings as big as the Portal hanging in it, as an eye `away` metres
+/// from `p` sees it along `dir`. Both are to the right, up and in, in metres, from the middle of the
+/// opening. A pixel is about `fine` wide at a distance of 1.
+fn face(p: vec2<f32>, dir: vec3<f32>, away: f32, fine: f32) -> vec3<f32> {
+    let half_size = shown.yz / 2.0;
     let kind = i32(shown.x);
+    let inward = max(dir.z, 0.0001);
+    let rim = half_size - abs(p);
+    let on_rim = 1.0 - smoothstep(0.008, 0.016, min(rim.x, rim.y));
+    let drift = select(0.55, fract(globals.time * 0.58), kind == OPEN);
+    let count = array(4, 7, 5, 9)[kind];
+    let end = f32(count) * GAP;
+    var v = array(0.3, 0.45, 0.5, 0.8)[kind] * on_rim;
+    for (var i = 0; i < count; i++) {
+        let z = (f32(i) + drift) * GAP;
+        let q = p + dir.xy * z / inward;
+        let out = abs(q) - (half_size - 0.03);
+        let off = abs(length(max(out, vec2(0.0))) + min(max(out.x, out.y), 0.0));
+        // A Portal seen at a low angle squeezes a ring's sides, so they blur instead of flicker.
+        let pixel = fine * (away + z / inward);
+        let squeezed = pixel * select(length(dir.yz), length(dir.xz), out.x > out.y) / inward;
+        let width = 0.009 + squeezed;
+        let line = (0.009 + pixel) / width * exp(-off * off / (width * width)) + 0.22 * exp(-off / 0.07);
+        var light = 0.0;
+        if kind == FAR {
+            light = 0.5 * exp(-0.7 * z);
+        } else if kind == LOADING {
+            let lit = pow(0.5 + 0.5 * cos(6.2832 * (f32(i) / 4.0 - globals.time * 0.45)), 5.0);
+            light = (0.22 + 0.85 * lit) * exp(-0.22 * z);
+        } else if kind == FAILED {
+            light = select(0.3 * exp(-0.9 * z), 1.0, i == 0);
+        } else {
+            light = 0.95 * exp(-0.3 * z) * smoothstep(0.0, 0.25, z) * smoothstep(end, end - 1.0, z);
+        }
+        v += light * line;
+        if kind == FAILED && i == 0 {
+            let aspect = shown.y / shown.z;
+            let m = q / half_size * vec2(aspect, 1.0) / min(aspect / 0.75, 1.0);
+            let arm = min(abs(m.x - m.y), abs(m.x + m.y));
+            let soft = squeezed / half_size.y;
+            v += (1.0 - smoothstep(0.027 - soft, 0.027 + soft, arm)) * f32(length(m) < 0.27);
+        }
+    }
+    if kind == OPEN {
+        let q = (p + dir.xy * end / inward) / half_size;
+        let breath = 0.5 + 0.5 * sin(globals.time * 1.6);
+        v += (0.58 + 0.08 * breath) * exp(-dot(q, q) / 1.5);
+    }
     if kind == FAR {
-        let v = 0.16 + 0.1 * d + 0.42 * edge(z, d, 0.022, blur) * d;
-        return ramp(vec3(0.14, 0.15, 0.165), vec3(0.3, 0.32, 0.3), vec3(0.66, 0.69, 0.62), v);
+        return ramp(vec3(0.16, 0.17, 0.18), vec3(0.34, 0.36, 0.35), vec3(0.66, 0.69, 0.62), v);
     }
-    if kind == LOADING {
-        let lit = pow(0.5 + 0.5 * cos(6.2832 * (round(z) / 4.0 - time * 0.45)), 5.0);
-        let v = 0.07 + (0.3 + 0.8 * lit) * edge(z, d, 0.03, blur) + 0.3 * lit * edge(z, d, 0.1, blur);
-        return ramp(vec3(0.05, 0.11, 0.08), vec3(0.17, 0.45, 0.31), vec3(0.69, 0.95, 0.75), v);
+    if kind == FAILED {
+        return ramp(vec3(0.0), vec3(0.43, 0.17, 0.15), vec3(1.0, 0.48, 0.42), v);
     }
-    let first = f32(round(z) == 1.0);
-    let aspect = shown.y / shown.z;
-    let q = p * vec2(aspect, 1.0) / min(aspect / 0.75, 1.0);
-    let arm = min(abs(q.x - q.y), abs(q.x + q.y));
-    let soft = fwidth(arm);
-    let cross_mark = (1.0 - smoothstep(0.027 - soft, 0.027 + soft, arm)) * f32(length(q) < 0.27);
-    let v = 0.07 + 0.2 * edge(z, d, 0.02, blur) * d + cross_mark
-        + first * (0.9 * edge(z, d, 0.035, blur) + 0.3 * edge(z, d, 0.12, blur));
-    return ramp(vec3(0.11, 0.07, 0.065), vec3(0.43, 0.17, 0.15), vec3(1.0, 0.48, 0.42), v);
+    return ramp(vec3(0.0), vec3(0.2, 0.52, 0.36), vec3(0.78, 0.99, 0.83), v);
 }
 
 @if(UI)
 @fragment
 fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
-    return vec4(pow(face(in.uv), vec3(2.2)), 1.0);
-}
-
-/// The passage behind an open Portal, as an eye `away` metres from `p` sees it along `dir`. Both
-/// are to the right, up and in, in metres, from the middle of the opening.
-fn passage(p: vec2<f32>, dir: vec3<f32>, away: f32) -> vec3<f32> {
-    let half_size = shown.yz / 2.0;
-    let breath = 0.5 + 0.5 * sin(globals.time * 1.6);
-    let toward = select(vec2(-1.0), vec2(1.0), dir.xy > vec2(0.0));
-    let walls = (toward * half_size - p) / (toward * max(abs(dir.xy), vec2(0.0001)));
-    let end = DEEP / max(dir.z, 0.0001);
-    let t = min(min(walls.x, walls.y), end);
-    let at = vec3(p, 0.0) + dir * t;
-    let pixel = PIXEL * (away + t);
-    var v = 0.98 + 0.06 * breath;
-    if t == end {
-        let q = at.xy / half_size;
-        v -= 0.12 * dot(q, q);
-    } else {
-        let on_side = walls.x < walls.y;
-        let line = 0.004 + pixel;
-        let corner = select(half_size.x - abs(at.x), half_size.y - abs(at.y), on_side) / (2.0 * line);
-        // A wall seen at a low angle squeezes the rings together, so they blur instead of flicker.
-        let blur = pixel * dir.z / max(select(abs(dir.y), abs(dir.x), on_side), 0.0001);
-        let width = 1.6 * line + blur;
-        let along = at.z / GAP - globals.time * 0.35;
-        let off = abs(along - round(along)) * GAP;
-        let ring = 1.6 * line / width * exp(-off * off / (width * width)) + 0.35 * exp(-off * off / 0.012);
-        v = 0.12 + 0.5 * exp((at.z - DEEP) * 1.6) + 0.3 * exp(-corner * corner) + (0.6 + 0.15 * breath) * ring;
-    }
-    let rim = half_size - abs(p);
-    v += 0.6 * (1.0 - smoothstep(0.008, 0.016, min(rim.x, rim.y)));
-    return ramp(vec3(0.045, 0.12, 0.08), vec3(0.2, 0.52, 0.36), vec3(0.78, 0.99, 0.83), v);
+    // As seen from 3 metres in front of its middle.
+    let p = vec2(in.uv.x - 0.5, 0.5 - in.uv.y) * shown.yz;
+    let from_eye = vec3(p, 3.0);
+    let away = length(from_eye);
+    let color = face(p, from_eye / away, away, fwidth(p.y) / away);
+    return vec4(pow(color, vec3(2.2)), 1.0);
 }
 
 @if(!UI)
 fn seen(in: VertexOutput) -> vec3<f32> {
-    if i32(shown.x) != OPEN {
-        return face(in.uv);
-    }
     let front = normalize(in.world_normal);
     let right = cross(vec3(0.0, 1.0, 0.0), front);
     let from_eye = in.world_position.xyz - view.world_position;
     let dir = normalize(from_eye);
     let p = vec2(in.uv.x - 0.5, 0.5 - in.uv.y) * shown.yz;
-    return passage(p, vec3(dot(dir, right), dir.y, -dot(dir, front)), length(from_eye));
+    return face(p, vec3(dot(dir, right), dir.y, -dot(dir, front)), length(from_eye), 0.0012);
 }
 
 @if(!UI)

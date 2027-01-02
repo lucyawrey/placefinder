@@ -61,6 +61,7 @@ pub struct FaceNode {
 }
 
 impl FaceNode {
+    /// As a Portal of this size in metres, which fills the node.
     pub fn new(face: Face, size: Vec2) -> FaceNode {
         FaceNode {
             shown: shown(face, size),
