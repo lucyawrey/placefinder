@@ -35,7 +35,7 @@ fn face(p: vec2<f32>, dir: vec3<f32>, away: f32, fine: f32) -> vec3<f32> {
     let rim = half_size - abs(p);
     let on_rim = 1.0 - smoothstep(0.008, 0.016, min(rim.x, rim.y));
     let drift = select(0.55, fract(globals.time * 0.58), kind == OPEN);
-    let count = array(4, 7, 5, 9)[kind];
+    let count = array(1, 7, 5, 9)[kind];
     let end = f32(count) * GAP;
     var v = array(0.3, 0.45, 0.5, 0.8)[kind] * on_rim;
     for (var i = 0; i < count; i++) {
@@ -50,7 +50,9 @@ fn face(p: vec2<f32>, dir: vec3<f32>, away: f32, fine: f32) -> vec3<f32> {
         let line = (0.009 + pixel) / width * exp(-off * off / (width * width)) + 0.22 * exp(-off / 0.07);
         var light = 0.0;
         if kind == FAR {
-            light = 0.5 * exp(-0.7 * z);
+            light = 0.8;
+            // A wall fills the ring, so there's no way in.
+            v += 0.3 * (1.0 - smoothstep(-squeezed, squeezed, max(out.x, out.y)));
         } else if kind == LOADING {
             let lit = pow(0.5 + 0.5 * cos(6.2832 * (f32(i) / 4.0 - globals.time * 0.45)), 5.0);
             light = (0.22 + 0.85 * lit) * exp(-0.22 * z);
