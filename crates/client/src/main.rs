@@ -27,6 +27,7 @@ mod mcp;
 mod menu;
 mod mouse_capture;
 mod nav;
+mod occlusion;
 mod panels;
 mod places;
 mod player;
