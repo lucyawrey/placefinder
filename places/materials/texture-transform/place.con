@@ -1,4 +1,4 @@
-version = "0.6.0"
+version = "0.7.0"
 name = "Texture Transform"
 scene = "TextureTransformTest.gltf"
 capture_mouse = true

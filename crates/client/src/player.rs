@@ -11,6 +11,7 @@ use bevy_mod_xr::session::{XrState, session_running};
 use motor::{Input, Settings, State};
 use place::{Manifest, manifest};
 
+use crate::frames::{FrameMesh, Unframed, add_frames};
 use crate::history::History;
 use crate::keybinds::{Action, Keybinds, Pressed};
 use crate::labels::TextQuad;
@@ -40,7 +41,7 @@ impl Plugin for PlayerPlugin {
                 // Same frame as arrival, before the scene spawns and marks itself ready.
                 (
                     place_on_arrival.in_set(Arriving),
-                    (build_world, finish_world).chain(),
+                    (build_world, finish_world, add_frames).chain(),
                     (look.run_if(not(loading)), read_input).run_if(not(session_running)),
                     show.in_set(Showing),
                 )
@@ -566,7 +567,12 @@ fn build_world(
     meshes: Res<Assets<Mesh>>,
     solids: Query<
         (Entity, &Mesh3d, &GlobalTransform, Option<&Solidity>),
-        (Without<PortalPanel>, Without<PortalBack>, Without<TextQuad>),
+        (
+            Without<PortalPanel>,
+            Without<PortalBack>,
+            Without<FrameMesh>,
+            Without<TextQuad>,
+        ),
     >,
     parents: Query<&ChildOf>,
     mut commands: Commands,
@@ -619,10 +625,13 @@ fn finish_world(
             land(&mut transform, &mut player, &world, &settings.0);
             *collision = Collision::Built(world.clone());
         }
-        commands
-            .entity(root)
-            .remove::<Building>()
-            .insert(Solids(world));
+        commands.entity(root).remove::<Building>().insert((
+            Solids(world.clone()),
+            Unframed {
+                world,
+                framed: Vec::new(),
+            },
+        ));
     }
 }
 
@@ -892,7 +901,7 @@ mod tests {
         let mut app = app_with(|app| _ = app.add_plugins(PlayerPlugin));
         for (i, (parts, solid, hidden)) in cases.into_iter().enumerate() {
             let manifest = format!(
-                "version = \"0.6.0\"\nname = \"A\"\nscene = \"s.gltf\"\nparts = [{parts}]\n\
+                "version = \"0.7.0\"\nname = \"A\"\nscene = \"s.gltf\"\nparts = [{parts}]\n\
                  spawn = (center = (0.0, 0.0, 0.0))"
             );
             let files = [("place.con", manifest.as_str()), ("s.gltf", scene.as_str())];

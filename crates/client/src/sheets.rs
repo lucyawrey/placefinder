@@ -5,7 +5,7 @@ use ui::{Drawn, Event, EventKind, Length, Tree, UiRoot};
 
 use crate::added_portals::OpenPortal;
 use crate::bookmarks_screen::BookmarksScreenPlugin;
-use crate::labels::WorldText;
+use crate::labels::PortalLabel;
 use crate::menu::MenuOpen;
 use crate::nav::{self, Nav, change, find};
 use crate::places::{Status, Travel, Traveling};
@@ -193,7 +193,7 @@ fn hide_labels(
     menu: Res<MenuOpen>,
     headset: Option<Res<XrState>>,
     portals: Query<&Children, With<Portal>>,
-    mut labels: Query<&mut Visibility, With<WorldText>>,
+    mut labels: Query<&mut Visibility, With<PortalLabel>>,
 ) {
     let dimmed = (open.any() || menu.0) && !session_running(headset);
     for &child in portals.iter().flatten() {

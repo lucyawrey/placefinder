@@ -334,7 +334,7 @@ impl Tools {
     }
 
     #[tool(
-        description = "Open a Portal to a Place in front of the player, who can look through it and walk in. It replaces the last one opened this way. Returns the Place's address, or why there's no Portal, such as no room for one. Doesn't wait for the Place to load: `inspect_scene` tells how that goes."
+        description = "Open a Portal to a Place in front of the player, or in the nearest of the current Place's Doorways that's in reach. They can look through it and walk in. It replaces the last one opened this way. Returns the Place's address, or why there's no Portal, such as no room for one. Doesn't wait for the Place to load: `inspect_scene` tells how that goes."
     )]
     async fn open_portal(
         &self,
@@ -1028,7 +1028,7 @@ pub(crate) mod tests {
     fn a_manifest_shown_to_an_agent_reads_as_place_json() {
         let portal = "target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0)";
         let con = format!(
-            "version = \"0.6.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))\n\
+            "version = \"0.7.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))\n\
              portals = [({portal}), ({portal}, load_distance = Unlimited)]"
         );
         let (manifest, _) = place::manifest::read("place.con", &con).unwrap();

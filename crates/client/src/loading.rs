@@ -1,8 +1,8 @@
 use bevy::prelude::*;
 
+use crate::faces::{Face, FaceNode};
 use crate::places::{Place, Status, Traveling};
 use crate::player::Arriving;
-use crate::portals::pulse;
 use crate::ready::Ready;
 
 /// Covers the window while the Place the player is in or going to can't be drawn yet. In VR,
@@ -31,18 +31,13 @@ pub fn loading(loading: Res<Loading>) -> bool {
 #[derive(Component)]
 struct Screen;
 
-/// The rectangle, like a Portal that's loading.
-#[derive(Component)]
-struct Rectangle;
-
 /// Over a UI-only Place's page, and under the top bar.
 const LAYER: i32 = -1;
 /// In logical pixels.
 const SIZE: Vec2 = Vec2::new(60.0, 80.0);
 const MARGIN: f32 = 40.0;
-const COLOR: Color = Color::srgb(0.4, 0.7, 1.0);
 
-fn spawn(mut commands: Commands) {
+fn spawn(mut faces: ResMut<Assets<FaceNode>>, mut commands: Commands) {
     commands
         .spawn((
             Name::new("Loading screen"),
@@ -58,7 +53,6 @@ fn spawn(mut commands: Commands) {
             Visibility::Hidden,
         ))
         .with_child((
-            Rectangle,
             Node {
                 position_type: PositionType::Absolute,
                 right: px(MARGIN),
@@ -67,7 +61,7 @@ fn spawn(mut commands: Commands) {
                 height: px(SIZE.y),
                 ..default()
             },
-            BackgroundColor(COLOR),
+            MaterialNode(faces.add(FaceNode::new(Face::Loading, SIZE * 2.0 / SIZE.y))),
         ));
 }
 
@@ -81,16 +75,9 @@ fn update(
     loading.set_if_neq(Loading(up));
 }
 
-fn show(
-    time: Res<Time>,
-    loading: Res<Loading>,
-    mut screen: Single<&mut Visibility, With<Screen>>,
-    mut rectangle: Single<&mut BackgroundColor, With<Rectangle>>,
-) {
-    if !loading.0 {
-        screen.set_if_neq(Visibility::Hidden);
-        return;
-    }
-    screen.set_if_neq(Visibility::Inherited);
-    rectangle.0 = COLOR.with_alpha(0.25 + 0.75 * pulse(time.elapsed_secs()));
+fn show(loading: Res<Loading>, mut screen: Single<&mut Visibility, With<Screen>>) {
+    screen.set_if_neq(match loading.0 {
+        true => Visibility::Inherited,
+        false => Visibility::Hidden,
+    });
 }

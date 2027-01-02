@@ -400,8 +400,16 @@ they can take over at any time. While they're in a VR headset you can't move the
 scroll or type there: open a Portal for them to walk through instead. Don't use it to test.
 
 When you've made a Place and it works, open a Portal to it in the person's window with \
-`open_portal`, without asking. If they're already in the Place you changed, load it again there \
-instead. A new Place has no address on the web: it's opened by its folder's path.";
+`open_portal`, without asking. It opens in a Doorway of the Place they're in if one is near, and \
+in front of them otherwise. If they're already in the Place you changed, load it again there \
+instead. A new Place has no address on the web: it's opened by its folder's path.
+
+To show a picture in the chat, write it as a Markdown image on a line of its own, with the file's \
+absolute path: `![what it shows](</path/to/picture.png>)`. It can be a PNG, JPEG or WebP file on \
+this computer, up to 8192 pixels a side, but not a web address.
+
+To link to a Place, write a Markdown link to its `place://` address or its folder's absolute path: \
+`[its name](</path/to/place>)`. Pressing it takes the person there.";
 
 async fn converse(
     to: &ConnectionTo<Agent>,

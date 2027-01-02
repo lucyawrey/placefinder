@@ -41,12 +41,24 @@ class Portal(
   size: (Float, Float)
   name: String? = None
   yaw: Float = 0.0
-  label: String? = None
   show_label: Sides = Sides.Both
+  // Where its label goes: metres up and out from the middle of its front's top edge.
+  label: (Float, Float) = (0.06, 0.0)
   seamless: Bool = true
   cross_early: Bool? = None
   back: Back = Back.Portal
   load_distance: LoadDistance? = None
+  // Puts a frame around it. The frame is solid, so people bump into it.
+  frame: Bool = false
+)
+
+// Where a Portal opens that someone opens nearby. Leave room to walk behind its opening too.
+class Doorway(
+  center: (Float, Float, Float)
+  size: (Float, Float)
+  yaw: Float = 0.0
+  // Where the Portal's label goes: metres up and out from the middle of the opening's top edge.
+  label: (Float, Float) = (0.06, 0.15)
 )
 
 class Spawn(center: (Float, Float, Float)? = None, yaw: Float = 0.0, portal: String? = None)
@@ -70,6 +82,7 @@ class Place(
   spawn: Spawn? = None
   ui: String? = None
   portals: Portal[] = []
+  doorways: Doorway[] = []
   labels: Label[] = []
   capture_mouse: Bool = false
   cross_early: Bool = false

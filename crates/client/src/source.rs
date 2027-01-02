@@ -9,8 +9,10 @@ use bevy::asset::io::{
     AssetReader, AssetReaderError, AssetSourceBuilder, PathStream, Reader, VecReader,
 };
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use place::Base;
 use place::fetch::FetchError;
+use tokio::sync::oneshot;
 
 use crate::unpack;
 
@@ -117,6 +119,15 @@ fn blank_odd_sizes(
     }
 }
 
+/// Runs `work`, which can wait on a server, on a thread of its own. On a pool's threads, a few slow
+/// servers would hold up everything else that loads.
+pub fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Task<T> {
+    let (send, done) = oneshot::channel();
+    std::thread::spawn(move || _ = send.send(work()));
+    AsyncComputeTaskPool::get().spawn(async { done.await.expect("the work doesn't panic") })
+}
+
+#[derive(Clone)]
 struct PlaceReader(Bases);
 
 fn failed(error: String) -> AssetReaderError {
@@ -145,7 +156,6 @@ impl PlaceReader {
             }
             base.fetch(path)
         };
-        // Blocks one of Bevy's I/O threads while it reads; fine for the prototype.
         let file = fetch(&rest).map_err(|e| match e {
             FetchError::NotFound(_) | FetchError::OutsidePlace(_) => not_found(),
             FetchError::Failed(e) => failed(e),
@@ -168,7 +178,9 @@ impl PlaceReader {
 
 impl AssetReader for PlaceReader {
     async fn read<'a>(&'a self, path: &'a Path) -> Result<Box<dyn Reader>, AssetReaderError> {
-        Ok(Box::new(VecReader::new(self.fetch(path)?)))
+        let (reader, path) = (self.clone(), path.to_path_buf());
+        let file = apart(move || reader.fetch(&path)).await?;
+        Ok(Box::new(VecReader::new(file)))
     }
 
     async fn read_meta<'a>(&'a self, path: &'a Path) -> Result<Box<dyn Reader>, AssetReaderError> {

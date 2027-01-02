@@ -11,8 +11,10 @@ mod chat;
 mod choices;
 mod controllers;
 mod cuts;
+mod faces;
 mod folders;
 mod frame;
+mod frames;
 mod headset;
 mod history;
 mod keybinds;
@@ -25,6 +27,7 @@ mod mcp;
 mod menu;
 mod mouse_capture;
 mod nav;
+mod occlusion;
 mod panels;
 mod places;
 mod player;
@@ -63,9 +66,10 @@ use bevy::window::PresentMode;
 use bevy::winit::WinitPlugin;
 use bevy_mod_xr::session::XrState;
 
-/// `placefinder [--vr] [--mcp [port]] [open <address> | mcp [port] | headless]`. With no command, opens the
+/// `placefinder [--vr] [--mcp [port]] [--chat <id>] [open <address> | mcp [port] | headless]`. With no command, opens the
 /// Placefinder prototype at the home Place, or `open` at the address, in a headset if `--vr` is
-/// given and serving the developer MCP if `--mcp` is. `mcp` runs the stdio bridge to a client's
+/// given, serving the developer MCP if `--mcp` is, and with one of the saved agent chats open if
+/// `--chat` is. `mcp` runs the stdio bridge to a client's
 /// developer MCP instead. `headless` runs a client without a window that keeps nothing, with its
 /// developer MCP on its stdio, for agents to try Places in.
 fn main() {
@@ -76,7 +80,8 @@ fn main() {
         std::process::exit(1);
     });
     let headless = launch == Launch::Headless;
-    let (address, mcp_port, vr) = match launch {
+    #[cfg_attr(not(feature = "agent-chat"), expect(unused_variables))]
+    let (address, mcp_port, vr, chat) = match launch {
         // Without attaching a console: the agent's pipes are its stdio, and attaching could
         // replace them.
         Launch::Bridge { port, vr } => return bridge::run(port, vr),
@@ -84,8 +89,9 @@ fn main() {
             address,
             mcp_port,
             vr,
-        } => (address, mcp_port, vr || settings::starts_in_vr()),
-        Launch::Headless => (None, None, false),
+            chat,
+        } => (address, mcp_port, vr || settings::starts_in_vr(), chat),
+        Launch::Headless => (None, None, false, None),
     };
     #[cfg(all(windows, not(debug_assertions)))]
     if !headless {
@@ -94,6 +100,8 @@ fn main() {
 
     let mut app = App::new();
     source::register(&mut app);
+    #[cfg(feature = "agent-chat")]
+    chat::picture::register(&mut app);
     let has_mcp = mcp_port.is_some() || headless || cfg!(feature = "agent-chat");
     if has_mcp {
         // Before `LogPlugin`, whose `custom_layer` reads it.
@@ -146,7 +154,11 @@ fn main() {
         player::PlayerPlugin,
         history::HistoryPlugin,
         last_place::LastPlacePlugin,
-        (portals::PortalsPlugin, added_portals::AddedPortalsPlugin),
+        (
+            faces::FacesPlugin,
+            portals::PortalsPlugin,
+            added_portals::AddedPortalsPlugin,
+        ),
         ready::ReadyPlugin,
         loading::LoadingPlugin,
         (views::ViewsPlugin, reach::ReachPlugin),
@@ -186,7 +198,8 @@ fn main() {
     app.insert_resource(history::History::read());
     app.insert_resource(bookmarks::Bookmarks::read());
     #[cfg(feature = "agent-chat")]
-    app.insert_resource(chat::saved::Chats::read());
+    app.insert_resource(chat::saved::Chats::read())
+        .insert_resource(chat::Reopen(chat));
     app.insert_resource(settings.panels);
     app.insert_resource(settings.portals);
     app.insert_resource(settings.keybinds);
@@ -205,6 +218,8 @@ fn main() {
     app.insert_resource(settings.vr_movement);
     app.insert_resource(settings.smooth_turning);
     app.insert_resource(settings.seated);
+    app.insert_resource(settings.portal_frame);
+    app.insert_resource(settings.portal_doorways);
     let mut last = last_place::LastPlace::read(settings.start_at_last_place);
     let target = match address {
         Some(address) => {
@@ -235,6 +250,8 @@ enum Launch {
         address: Option<String>,
         mcp_port: Option<u16>,
         vr: bool,
+        /// The agent's name for the saved chat to open.
+        chat: Option<String>,
     },
     /// The stdio bridge to the developer MCP on `port`.
     Bridge { port: u16, vr: bool },
@@ -246,13 +263,15 @@ enum Launch {
 /// is the command.
 fn parse(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
     let mut args = args.into_iter().peekable();
-    let (mut mcp_port, mut vr, mut words) = (None, false, Vec::new());
+    let (mut mcp_port, mut vr, mut chat, mut words) = (None, false, None, Vec::new());
     while let Some(arg) = args.next() {
         if arg == "--vr" {
             vr = true;
         } else if arg == "--mcp" {
             let port = args.next_if(|a| is_port(a));
             mcp_port = Some(port.map_or(Ok(mcp::PORT), |p| port_number(&p))?);
+        } else if arg == "--chat" {
+            chat = Some(args.next().ok_or_else(|| unknown(&arg))?);
         } else if arg.starts_with("-psn_") {
             // macOS passes a process serial number on some launches of a downloaded app.
         } else if arg.starts_with("--") {
@@ -267,6 +286,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
             address: None,
             mcp_port,
             vr,
+            chat,
         },
         Some("open") => Launch::Client {
             address: Some(
@@ -276,6 +296,7 @@ fn parse(args: impl IntoIterator<Item = String>) -> Result<Launch, String> {
             ),
             mcp_port,
             vr,
+            chat,
         },
         Some("mcp") => Launch::Bridge {
             port: match words.next() {
@@ -333,6 +354,7 @@ mod tests {
             address: address.map(String::from),
             mcp_port,
             vr: false,
+            chat: None,
         })
     }
 
@@ -360,10 +382,19 @@ mod tests {
             address: Some("places".into()),
             mcp_port: None,
             vr: true,
+            chat: None,
         });
         assert_eq!(parsed("--vr open places"), vr);
         assert_eq!(parsed("open places --vr"), vr);
         assert_eq!(parsed("-psn_0_1234 --vr open places"), vr);
+        let chat = Ok(Launch::Client {
+            address: Some("places".into()),
+            mcp_port: None,
+            vr: false,
+            chat: Some("a-1".into()),
+        });
+        assert_eq!(parsed("--chat a-1 open places"), chat);
+        assert_eq!(parsed("open places --chat"), Err(unknown("--chat")));
     }
 
     #[test]

@@ -15,8 +15,8 @@ use ui::{FollowLink, ReadError, Tree, UiRoot};
 use crate::player::{Player, Showing, Solids, Staying};
 use crate::portals::{Crossing, Portal};
 use crate::ready::{Drawable, Ready};
-use crate::settings::PortalDistances;
-use crate::source::{Bases, Files, SOURCE};
+use crate::settings::{PortalDistances, PortalDoorways, PortalFrame};
+use crate::source::{Bases, Files, SOURCE, apart};
 
 /// Loads Places and moves between them. Travel only swaps Places once the new one has fully
 /// loaded; a failed load leaves the current Place as it was. The destinations of nearby Portals
@@ -33,6 +33,8 @@ impl Plugin for PlacesPlugin {
             .add_message::<Spawned>()
             .init_resource::<Status>()
             .init_resource::<PortalDistances>()
+            .init_resource::<PortalFrame>()
+            .init_resource::<PortalDoorways>()
             .init_resource::<Failed>()
             .init_resource::<Unseen>()
             .init_resource::<Held>()
@@ -669,14 +671,12 @@ fn fetch(address: Address, purpose: Purpose, sites: Option<&Sites>) -> Fetching 
     let loading = address.clone();
     let allowed = sites.is_none_or(|sites| sites.has(&address));
     Fetching {
-        task: AsyncComputeTaskPool::get().spawn(async move {
-            match allowed {
-                true => load(&loading),
-                false => (
-                    Err(place::Text::mcp_new_site.get().into()),
-                    Files::default(),
-                ),
-            }
+        task: apart(move || match allowed {
+            true => load(&loading),
+            false => (
+                Err(place::Text::mcp_new_site.get().into()),
+                Files::default(),
+            ),
         }),
         address,
         purpose,
@@ -1216,6 +1216,7 @@ pub(crate) mod tests {
     use bevy_mod_xr::session::XrState;
 
     use super::*;
+    use crate::faces::{Face, FaceMaterial};
     use crate::loading::Loading;
     use crate::player::{Collision, Mode, Movement, Solids};
     use crate::ready::Ready;
@@ -1252,6 +1253,7 @@ pub(crate) mod tests {
         )
         .add_plugins((
             PlacesPlugin,
+            crate::faces::FacesPlugin,
             crate::loading::LoadingPlugin,
             crate::sky::SkyPlugin,
             ui::UiPlugin,
@@ -1397,7 +1399,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_missing_or_invalid_ui_fails_like_a_missing_scene() {
-        let manifest = "version = \"0.6.0\"\nname = \"A\"\nui = \"page.cml\"";
+        let manifest = "version = \"0.7.0\"\nname = \"A\"\nui = \"page.cml\"";
         let failing = [
             temp_place("missing-ui", &[("place.con", manifest)]),
             temp_place(
@@ -1423,7 +1425,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_page_uses_the_components_in_its_folder() {
-        let manifest = "version = \"0.6.0\"\nname = \"A\"\nui = \"ui/page.cml\"";
+        let manifest = "version = \"0.7.0\"\nname = \"A\"\nui = \"ui/page.cml\"";
         let card = "<Script>class Card: Element { let title: String }</Script>\n\
                     <Box><Title text={title}/></Box>";
         let title =
@@ -1451,7 +1453,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_failed_load_keeps_the_current_place() {
-        let manifest = "version = \"0.6.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))";
+        let manifest = "version = \"0.7.0\"\nname = \"A\"\nscene = \"s.gltf\"\nspawn = (center = (0.0, 0.0, 0.0))";
         let failing = [
             temp_place("missing-scene", &[("place.con", manifest)]),
             temp_place("invalid", &[("place.con", "name = 3")]),
@@ -1657,7 +1659,7 @@ pub(crate) mod tests {
     /// The manifest of a Place of blocks, with `more` in it. Its spawn is at (0, 0, 5).
     fn manifest(more: &str) -> String {
         format!(
-            "version = \"0.6.0\"\nname = \"A\"\nscene = \"s.gltf\"\n\
+            "version = \"0.7.0\"\nname = \"A\"\nscene = \"s.gltf\"\n\
              spawn = (center = (0.0, 0.0, 5.0))\n{more}"
         )
     }
@@ -1887,7 +1889,7 @@ pub(crate) mod tests {
             &[
                 (
                     "place.con",
-                    "version = \"0.6.0\"\nname = \"A\"\nui = \"page.cml\"",
+                    "version = \"0.7.0\"\nname = \"A\"\nui = \"page.cml\"",
                 ),
                 ("page.cml", "<Box><Card/></Box>"),
                 (
@@ -2018,9 +2020,21 @@ pub(crate) mod tests {
         );
     }
 
+    /// What each Portal shows, in order along z.
+    fn shown(app: &mut App) -> Vec<Face> {
+        let mut query = app
+            .world_mut()
+            .query::<(&MeshMaterial3d<FaceMaterial>, &GlobalTransform)>();
+        let mut panels: Vec<_> = query.iter(app.world()).collect();
+        panels.sort_by(|a, b| a.1.translation().z.total_cmp(&b.1.translation().z));
+        let faces = app.world().resource::<Assets<FaceMaterial>>();
+        let face = |m: &MeshMaterial3d<FaceMaterial>| faces.get(&m.0).unwrap().face;
+        panels.iter().map(|(m, _)| face(m)).collect()
+    }
+
     #[test]
     fn a_closed_portal_shows_whether_its_destination_is_loading_failed_or_ui_only() {
-        let ui = "version = \"0.6.0\"\nname = \"A\"\nui = \"page.cml\"";
+        let ui = "version = \"0.7.0\"\nname = \"A\"\nui = \"page.cml\"";
         let ui = temp_place(
             "look-ui",
             &[("place.con", ui), ("page.cml", "<Text>A</Text>")],
@@ -2030,7 +2044,7 @@ pub(crate) mod tests {
             format!("(target = {target:?}, center = (0.0, 1.0, {z:?}), size = (1.0, 2.0))")
         };
         let from = format!(
-            "version = \"0.6.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{}, {}]",
+            "version = \"0.7.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{}, {}]",
             portal(&ui, -3.0),
             portal(&missing, 3.0)
         );
@@ -2038,35 +2052,42 @@ pub(crate) mod tests {
         let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-places/meadow/scene.glb");
         std::fs::copy(scene, Path::new(&from).join("scene.glb")).unwrap();
 
-        /// The UI-only Place's Portal, then the missing one's.
-        fn looks(app: &mut App) -> Vec<Handle<StandardMaterial>> {
-            let mut query = app.world_mut().query_filtered::<
-                (&MeshMaterial3d<StandardMaterial>, &GlobalTransform),
-                With<crate::portals::PortalPanel>,
-            >();
-            let mut panels: Vec<_> = query.iter(app.world()).collect();
-            panels.sort_by(|a, b| a.1.translation().z.total_cmp(&b.1.translation().z));
-            panels.iter().map(|(m, _)| m.0.clone()).collect()
-        }
         let mut app = walking_app();
         travel(&mut app, &from);
-        let of = app.world().resource::<crate::portals::Looks>();
-        let (closed, loading, failed, solid) = (
-            of.closed.clone(),
-            of.loading.clone(),
-            of.failed.clone(),
-            of.solid.clone(),
-        );
         run_until(&mut app, Vec3::ZERO, |app| {
-            looks(app) == [solid.clone(), failed.clone()]
+            shown(app) == [Face::Open, Face::Failed]
         });
         // A failed one gets another chance once the player has been away.
         run_until(&mut app, FAR_AWAY, |app| {
-            looks(app) == [solid.clone(), closed.clone()]
+            shown(app) == [Face::Open, Face::Far]
         });
         stand(&mut app, Vec3::ZERO);
         app.update();
-        assert_eq!(looks(&mut app), [solid, loading]);
+        assert_eq!(shown(&mut app), [Face::Open, Face::Loading]);
+    }
+
+    #[test]
+    fn a_portal_that_isnt_seamless_shows_an_error_once_walking_in_fails() {
+        let missing = temp_place("look-dead-end", &[]);
+        let portal = format!(
+            "(target = {missing:?}, center = (0.0, 1.0, -3.0), size = (1.0, 2.0), seamless = false)"
+        );
+        let from = format!(
+            "version = \"0.7.0\"\nname = \"A\"\nscene = \"scene.glb\"\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [{portal}]"
+        );
+        let from = temp_place("look-not-seamless", &[("place.con", &from)]);
+        let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-places/meadow/scene.glb");
+        std::fs::copy(scene, Path::new(&from).join("scene.glb")).unwrap();
+        let mut app = walking_app();
+        travel(&mut app, &from);
+        until(&mut app, |app| shown(app) == [Face::Open]);
+        app.world_mut().write_message(Travel {
+            from_portal: true,
+            ..Travel::to(missing)
+        });
+        until(&mut app, |app| shown(app) == [Face::Failed]);
+        reload_here(&mut app);
+        until(&mut app, |app| shown(app) == [Face::Open]);
     }
 
     #[test]
@@ -2178,7 +2199,7 @@ pub(crate) mod tests {
     pub(crate) fn to_the_meadow(name: &str, place: &str, portal: &str) -> String {
         let meadow = example("meadow");
         let manifest = format!(
-            "version = \"0.6.0\"\nname = \"A\"\nscene = \"scene.glb\"\n{place}\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [(target = {meadow:?}, center = (0.0, 1.0, -3.0), size = (1.5, 2.0){portal})]"
+            "version = \"0.7.0\"\nname = \"A\"\nscene = \"scene.glb\"\n{place}\nspawn = (center = (0.0, 0.0, 0.0))\nportals = [(target = {meadow:?}, center = (0.0, 1.0, -3.0), size = (1.5, 2.0){portal})]"
         );
         let folder = temp_place(name, &[("place.con", &manifest)]);
         let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-places/meadow/scene.glb");
@@ -2823,6 +2844,18 @@ pub(crate) mod tests {
         run_until(&mut app, NEAR_THE_MEADOW, |app| {
             loaded(app, "meadow").is_some()
         });
+    }
+
+    #[test]
+    fn servers_that_never_answer_dont_hold_up_other_places() {
+        let mut app = walking_app();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = format!("place://{}", server.local_addr().unwrap());
+        for _ in 0..32 {
+            let fetch = fetch(Address::parse(&silent).unwrap(), Purpose::Prefetch, None);
+            app.world_mut().spawn(fetch);
+        }
+        travel(&mut app, &example(""));
     }
 
     #[test]

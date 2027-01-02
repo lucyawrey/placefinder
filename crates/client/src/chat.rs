@@ -5,6 +5,7 @@ mod claude;
 mod connection;
 mod install;
 mod message;
+pub mod picture;
 mod question;
 pub mod saved;
 mod tools;
@@ -60,6 +61,10 @@ use tools::Act;
 
 pub struct ChatPlugin;
 
+/// The agent's name for the saved chat to open once the app has started.
+#[derive(Resource, Default)]
+pub struct Reopen(pub Option<String>);
+
 impl Plugin for ChatPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Agent>()
@@ -68,11 +73,13 @@ impl Plugin for ChatPlugin {
             .init_resource::<Saving>()
             .init_resource::<ChatOn>()
             .init_resource::<Chats>()
+            .init_resource::<Reopen>()
             .add_systems(Startup, (spawn, spawn_box, give_tools, install::clean))
             .add_systems(
                 Update,
                 (
                     act,
+                    reopen,
                     turn_off,
                     take_over,
                     listen,
@@ -1706,6 +1713,25 @@ fn append_block(tree: &mut Tree, holder: Id, block: &Block) -> Id {
             tree.append(holder, line)
         }
         Block::Table(rows) => append_table(tree, holder, rows),
+        Block::Picture(path, alt) => {
+            let Some((src, width)) = picture::open(path) else {
+                let text = format!("{alt} ({path})");
+                return append_spans(tree, holder, &vec![(Style::Plain, text)]);
+            };
+            let width = match width < SMALL_PICTURE {
+                true => Length::Px(width as f32),
+                false => Length::Fill,
+            };
+            // The column would stretch a small picture.
+            let row = tree.append(holder, across());
+            let picture = Element {
+                src,
+                width: Some(width),
+                ..Element::new(Kind::Image)
+            };
+            tree.append(row, picture);
+            row
+        }
         Block::Item(depth, marker, spans) => {
             let row = tree.append(
                 holder,
@@ -1751,6 +1777,9 @@ fn append_block(tree: &mut Tree, holder: Id, block: &Block) -> Id {
         }
     }
 }
+
+/// Pictures narrower than this keep their size, and wider ones fill the chat's width.
+const SMALL_PICTURE: u32 = 400;
 
 /// The fewest and most characters a column's share of the width goes by.
 const COLUMN: (usize, usize) = (6, 40);
@@ -2190,6 +2219,31 @@ fn act(
 }
 
 /// Turning the chat off in settings ends its conversations.
+/// Waits for the first Place, since the agent is told its folder as it starts.
+fn reopen(
+    mut asked: ResMut<Reopen>,
+    status: Res<Status>,
+    (agent, chats, on): (Res<Agent>, Res<Chats>, Res<ChatOn>),
+    immersive: IsImmersive,
+    panel: Single<(&mut UiRoot, &mut Panel)>,
+    mut sheet: ResMut<OpenSheet>,
+) {
+    if asked.0.is_none() || status.current.is_none() {
+        return;
+    }
+    let Some(chat) = asked.0.take().and_then(|id| chats.get(&id)) else {
+        return;
+    };
+    if on.0 {
+        let (mut ui, mut panel) = panel.into_inner();
+        panel.open(&mut ui.tree, &agent, chat);
+        // The headset's panel opens where the person asks for it.
+        if !immersive.in_headset() {
+            sheet.0 = Some(Sheet::Chat);
+        }
+    }
+}
+
 fn turn_off(
     on: Res<ChatOn>,
     panel: Single<(&mut UiRoot, &mut Panel)>,
@@ -3695,6 +3749,24 @@ mod tests {
         say(&mut app, "hello");
         run_until(&mut app, |panel| !panel.working);
         assert_eq!(said(&mut app), ["asked", "said", "hello", "hello"]);
+    }
+
+    #[test]
+    fn the_chat_named_at_the_start_opens_with_what_was_said() {
+        let mut app = chatting(false);
+        tap(&mut app, KeyCode::Escape);
+        assert!(!app.world().resource::<OpenSheet>().any());
+        app.world_mut().resource_mut::<Chats>().put(Saved {
+            id: "before".into(),
+            folder: std::env::temp_dir(),
+            title: "Before".into(),
+            archived: false,
+        });
+        app.insert_resource(Reopen(Some("before".into())));
+        app.update();
+        assert!(app.world().resource::<OpenSheet>().is(Sheet::Chat));
+        run_until(&mut app, |panel| !panel.loading);
+        assert_eq!(said(&mut app), ["asked", "said"]);
     }
 
     #[test]

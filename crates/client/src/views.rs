@@ -1,4 +1,4 @@
-use bevy::camera::primitives::Sphere;
+use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{
     Camera3dDepthLoadOp, CameraMainTextureUsages, CameraOutputMode, CameraProjection,
@@ -13,6 +13,7 @@ use place::Back;
 
 use crate::cuts::{self, Cut, Cuts, CutsPlugin, Opening};
 use crate::loading::Loading;
+use crate::occlusion::{Occluded, OcclusionPlugin, Probes};
 use crate::places::{Place, Status};
 use crate::player::{Eye, Player, Showing};
 use crate::portals::{self, Portal, PortalBack, PortalPanel};
@@ -26,7 +27,7 @@ pub struct ViewsPlugin;
 
 impl Plugin for ViewsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(CutsPlugin)
+        app.add_plugins((CutsPlugin, OcclusionPlugin))
             .add_systems(Startup, cluster_on_cpu)
             .add_systems(
                 Update,
@@ -73,8 +74,7 @@ pub(crate) fn carry(exit: &Exit, eye: Affine3A, eye_projection: Mat4) -> (Affine
         return (camera, eye_projection);
     }
     let normal = view_from_world.transform_vector3(exit.normal);
-    // Just past the destination Portal, so its own panel doesn't cover the view.
-    let point = view_from_world.transform_point3(exit.point + exit.normal * 0.001);
+    let point = view_from_world.transform_point3(exit.point);
     let plane = normal.extend(-normal.dot(point));
     (camera, oblique(eye_projection, plane))
 }
@@ -162,6 +162,33 @@ fn see_current_place(
 /// How near the head is to a Portal when an eye could be through it, in meters.
 const ASTRIDE: f32 = 0.1;
 
+/// How far outside an eye's view an opening still counts as in it, in metres for each metre away. A
+/// headset's eyes move once more before they draw.
+const EDGE: f32 = 0.06;
+
+/// Whether the eye at `eye` may see into the opening at `at`. An eye that could be through it sees
+/// the destination around it too.
+fn in_view(frustum: &Frustum, half_size: Vec2, at: &Transform, eye: Vec3) -> bool {
+    let away = portals::distance(half_size, at, eye);
+    let opening = Aabb {
+        center: Vec3A::ZERO,
+        half_extents: (half_size + away * EDGE).extend(0.0).into(),
+    };
+    away < ASTRIDE || frustum.intersects_obb(&opening, &at.compute_affine(), true, true)
+}
+
+/// How near an eye is to a Portal that always counts as showing, in metres.
+const AT_HAND: f32 = 1.0;
+/// How far around its opening a Portal is tested for showing, in metres, so that its view is there
+/// by the time the opening shows.
+const AROUND: f32 = 0.25;
+
+/// The corners of an opening `half_size` large at `at`, in order around it.
+fn corners(at: &Transform, half_size: Vec2) -> [Vec3; 4] {
+    let Vec2 { x, y } = half_size;
+    [(-x, -y), (x, -y), (x, y), (-x, y)].map(|(x, y)| at.transform_point(Vec3::new(x, y, 0.0)))
+}
+
 /// What a view should show this frame.
 struct Wanted {
     portal: Entity,
@@ -211,6 +238,7 @@ pub(crate) fn update_views(
     )>,
     gradient: Res<Gradient>,
     distances: Res<PortalDistances>,
+    mut occluded: ResMut<Occluded>,
     mut commands: Commands,
 ) {
     let Ok(head) = transforms.p0().compute_global_transform(*head) else {
@@ -235,7 +263,9 @@ pub(crate) fn update_views(
                 let exit = portal.exit(&destination.manifest, address.fragment());
                 Some((place, destination.layer, exit))
             });
-        let visibility = if destination.is_some() {
+        // Its loading face stands in for the view until an answer says that it shows again.
+        let hidden = occluded.hides(entity);
+        let visibility = if destination.is_some() && !hidden {
             Visibility::Hidden
         } else {
             Visibility::Inherited
@@ -256,23 +286,19 @@ pub(crate) fn update_views(
             }
         }
         if let Some((place, layer, exit)) = destination {
-            open.push((entity, portal, entrance, place, layer, exit));
+            open.push((entity, portal, entrance, place, layer, exit, hidden));
         }
     }
 
     for (viewer, mut camera, projection, target, msaa, usages) in &mut viewers {
-        let mut wanted = Vec::new();
+        let (mut wanted, mut probes) = (Vec::new(), Vec::new());
         if let Ok(eye) = transforms.p0().compute_global_transform(viewer)
             && camera.is_active
         {
             // The camera's own is last frame's, from another Place if the player just arrived.
             let frustum = projection.compute_frustum(&eye);
-            for (entity, portal, entrance, place, layer, exit) in &open {
-                let bounds = Sphere {
-                    center: entrance.translation.into(),
-                    radius: portal.half_size.length(),
-                };
-                if !frustum.intersects_sphere(&bounds, true) {
+            for (entity, portal, entrance, place, layer, exit, hidden) in &open {
+                if !in_view(&frustum, portal.half_size, entrance, eye.translation()) {
                     continue;
                 }
                 // The destination's side of its Portal is the one away from the eye's side of
@@ -284,6 +310,13 @@ pub(crate) fn update_views(
                 if portal.back != Back::Portal && side < 0.0 {
                     continue;
                 }
+                if portal.distance(entrance, eye.translation()) > AT_HAND {
+                    let around = portal.half_size + AROUND;
+                    probes.push((*entity, corners(entrance, around)));
+                }
+                if *hidden {
+                    continue;
+                }
                 let normal = exit.rotation * Vec3::Z * -side;
                 let exit = Exit {
                     through: portals::through(entrance, exit),
@@ -292,15 +325,13 @@ pub(crate) fn update_views(
                 };
                 let viewer_projection = projection.get_clip_from_view();
                 let (view, clip_from_view) = carry(&exit, eye.affine(), viewer_projection);
-                let Vec2 { x, y } = portal.half_size;
                 wanted.push(Wanted {
                     portal: *entity,
                     place: *place,
                     layer: *layer,
                     distance: entrance.translation.distance(eye.translation()),
                     opening: Opening {
-                        corners: [(-x, -y), (x, -y), (x, y), (-x, y)]
-                            .map(|(x, y)| entrance.transform_point(Vec3::new(x, y, 0.0))),
+                        corners: corners(entrance, portal.half_size),
                         into: entrance.rotation * Vec3::Z * -side,
                     },
                     exit,
@@ -313,6 +344,8 @@ pub(crate) fn update_views(
                 });
             }
         }
+        occluded.ask(viewer, &probes);
+        commands.entity(viewer).insert(Probes(probes));
         // Nearer Portals draw over farther ones.
         wanted.sort_by(|a, b| b.distance.total_cmp(&a.distance));
         let cuts = |kind, portals| Cuts {
@@ -451,6 +484,25 @@ mod tests {
             clip_from_view * point.extend(1.0),
         );
         assert!((a.xy() / a.w - b.xy() / b.w).length() < 1e-5);
+    }
+
+    #[test]
+    fn a_large_portal_beside_or_behind_an_eye_is_out_of_view_until_the_eye_is_at_it() {
+        let camera = Projection::default();
+        let sees = |eye: Vec3, toward: Vec3| {
+            let eye = Transform::from_translation(eye).looking_to(toward, Vec3::Y);
+            let frustum = camera.compute_frustum(&eye.into());
+            in_view(
+                &frustum,
+                Vec2::splat(35.0),
+                &Transform::IDENTITY,
+                eye.translation,
+            )
+        };
+        assert!(sees(Vec3::Z * 30.0, Vec3::NEG_Z));
+        assert!(!sees(Vec3::Z * 30.0, Vec3::Z));
+        assert!(!sees(Vec3::new(36.0, 0.0, 5.0), Vec3::X));
+        assert!(sees(Vec3::NEG_Z * 0.03, Vec3::NEG_Z));
     }
 
     #[test]

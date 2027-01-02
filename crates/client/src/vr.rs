@@ -29,6 +29,7 @@ use std::sync::Arc;
 use ui::{Event, EventKind, UiRoot};
 
 use crate::controllers::{Controller, ControllersPlugin, INDEX, MOTION, Names, TOUCH, VIVE};
+use crate::faces::{Face, FaceMaterial};
 use crate::keyboard::{self, Buzz};
 use crate::loading::{Loading, loading};
 use crate::panels::{self, Button, Hand, Hands, Panel};
@@ -36,7 +37,7 @@ use crate::places::{Arrived, Status, Travel};
 use crate::player::{
     Arriving, Collision, EYE, Eye, Mode, Movement, Placing, Player, Showing, Walking,
 };
-use crate::portals::{LastEye, Looks, Portal, Pose};
+use crate::portals::{LastEye, Portal, Pose};
 use crate::settings::{PanelSizes, Seated, SmoothTurning, VrMovement};
 use crate::sky;
 use crate::steady::Steady;
@@ -844,7 +845,6 @@ const AWAY: f32 = 2.5;
 /// an arrival or a recenter moves them, and hides the UI-only Place's room.
 fn black_out(
     loading: Res<Loading>,
-    looks: Res<Looks>,
     recenter: Res<Recenter>,
     mut arrived: MessageReader<Arrived>,
     old: Query<Entity, With<LoadingPortal>>,
@@ -853,6 +853,7 @@ fn black_out(
     root: Single<&Transform, With<XrTrackingRoot>>,
     player: Single<&Transform, With<Player>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut faces: ResMut<Assets<FaceMaterial>>,
     mut commands: Commands,
 ) {
     let moved = arrived.read().count() > 0 || recenter.is_changed();
@@ -877,7 +878,10 @@ fn black_out(
     commands.spawn((
         LoadingPortal,
         Mesh3d(meshes.add(Rectangle::from_size(RECTANGLE))),
-        MeshMaterial3d(looks.loading.clone()),
+        MeshMaterial3d(faces.add(FaceMaterial {
+            face: Face::Loading,
+            size: RECTANGLE,
+        })),
         Transform::from_translation(head.translation + forward * AWAY).looking_to(forward, Vec3::Y),
     ));
 }

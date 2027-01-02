@@ -453,8 +453,7 @@ fn suggest(
             let Ok(address) = current.address.resolve(&portal.target) else {
                 continue;
             };
-            let known = names.get(&address.without_fragment());
-            let name = portal.label.as_deref().or(known);
+            let name = names.get(&address.without_fragment());
             add(name.unwrap_or(&portal.target), &address, IconName::Locate);
         }
     }
