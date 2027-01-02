@@ -74,7 +74,7 @@ pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
             Event::Text(text) if let Some((_, alt)) = &mut picture => alt.push_str(&text),
             Event::Text(text) => match (&mut code, &link) {
                 (Some(code), _) => code.push_str(&text),
-                (_, Some(to)) if to.starts_with("place://") => {
+                (_, Some(to)) if is_place(to) => {
                     add(&mut spans, Style::Link(to.clone()), &text);
                 }
                 _ if bold > 0 => add(&mut spans, Style::Bold, &text),
@@ -130,7 +130,7 @@ pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
                 TagEnd::Link | TagEnd::Image => {
                     let to = link.take().unwrap_or_default();
                     let said = spans.last().is_some_and(|(_, text)| text.ends_with(&*to));
-                    if !to.starts_with("place://") && !said {
+                    if !is_place(&to) && !said {
                         add(&mut spans, Style::Plain, &format!(" ({to})"));
                     }
                 }
@@ -155,6 +155,14 @@ pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
 /// Whether an address is a file on this computer. Two slashes start one on another computer in Windows.
 fn is_file(address: &str) -> bool {
     Path::new(address).is_absolute() && !address.starts_with("//") && !address.starts_with(r"\\")
+}
+
+/// Whether an address is a Place's, and not another file's or a website's.
+fn is_place(address: &str) -> bool {
+    let folder = Path::new(address.split('#').next().unwrap_or_default());
+    let has = |manifest| folder.join(manifest).is_file();
+    address.starts_with("place://")
+        || is_file(address) && (has(place::MANIFEST) || has(place::MANIFEST_JSON))
 }
 
 /// Ends the bold and code that a growing text is in the middle of, so it looks right from its first
@@ -276,6 +284,20 @@ mod tests {
             let text = Block::Paragraph(plain(&format!("x ({to})")));
             assert_eq!(blocks(&format!("![x]({to})"), false), [text]);
         }
+    }
+
+    #[test]
+    fn links_to_places_in_folders_and_not_to_other_folders() {
+        let folder = std::env::temp_dir().join("placefinder linked place");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(place::MANIFEST), "").unwrap();
+        let link = |to: &str| blocks(&format!("[x](<{to}>)"), false);
+        let place = format!("{}#home", folder.display());
+        let linked = vec![(Style::Link(place.clone()), "x".to_string())];
+        assert_eq!(link(&place), [Block::Paragraph(linked)]);
+        let other = std::env::temp_dir().display().to_string();
+        let text = plain(&format!("x ({other})"));
+        assert_eq!(link(&other), [Block::Paragraph(text)]);
     }
 
     #[test]

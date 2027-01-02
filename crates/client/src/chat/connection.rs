@@ -406,7 +406,10 @@ instead. A new Place has no address on the web: it's opened by its folder's path
 
 To show a picture in the chat, write it as a Markdown image on a line of its own, with the file's \
 absolute path: `![what it shows](</path/to/picture.png>)`. It can be a PNG, JPEG or WebP file on \
-this computer, up to 8192 pixels a side, but not a web address.";
+this computer, up to 8192 pixels a side, but not a web address.
+
+To link to a Place, write a Markdown link to its `place://` address or its folder's absolute path: \
+`[its name](</path/to/place>)`. Pressing it takes the person there.";
 
 async fn converse(
     to: &ConnectionTo<Agent>,
