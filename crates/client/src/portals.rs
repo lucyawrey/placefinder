@@ -390,6 +390,8 @@ struct NameFetch {
     task: Option<Task<Option<Manifest>>>,
 }
 
+/// How far a Portal's faces are from its plane, in metres.
+const APART: f32 = 0.001;
 /// How far up and out from the middle of a Portal's top edge its label stands, in metres.
 pub const ABOVE: Vec2 = Vec2::new(0.06, 0.0);
 /// How near the player is to the nearest Portal for its label to show its address, in metres.
@@ -533,7 +535,10 @@ impl Builder<'_, '_> {
     ) -> Entity {
         let size = Vec2::from_array(portal.size.map(|v| v as f32));
         // The panels' materials draw only the front of a face.
-        let mut panel = Rectangle::from_size(size).mesh().build();
+        // Each stands on the side it's seen from, so that a view out of the Portal, which is cut at
+        // its plane, never shows one.
+        let panel = Rectangle::from_size(size).mesh().build();
+        let mut panel = panel.translated_by(Vec3::Z * APART);
         let back = panel.clone().rotated_by(Quat::from_rotation_y(PI));
         if portal.back == Back::Portal {
             panel.merge(&back).expect("both have the same attributes");

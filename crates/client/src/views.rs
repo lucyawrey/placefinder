@@ -73,8 +73,7 @@ pub(crate) fn carry(exit: &Exit, eye: Affine3A, eye_projection: Mat4) -> (Affine
         return (camera, eye_projection);
     }
     let normal = view_from_world.transform_vector3(exit.normal);
-    // Just past the destination Portal, so its own panel doesn't cover the view.
-    let point = view_from_world.transform_point3(exit.point + exit.normal * 0.001);
+    let point = view_from_world.transform_point3(exit.point);
     let plane = normal.extend(-normal.dot(point));
     (camera, oblique(eye_projection, plane))
 }
