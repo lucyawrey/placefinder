@@ -1,4 +1,6 @@
 use std::fmt;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Duration;
 
 use crate::Text;
 use crate::address::{Base, normalize};
@@ -45,9 +47,17 @@ impl Base {
 #[cfg(not(target_family = "wasm"))]
 const MAX_FILE: u64 = 1 << 30;
 
+/// How long a server can go without sending anything.
+#[cfg(not(target_family = "wasm"))]
+const SILENCE: Duration = Duration::from_secs(30);
+
 #[cfg(not(target_family = "wasm"))]
 fn fetch_http(url: &str) -> Result<Vec<u8>, FetchError> {
-    match ureq::get(url).call() {
+    let request = (ureq::get(url).config())
+        .timeout_connect(Some(SILENCE))
+        .timeout_per_read(Some(SILENCE))
+        .build();
+    match request.call() {
         Ok(mut response) => response
             .body_mut()
             .with_config()

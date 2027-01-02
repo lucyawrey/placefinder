@@ -3,7 +3,7 @@ use std::f32::consts::PI;
 use bevy::ecs::system::SystemParam;
 use bevy::math::Affine3A;
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
+use bevy::tasks::{Task, block_on, poll_once};
 use motor::Settings;
 use place::{Address, Back, LoadDistance, Manifest, Sides, manifest};
 
@@ -18,6 +18,7 @@ use crate::places::{
 use crate::player::{Collision, Eye, Movement, Placing, Player, Showing, Walking};
 use crate::ready::Ready;
 use crate::settings::PortalDistances;
+use crate::source::apart;
 
 /// Shows each Portal in the manifest as a glowing panel and travels when the player walks through.
 pub struct PortalsPlugin;
@@ -689,7 +690,7 @@ fn fetch_names(
             }
             if running < MAX_NAME_FETCHES {
                 let address = fetch.address.clone();
-                fetch.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+                fetch.task = Some(apart(move || {
                     place::load(&address).ok().map(|(_, manifest)| manifest)
                 }));
                 running += 1;

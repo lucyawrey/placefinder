@@ -16,7 +16,7 @@ use crate::player::{Player, Showing, Solids, Staying};
 use crate::portals::{Crossing, Portal};
 use crate::ready::{Drawable, Ready};
 use crate::settings::{PortalDistances, PortalDoorways, PortalFrame};
-use crate::source::{Bases, Files, SOURCE};
+use crate::source::{Bases, Files, SOURCE, apart};
 
 /// Loads Places and moves between them. Travel only swaps Places once the new one has fully
 /// loaded; a failed load leaves the current Place as it was. The destinations of nearby Portals
@@ -671,14 +671,12 @@ fn fetch(address: Address, purpose: Purpose, sites: Option<&Sites>) -> Fetching 
     let loading = address.clone();
     let allowed = sites.is_none_or(|sites| sites.has(&address));
     Fetching {
-        task: AsyncComputeTaskPool::get().spawn(async move {
-            match allowed {
-                true => load(&loading),
-                false => (
-                    Err(place::Text::mcp_new_site.get().into()),
-                    Files::default(),
-                ),
-            }
+        task: apart(move || match allowed {
+            true => load(&loading),
+            false => (
+                Err(place::Text::mcp_new_site.get().into()),
+                Files::default(),
+            ),
         }),
         address,
         purpose,
@@ -2846,6 +2844,18 @@ pub(crate) mod tests {
         run_until(&mut app, NEAR_THE_MEADOW, |app| {
             loaded(app, "meadow").is_some()
         });
+    }
+
+    #[test]
+    fn servers_that_never_answer_dont_hold_up_other_places() {
+        let mut app = walking_app();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let silent = format!("place://{}", server.local_addr().unwrap());
+        for _ in 0..32 {
+            let fetch = fetch(Address::parse(&silent).unwrap(), Purpose::Prefetch, None);
+            app.world_mut().spawn(fetch);
+        }
+        travel(&mut app, &example(""));
     }
 
     #[test]
