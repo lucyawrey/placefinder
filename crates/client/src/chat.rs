@@ -5,6 +5,7 @@ mod claude;
 mod connection;
 mod install;
 mod message;
+pub mod picture;
 mod question;
 pub mod saved;
 mod tools;
@@ -1712,6 +1713,25 @@ fn append_block(tree: &mut Tree, holder: Id, block: &Block) -> Id {
             tree.append(holder, line)
         }
         Block::Table(rows) => append_table(tree, holder, rows),
+        Block::Picture(path, alt) => {
+            let Some((src, width)) = picture::open(path) else {
+                let text = format!("{alt} ({path})");
+                return append_spans(tree, holder, &vec![(Style::Plain, text)]);
+            };
+            let width = match width < SMALL_PICTURE {
+                true => Length::Px(width as f32),
+                false => Length::Fill,
+            };
+            // The column would stretch a small picture.
+            let row = tree.append(holder, across());
+            let picture = Element {
+                src,
+                width: Some(width),
+                ..Element::new(Kind::Image)
+            };
+            tree.append(row, picture);
+            row
+        }
         Block::Item(depth, marker, spans) => {
             let row = tree.append(
                 holder,
@@ -1757,6 +1777,9 @@ fn append_block(tree: &mut Tree, holder: Id, block: &Block) -> Id {
         }
     }
 }
+
+/// Pictures narrower than this keep their size, and wider ones fill the chat's width.
+const SMALL_PICTURE: u32 = 400;
 
 /// The fewest and most characters a column's share of the width goes by.
 const COLUMN: (usize, usize) = (6, 40);

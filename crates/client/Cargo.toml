@@ -30,7 +30,7 @@ bevy_mod_openxr = { git = "https://github.com/lucyawrey/bevy_oxr", branch = "mai
 bevy_mod_xr = { git = "https://github.com/lucyawrey/bevy_oxr", branch = "main" }
 check-core = { git = "https://github.com/lucyawrey/check", branch = "main" }
 check-serde = { git = "https://github.com/lucyawrey/check", branch = "main" }
-image = { version = "0.25.10", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 libloading = "0.8.9"
 meshopt = "0.7"
 motor = { version = "0.1.0", path = "../motor" }

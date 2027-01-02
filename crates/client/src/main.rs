@@ -100,6 +100,8 @@ fn main() {
 
     let mut app = App::new();
     source::register(&mut app);
+    #[cfg(feature = "agent-chat")]
+    chat::picture::register(&mut app);
     let has_mcp = mcp_port.is_some() || headless || cfg!(feature = "agent-chat");
     if has_mcp {
         // Before `LogPlugin`, whose `custom_layer` reads it.

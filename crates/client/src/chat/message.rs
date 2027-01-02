@@ -1,6 +1,7 @@
 //! What the agent's messages and file changes look like as text.
 
 use std::borrow::Cow;
+use std::path::Path;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
@@ -29,6 +30,8 @@ pub enum Block {
     Code(String),
     /// Rows of cells. The first has the columns' names.
     Table(Vec<Vec<Spans>>),
+    /// The path of a file on this computer, and what it shows.
+    Picture(String, String),
     Line,
 }
 
@@ -50,13 +53,15 @@ pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
     let mut rows: Vec<Vec<Spans>> = Vec::new();
     let (mut bold, mut quotes) = (0, 0);
     let mut link: Option<String> = None;
+    let mut picture: Option<(String, String)> = None;
     let options = Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     for event in Parser::new_ext(text, options) {
         let ends_text = matches!(
             &event,
             Event::End(TagEnd::Paragraph | TagEnd::Item)
                 | Event::Start(Tag::List(_) | Tag::CodeBlock(_) | Tag::Paragraph)
-        );
+        ) || matches!(&event, Event::Start(Tag::Image { dest_url, .. })
+            if rows.is_empty() && is_file(dest_url));
         if ends_text && !spans.is_empty() {
             let spans = std::mem::take(&mut spans);
             blocks.push(match lists.len() {
@@ -66,6 +71,7 @@ pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
             });
         }
         match event {
+            Event::Text(text) if let Some((_, alt)) = &mut picture => alt.push_str(&text),
             Event::Text(text) => match (&mut code, &link) {
                 (Some(code), _) => code.push_str(&text),
                 (_, Some(to)) if to.starts_with("place://") => {
@@ -76,6 +82,7 @@ pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
             },
             Event::Code(text) => add(&mut spans, Style::Code, &text),
             Event::Html(text) | Event::InlineHtml(text) => add(&mut spans, Style::Plain, &text),
+            Event::SoftBreak | Event::HardBreak if spans.is_empty() => {}
             Event::SoftBreak | Event::HardBreak => add(&mut spans, Style::Plain, "\n"),
             Event::TaskListMarker(done) => marker = if done { "[x]" } else { "[ ]" }.into(),
             Event::Rule => blocks.push(Block::Line),
@@ -93,6 +100,9 @@ pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
                     }
                 }
                 Tag::CodeBlock(_) => code = Some(String::new()),
+                Tag::Image { dest_url, .. } if rows.is_empty() && is_file(&dest_url) => {
+                    picture = Some((dest_url.to_string(), String::new()));
+                }
                 Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
                     link = Some(dest_url.to_string());
                 }
@@ -112,6 +122,9 @@ pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
                 TagEnd::CodeBlock => {
                     let code = code.take().unwrap_or_default();
                     blocks.push(Block::Code(code.trim_end_matches('\n').into()));
+                }
+                TagEnd::Image if let Some((path, alt)) = picture.take() => {
+                    blocks.push(Block::Picture(path, alt));
                 }
                 // The app doesn't open other links, so their address can be copied.
                 TagEnd::Link | TagEnd::Image => {
@@ -139,12 +152,19 @@ pub fn blocks(text: &str, growing: bool) -> Vec<Block> {
     blocks
 }
 
+/// Whether an address is a file on this computer. Two slashes start one on another computer in Windows.
+fn is_file(address: &str) -> bool {
+    Path::new(address).is_absolute() && !address.starts_with("//") && !address.starts_with(r"\\")
+}
+
 /// Ends the bold and code that a growing text is in the middle of, so it looks right from its first
 /// letter instead of changing once the end comes in.
 fn ended(text: &str) -> Cow<'_, str> {
     let start = text.rfind('\n').map_or(0, |at| at + 1);
     let marks = |c: char| c.is_ascii_digit() || " \t#*-+`>.)".contains(c);
-    let text = match text[start..].chars().all(marks) {
+    let line = &text[start..];
+    let half_picture = line.starts_with("![") && !line.contains(')');
+    let text = match half_picture || line.chars().all(marks) {
         true => &text[..start],
         false => text,
     };
@@ -236,6 +256,26 @@ mod tests {
                 Block::Table(vec![vec![plain("a"), plain("b")], vec![plain("1"), vec![]]]),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pictures_on_this_computer_stand_alone_and_others_are_text() {
+        let picture = || Block::Picture("/a b.png".into(), "Two rings".into());
+        assert_eq!(
+            blocks("Look:\n![Two rings](</a b.png>)\nNice", false),
+            [
+                Block::Paragraph(plain("Look:\n")),
+                picture(),
+                Block::Paragraph(plain("Nice")),
+            ]
+        );
+        assert_eq!(blocks("- ![Two rings](</a b.png>)", false), [picture()]);
+        assert_eq!(blocks("![Two rings](</a b", true), []);
+        for to in ["https://a.b/c.png", "//a/c.png", "c.png"] {
+            let text = Block::Paragraph(plain(&format!("x ({to})")));
+            assert_eq!(blocks(&format!("![x]({to})"), false), [text]);
+        }
     }
 
     #[test]
