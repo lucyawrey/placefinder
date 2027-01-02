@@ -94,14 +94,7 @@ fn add_way_back(
         ..to(&left.address, portal.half_size * 2.0, &stands)
     };
     let here = current.address.without_fragment();
-    let entity = builder.add(
-        arrived.root,
-        &here,
-        &way_back,
-        false,
-        Some(turned(*at)),
-        ABOVE,
-    );
+    let entity = builder.add(arrived.root, &here, &way_back, false, Some(turned(*at)));
     builder.commands.entity(entity).insert(WayBack(entered));
 }
 
@@ -191,13 +184,12 @@ fn open(
             distances.opened,
             &others,
         )?;
-        let portal = manifest::Portal {
+        Some(manifest::Portal {
             frame: frame.0,
             ..to(&address, SIZE, &at)
-        };
-        Some((portal, ABOVE))
+        })
     };
-    let Some((portal, label)) = (doorway.map(|d| filling(d, &address))).or_else(in_front) else {
+    let Some(portal) = (doorway.map(|d| filling(d, &address))).or_else(in_front) else {
         status.clear_problems();
         status.no_room = Some(target);
         return;
@@ -218,7 +210,7 @@ fn open(
             builder.commands.entity(old).despawn();
         }
     }
-    let entity = builder.add(root, &here, &portal, false, None, label);
+    let entity = builder.add(root, &here, &portal, false, None);
     builder.commands.entity(entity).insert(Opened);
     builder.fetch_names(root, &here, &[portal]);
 }
@@ -233,6 +225,7 @@ fn to(address: &Address, size: Vec2, at: &Transform) -> manifest::Portal {
         name: None,
         yaw: yaw.to_degrees().into(),
         show_label: Sides::Both,
+        label: ABOVE,
         seamless: true,
         cross_early: None,
         back: Back::Portal,
@@ -251,14 +244,14 @@ fn doorway<'a>(world: &World, doorways: &'a [Doorway], eye: Vec3) -> Option<&'a 
         .map(|(doorway, _)| doorway)
 }
 
-/// A Portal to `address` in a Doorway, and where its label goes.
-fn filling(doorway: &Doorway, address: &Address) -> (manifest::Portal, Vec2) {
+/// A Portal to `address` in a Doorway.
+fn filling(doorway: &Doorway, address: &Address) -> manifest::Portal {
     let size = Vec2::from_array(doorway.size.map(|v| v as f32));
-    let portal = manifest::Portal {
+    manifest::Portal {
         show_label: Sides::Front,
+        label: doorway.label,
         ..to(address, size, &standing(doorway.center, doorway.yaw))
-    };
-    (portal, Vec2::from_array(doorway.label.map(|v| v as f32)))
+    }
 }
 
 /// Where a Portal has room near a player standing at `feet` and facing `yaw`, in radians: in front

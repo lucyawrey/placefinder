@@ -343,13 +343,19 @@ fn a_portal_and_a_doorway_need_a_size_above_zero() {
 }
 
 #[test]
-fn a_doorways_label_is_over_its_opening_unless_it_says_where() {
-    let doorways = "doorways = [
+fn a_label_is_over_its_opening_unless_the_portal_or_doorway_says_where() {
+    let openings = "portals = [
+        (target = \"b\", center = (0.0, 1.0, 0.0), size = (1.0, 2.0))
+        (target = \"b\", center = (2.0, 1.0, 0.0), size = (1.0, 2.0), label = (0.1, 0.2))
+    ]
+    doorways = [
         (center = (2.0, 1.0, -3.0), yaw = 90.0, size = (1.5, 2.0))
         (center = (4.0, 1.0, -3.0), size = (1.5, 2.0), label = (0.3, 0.4))
     ]";
-    let manifest = format!("{}\n{doorways}", versioned("\"0.7.0\""));
+    let manifest = format!("{}\n{openings}", versioned("\"0.7.0\""));
     let (_, place) = load(&temp_place("doorways", &[("place.con", &manifest)])).unwrap();
+    let labels: Vec<_> = place.portals.iter().map(|p| p.label).collect();
+    assert_eq!(labels, [[0.06, 0.0], [0.1, 0.2]]);
     let [first, second] = &place.doorways[..] else {
         panic!("there are two");
     };

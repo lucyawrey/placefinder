@@ -192,6 +192,8 @@ pub struct Portal {
     /// Walking into a Portal's front comes out of the front of the one it links to.
     pub yaw: f64,
     pub show_label: Sides,
+    /// As a Doorway's.
+    pub label: [f64; 2],
     /// Whether the destination loads ahead and shows through the Portal, if it allows seamless
     /// visits.
     pub seamless: bool,

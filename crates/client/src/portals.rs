@@ -398,7 +398,7 @@ struct NameFetch {
 /// How far a Portal's faces are from its plane, in metres.
 const APART: f32 = 0.001;
 /// How far up and out from the middle of a Portal's top edge its label stands, in metres.
-pub const ABOVE: Vec2 = Vec2::new(0.06, 0.0);
+pub const ABOVE: [f64; 2] = [0.06, 0.0];
 /// How near the player is to the nearest Portal for its label to show its address, in metres.
 const CLOSE: f32 = 4.0;
 /// How many characters of an address fit on a label.
@@ -527,8 +527,7 @@ pub struct Builder<'w, 's> {
 }
 
 impl Builder<'_, '_> {
-    /// Stands the Portal in the Place at `root`, whose address is `here`. Its label is `label` up
-    /// and out from the middle of its top edge.
+    /// Stands the Portal in the Place at `root`, whose address is `here`.
     pub fn add(
         &mut self,
         root: Entity,
@@ -536,7 +535,6 @@ impl Builder<'_, '_> {
         portal: &manifest::Portal,
         cross_early: bool,
         out: Option<Transform>,
-        label: Vec2,
     ) -> Entity {
         let size = Vec2::from_array(portal.size.map(|v| v as f32));
         // The panels' materials draw only the front of a face.
@@ -594,7 +592,8 @@ impl Builder<'_, '_> {
         if portal.show_label == Sides::None {
             return entity;
         }
-        let at = Transform::from_xyz(0.0, size.y / 2.0 + label.x, label.y);
+        let [up, out] = portal.label.map(|v| v as f32);
+        let at = Transform::from_xyz(0.0, size.y / 2.0 + up, out);
         let mut sign = self.commands.spawn((at, ChildOf(entity)));
         match name_source(portal, here) {
             Some(address) => {
@@ -636,7 +635,7 @@ fn spawn_portals(mut spawned: MessageReader<Spawned>, mut builder: Builder) {
         let names = &mut builder.names;
         names.insert(address.clone(), manifest.name.clone());
         for portal in &manifest.portals {
-            builder.add(*root, address, portal, manifest.cross_early, None, ABOVE);
+            builder.add(*root, address, portal, manifest.cross_early, None);
         }
         builder.fetch_names(*root, address, &manifest.portals);
     }
@@ -923,6 +922,7 @@ mod tests {
             name: None,
             yaw: 0.0,
             show_label,
+            label: ABOVE,
             seamless: true,
             cross_early: None,
             back: Back::Portal,

@@ -42,6 +42,8 @@ class Portal(
   name: String? = None
   yaw: Float = 0.0
   show_label: Sides = Sides.Both
+  // Where its label goes: metres up and out from the middle of its front's top edge.
+  label: (Float, Float) = (0.06, 0.0)
   seamless: Bool = true
   cross_early: Bool? = None
   back: Back = Back.Portal
